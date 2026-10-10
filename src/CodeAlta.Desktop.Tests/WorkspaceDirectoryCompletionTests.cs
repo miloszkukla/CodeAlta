@@ -11,6 +11,39 @@ public sealed class WorkspaceDirectoryCompletionTests
     private const string Epoch = "11111111-1111-4111-8111-111111111111";
 
     [TestMethod]
+    public async Task CompletedRead_AllowsImmediateSequentialAdmission()
+    {
+        var root = FixtureRoot();
+        Directory.CreateDirectory(root);
+        try
+        {
+            var catalog = new ProjectCatalog(new CatalogOptions { GlobalRoot = Path.Combine(root, "catalog") });
+            await using var reads = new OwnedSessionWorkspace(catalog, new SessionViewJournalStore(catalog.Options));
+            var calls = 0;
+            var service = new WorkspaceService(reads, catalog, Epoch, async (_, _) =>
+            {
+                await Task.Yield();
+                calls++;
+                return new DirectoryCompletionResult(DirectoryCompletionStatus.Complete, [], 0, false);
+            });
+            var request = new WorkspaceDirectoryCompletionRequest(Epoch, root, "literal");
+            try
+            {
+                for (var attempt = 0; attempt < 2000; attempt++)
+                {
+                    var response = await service.CompleteDirectoryAsync(request, CancellationToken.None);
+                    Assert.AreEqual("complete", response.Status, $"A completed read must release admission before request {attempt}.");
+                    Assert.AreEqual(root, response.DirectoryPath);
+                    Assert.AreEqual("literal", response.Prefix);
+                }
+                Assert.AreEqual(2000, calls);
+            }
+            finally { await service.CloseImportsAsync(); }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task OwnedReader_EchoesLiteralRequestAndProjectsBoundedResults()
     {
         var root = FixtureRoot();

@@ -56,15 +56,23 @@ internal sealed partial class WorkspaceService
     private async Task ReadDirectoryCompletionAsync(string directory, string prefix,
         TaskCompletionSource<WorkspaceDirectoryCompletionResponse> completion)
     {
+        void Complete(WorkspaceDirectoryCompletionResponse response)
+        {
+            lock (_importGate)
+            {
+                if (ReferenceEquals(_directoryCompletionWork, completion.Task)) _directoryCompletionWork = null;
+                completion.TrySetResult(response);
+            }
+        }
         try
         {
             var result = await _directoryCompletionReader!(directory, prefix).ConfigureAwait(false);
-            completion.TrySetResult(ProjectDirectoryCompletion(result, directory, prefix));
+            Complete(ProjectDirectoryCompletion(result, directory, prefix));
         }
         catch (Exception)
         {
             // An injected reader or unexpected filesystem failure must not surface paths or exception details.
-            completion.TrySetResult(new("read_error", _importEpoch, directory, prefix, [], 0, false));
+            Complete(new("read_error", _importEpoch, directory, prefix, [], 0, false));
         }
         finally { lock (_importGate) { if (ReferenceEquals(_directoryCompletionWork, completion.Task)) _directoryCompletionWork = null; } }
     }
