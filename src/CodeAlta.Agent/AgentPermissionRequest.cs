@@ -16,6 +16,7 @@ namespace CodeAlta.Agent;
 [JsonDerivedType(typeof(AgentGenericPermissionRequest), "generic")]
 [JsonDerivedType(typeof(AgentCommandPermissionRequest), "command")]
 [JsonDerivedType(typeof(AgentFileChangePermissionRequest), "fileChange")]
+[JsonDerivedType(typeof(AgentAdditionalPermissionRequest), "additionalPermissions")]
 public abstract record AgentPermissionRequest(
     ModelProviderId ProviderId,
     string SessionId,
@@ -96,6 +97,21 @@ public sealed record AgentFileChangePermissionRequest(
     string? GrantRoot,
     string? Reason)
     : AgentPermissionRequest(ProviderId, SessionId, Timestamp, RunId, InteractionId, Kind: "fileChange");
+
+/// <summary>Requests additional native filesystem or network capabilities.</summary>
+/// <param name="ProviderId">The configured provider.</param>
+/// <param name="SessionId">The owning session.</param>
+/// <param name="Timestamp">The request time.</param>
+/// <param name="RunId">The owning run.</param>
+/// <param name="InteractionId">The stable native interaction identity.</param>
+/// <param name="ReadPaths">Paths requested for reading.</param>
+/// <param name="WritePaths">Paths requested for writing.</param>
+/// <param name="Network">Whether network access is requested.</param>
+/// <param name="Reason">The native reason.</param>
+public sealed record AgentAdditionalPermissionRequest(
+    ModelProviderId ProviderId, string SessionId, DateTimeOffset Timestamp, AgentRunId? RunId, string InteractionId,
+    IReadOnlyList<string> ReadPaths, IReadOnlyList<string> WritePaths, bool Network, string? Reason)
+    : AgentPermissionRequest(ProviderId, SessionId, Timestamp, RunId, InteractionId, Kind: "additionalPermissions");
 
 /// <summary>
 /// Identifies the kind of a parsed command action.

@@ -33,6 +33,13 @@ internal interface IAgentProviderRunLifetime
     ValueTask EndRunAsync(string sessionId, AgentRunId runId);
 }
 
+// Effect intent precedes execution; the observed result is journaled before native delivery.
+internal interface IAgentProviderToolCommit
+{
+    ValueTask BeforeToolAsync(string sessionId, AgentMessagePart.ToolCall call, CancellationToken cancellationToken);
+    ValueTask AfterToolAsync(string sessionId, AgentMessagePart.ToolCall call, AgentToolResult result, CancellationToken cancellationToken);
+}
+
 internal interface IAgentProviderSessionCleanup
 {
     ValueTask DisposeProviderSessionAsync(string sessionId);
@@ -51,7 +58,11 @@ internal sealed record AgentProviderRunContext(
     AgentRunId RunId,
     AgentPermissionRequestHandler OnPermissionRequest,
     AgentUserInputRequestHandler? OnUserInputRequest,
-    bool ProviderInitiated = false);
+    bool ProviderInitiated = false)
+{
+    public AgentRunTools? Tools { get; init; }
+    public CancellationToken ExecutionToken { get; init; }
+}
 
 /// <summary>
 /// A turn executor whose provider can start a turn by itself while its session has no run (an agent CLI whose

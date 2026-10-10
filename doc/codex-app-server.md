@@ -111,9 +111,40 @@ an observed failure. Other providers retain their existing replay behavior.
 Native window usage remains authoritative when compaction reduces the context;
 the previous larger local estimate cannot overwrite that reduced snapshot.
 
-This phase does not register the provider or enable the CodeAlta tool/interaction
-bridge. Native requests that need that bridge fail closed. Controls, recovery,
-native child attachments and Desktop registration follow in later phases.
+## Tool and interaction bridge
+
+New native threads register the stable `codealta` namespace with `alta`,
+`list_tools` and `call_tool` functions. Discovery and invocation use the current
+run registry, including tools activated or replaced during the same native turn.
+Codex's own tools remain native; only these explicitly registered bridge calls
+execute host tools.
+
+Every bridge invocation records intent before execution. CodeAlta prepares tool
+images and commits the canonical tool result to its journal before the adapter
+records the observed result and replies to Codex. The checkpoint retains the
+exact reply, frame-written status and observed native completion separately.
+Duplicate native requests share one execution. An intent with no observed result
+is uncertain and cannot execute again automatically. A persistence failure
+prevents delivery; failed delivery does not permit repeating the tool effect.
+
+Approvals, path/network grants and questions use the current owned run handlers.
+Their asynchronous waits do not block the native reader. Replies are checked
+against the current thread, turn and run before delivery. MCP scalar forms
+support strings, string enums, booleans and numbers with required-field and
+bound validation. URL forms, specialized schemas and richer command amendments
+that cannot be represented fully are explicitly canceled. Scalar numeric values
+retain their exact JSON representation; integer checks and bounds do not round
+through floating point. Numeric tokens over 256 characters or a scale outside
+plus/minus 1024 are unsupported. Stale, malformed and unsupported requests never
+grant permission. Interaction callbacks wait for the acknowledged binding to be
+durable, and affirmative replies remain bound to their run through write admission.
+A binding-acknowledgement timeout fails its owned connection, so a delayed
+checkpoint cannot leave Codex waiting for a consumed interaction request.
+MCP questions retain the originating server and its message alongside the scalar
+field prompts.
+
+Hosting registration, controls/recovery, native child attachments and Desktop
+integration follow in later phases.
 
 ## Regeneration
 

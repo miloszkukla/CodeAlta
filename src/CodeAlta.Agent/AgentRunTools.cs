@@ -15,6 +15,7 @@ public sealed class AgentRunTools
 {
     private readonly Lock _gate = new();
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AgentToolDefinition> _definitions = new(StringComparer.Ordinal);
     private List<AgentToolDefinition>? _added;
 
     /// <summary>Creates the tools of a run that has none registered yet.</summary>
@@ -23,6 +24,15 @@ public sealed class AgentRunTools
     }
 
     internal AgentRunTools(IEnumerable<string> registeredNames) => _names.UnionWith(registeredNames);
+
+    internal AgentRunTools(IReadOnlyDictionary<string, AgentToolDefinition> tools)
+    {
+        foreach (var tool in tools)
+        {
+            _names.Add(tool.Key);
+            _definitions.Add(tool.Key, tool.Value);
+        }
+    }
 
     /// <summary>Registers tools for the rest of the run.</summary>
     /// <param name="tools">The tools to add.</param>
@@ -39,6 +49,7 @@ public sealed class AgentRunTools
                 ArgumentNullException.ThrowIfNull(tool);
                 // The name the model is given, which is the one a second registration would collide on.
                 if (!_names.Add(AgentToolBridge.GetRegisteredToolName(tool.Spec.Name))) continue;
+                _definitions.Add(AgentToolBridge.GetRegisteredToolName(tool.Spec.Name), tool);
                 (_added ??= []).Add(tool);
                 added.Add(tool.Spec.Name);
             }
@@ -65,6 +76,7 @@ public sealed class AgentRunTools
                 ArgumentNullException.ThrowIfNull(tool);
                 var name = AgentToolBridge.GetRegisteredToolName(tool.Spec.Name);
                 _names.Add(name);
+                _definitions[name] = tool;
                 // The last one registered for a name is the one the run takes.
                 (_added ??= []).RemoveAll(pending => string.Equals(AgentToolBridge.GetRegisteredToolName(pending.Spec.Name), name, StringComparison.Ordinal));
                 _added.Add(tool);
@@ -92,5 +104,15 @@ public sealed class AgentRunTools
             _added = null;
             return added;
         }
+    }
+
+    internal IReadOnlyList<AgentToolSpec> Specifications()
+    {
+        lock (_gate) return _definitions.Select(static tool => tool.Value.Spec with { Name = tool.Key }).ToArray();
+    }
+
+    internal AgentToolDefinition? Find(string name)
+    {
+        lock (_gate) return _definitions.GetValueOrDefault(AgentToolBridge.GetRegisteredToolName(name));
     }
 }

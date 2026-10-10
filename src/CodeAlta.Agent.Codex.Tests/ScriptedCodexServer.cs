@@ -13,7 +13,7 @@ internal sealed class ScriptedCodexFactory : IAsyncDisposable
     internal List<CodexProcessOptions> ProcessOptions { get; } = [];
     internal Action<ScriptedCodexServer>? Configure { get; set; }
 
-    internal CodexModelProviderRuntimeOptions CreateOptions(bool enabled = true, string? include = null, string? single = null, string? codexHome = null) => new()
+    internal CodexModelProviderRuntimeOptions CreateOptions(bool enabled = true, string? include = null, string? single = null, string? codexHome = null, TimeSpan? controlTimeout = null) => new()
     {
         ProviderKey = "codex-server",
         Command = Environment.ProcessPath!,
@@ -22,7 +22,7 @@ internal sealed class ScriptedCodexFactory : IAsyncDisposable
         ModelsIncludeRegex = include,
         SingleModelId = single,
         CodexHome = codexHome,
-        ControlTimeout = TimeSpan.FromSeconds(2),
+        ControlTimeout = controlTimeout ?? TimeSpan.FromSeconds(2),
         Connect = ConnectAsync,
     };
 
@@ -49,6 +49,8 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
     private readonly StreamReader _requests;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _reader;
+    private readonly ConcurrentBag<Task> _turns = [];
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _responses = new(StringComparer.Ordinal);
     private int _turn;
     internal ConcurrentQueue<JsonElement> Frames { get; } = new();
     internal CodexClient Client { get; }
@@ -60,6 +62,13 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
     internal Func<ScriptedCodexServer, JsonElement, Task<bool>>? OnRequest { get; set; }
     internal TaskCompletionSource TurnStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Interrupted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal bool FailResponseWrites { get => _serverInput.FailResponseWrites; set => _serverInput.FailResponseWrites = value; }
+    internal ScriptedWriteBlock BlockNextClientWrite(string method)
+    {
+        var block = new ScriptedWriteBlock(method);
+        _serverInput.WriteBlock = block;
+        return block;
+    }
 
     internal ScriptedCodexServer(string threadId)
     {
@@ -80,7 +89,11 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
                 using var document = JsonDocument.Parse(line);
                 var frame = document.RootElement.Clone();
                 Frames.Enqueue(frame);
-                if (!frame.TryGetProperty("method", out var methodValue)) continue;
+                if (!frame.TryGetProperty("method", out var methodValue))
+                {
+                    if (frame.TryGetProperty("id", out var responseId) && _responses.TryRemove(responseId.GetRawText(), out var response)) response.TrySetResult(frame);
+                    continue;
+                }
                 if (OnRequest is { } handler && await handler(this, frame)) continue;
                 switch (methodValue.GetString())
                 {
@@ -93,8 +106,7 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
                         var turnId = $"turn-{++_turn}";
                         await ReplyAsync(frame, new JsonObject { ["turn"] = new JsonObject { ["id"] = turnId, ["status"] = "inProgress", ["items"] = new JsonArray() } });
                         TurnStarted.TrySetResult();
-                        if (OnTurn is { } turn) await turn(this, frame, turnId);
-                        else await TextTurnAsync(turnId, "answer");
+                        _turns.Add(OnTurn is { } turn ? turn(this, frame, turnId) : TextTurnAsync(turnId, "answer"));
                         break;
                     case "turn/interrupt":
                         await ReplyAsync(frame, new JsonObject());
@@ -150,6 +162,19 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
     });
     internal Task NotifyAsync(string method, JsonObject parameters) => SendAsync(new JsonObject { ["method"] = method, ["params"] = parameters });
     internal Task SendAsync(JsonObject frame) => _serverOutput.WriteAsync(Encoding.UTF8.GetBytes(frame.ToJsonString() + "\n")).AsTask();
+    internal async Task<JsonElement> RequestHostAsync(string id, string method, JsonObject parameters)
+    {
+        var response = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_responses.TryAdd(JsonSerializer.Serialize(id), response)) throw new InvalidOperationException("Duplicate scripted RPC request identity.");
+        await SendAsync(new JsonObject { ["id"] = id, ["method"] = method, ["params"] = parameters });
+        return await response.Task.WaitAsync(TimeSpan.FromSeconds(5), _lifetime.Token);
+    }
+    internal Task<JsonElement> ToolAsync(string rpcId, string callId, string turnId, string tool, JsonObject arguments, string? threadId = null, string? toolNamespace = "codealta")
+        => RequestHostAsync(rpcId, "item/tool/call", new JsonObject
+        {
+            ["threadId"] = threadId ?? ThreadId, ["turnId"] = turnId, ["callId"] = callId,
+            ["namespace"] = toolNamespace, ["tool"] = tool, ["arguments"] = arguments,
+        });
 
     internal async Task TextTurnAsync(string turnId, string text)
     {
@@ -181,6 +206,8 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
         _serverOutput.Complete();
         _serverInput.Complete();
         await _reader;
+        try { await Task.WhenAll(_turns); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         _requests.Dispose();
         _lifetime.Dispose();
     }
@@ -190,6 +217,8 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
         private readonly Channel<byte[]> _buffers = Channel.CreateUnbounded<byte[]>();
         private byte[]? _current;
         private int _offset;
+        internal bool FailResponseWrites { get; set; }
+        internal ScriptedWriteBlock? WriteBlock { get; set; }
         internal void Complete() => _buffers.Writer.TryComplete();
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
@@ -205,7 +234,25 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
             _offset += count;
             return count;
         }
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => _buffers.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (WriteBlock is { } block)
+            {
+                using var document = JsonDocument.Parse(buffer);
+                if (document.RootElement.TryGetProperty("method", out var method) && method.GetString() == block.Method)
+                {
+                    WriteBlock = null;
+                    block.Entered.TrySetResult();
+                    await block.Release.Task.WaitAsync(cancellationToken);
+                }
+            }
+            if (FailResponseWrites)
+            {
+                using var document = JsonDocument.Parse(buffer);
+                if (!document.RootElement.TryGetProperty("method", out _)) throw new IOException("Scripted reply write failed.");
+            }
+            await _buffers.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
+        }
         public override bool CanRead => true;
         public override bool CanWrite => true;
         public override bool CanSeek => false;
@@ -218,4 +265,11 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
     }
+}
+
+internal sealed class ScriptedWriteBlock(string method)
+{
+    internal string Method { get; } = method;
+    internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }

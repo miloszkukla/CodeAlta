@@ -530,6 +530,38 @@ public sealed class SessionPermissionServiceTests
     }
 
     [TestMethod]
+    public async Task OwnedReview_AdditionalPermissionsShowsEveryGrantAndRejectsStaleResolution()
+    {
+        await using var service = new SessionPermissionService();
+        var forwarding = new OwnedProviderEventForwarding();
+        var attachment = forwarding.RegisterAttachment("session", "handle", () => Task.CompletedTask, () => Task.CompletedTask);
+        attachment.CompleteSetup();
+        var deliveries = new List<Task<AgentPermissionDecision>>();
+        try
+        {
+            var execution = await service.CreateOwnedExecutionAsync(Guid.NewGuid(), "session", CancellationToken.None);
+            Assert.IsNotNull(execution);
+            Assert.IsTrue(await service.BindOwnedExecutionAsync(execution, Guid.NewGuid(), attachment, new ModelProviderId("test")));
+            var read = Path.GetFullPath("read-fixture");
+            var write = Path.GetFullPath("write-fixture");
+            var request = new AgentAdditionalPermissionRequest(new("test"), "session", DateTimeOffset.UtcNow, new("run"), "grant", [read], [write], true, "Native tool needs access");
+            var delivery = service.HandleOwnedCommandAsync(execution, request, default);
+            deliveries.Add(delivery);
+            var snapshot = (await service.ListAsync()).Single();
+            Assert.AreEqual("additionalPermissions", snapshot.Kind);
+            StringAssert.Contains(snapshot.Reason!, read);
+            StringAssert.Contains(snapshot.Reason!, write);
+            StringAssert.Contains(snapshot.Reason!, "Network: enabled");
+            var handle = (await service.ListOwnedCommandsAsync("session", default)).Entries.Single().Handle;
+            Assert.IsFalse(await service.ResolveOwnedCommandAsync(handle with { AttachmentGeneration = handle.AttachmentGeneration + 1 }, AgentPermissionDecisionKind.AllowOnce, default));
+            Assert.IsTrue(await service.ResolveOwnedCommandAsync(handle, AgentPermissionDecisionKind.AllowOnce, default));
+            Assert.AreEqual(AgentPermissionDecisionKind.AllowOnce, (await delivery.WaitAsync(TimeSpan.FromSeconds(5))).Kind);
+            Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await service.HandleOwnedCommandAsync(execution, request with { ReadPaths = ["relative"] }, default)).Kind);
+        }
+        finally { await CloseOwnedFixtureAsync(service, forwarding, attachment, deliveries, []); }
+    }
+
+    [TestMethod]
     public async Task OwnedReview_CancellationAndExecutionClosureInvalidateReturnedWindows()
     {
         var service = new SessionPermissionService();

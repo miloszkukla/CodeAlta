@@ -4,7 +4,7 @@ using CodeAlta.Agent.Runtime;
 namespace CodeAlta.Agent.Codex;
 
 internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options) : IModelProviderTurnExecutor,
-    IAgentProviderToolHost, IAgentProviderSessionCleanup, IAgentProviderReplayPolicy, IAgentProviderNativeContext, IAgentProviderRunLifetime, IAsyncDisposable
+    IAgentProviderToolHost, IAgentProviderSessionCleanup, IAgentProviderReplayPolicy, IAgentProviderNativeContext, IAgentProviderRunLifetime, IAgentProviderToolCommit, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, CodexSession> _sessions = new(StringComparer.Ordinal);
     private int _disposed;
@@ -31,6 +31,10 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
     public Task? WhenToolStarts(string sessionId, AgentMessagePart.ToolCall toolCall) => Task.CompletedTask;
     public ValueTask EndRunAsync(string sessionId, AgentRunId runId)
         => _sessions.TryGetValue(sessionId, out var session) ? session.EndRunAsync(runId) : ValueTask.CompletedTask;
+    public ValueTask BeforeToolAsync(string sessionId, AgentMessagePart.ToolCall call, CancellationToken cancellationToken)
+        => GetSession(sessionId).BeforeToolAsync(call, cancellationToken);
+    public ValueTask AfterToolAsync(string sessionId, AgentMessagePart.ToolCall call, AgentToolResult result, CancellationToken cancellationToken)
+        => GetSession(sessionId).AfterToolAsync(call, result, cancellationToken);
     private CodexSession GetSession(string sessionId)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

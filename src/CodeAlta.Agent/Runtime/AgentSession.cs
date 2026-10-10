@@ -338,11 +338,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools);
             // A provider that runs tools itself answers its own permission prompts and questions through the run.
             var providerToolHost = _turnExecutor as IAgentProviderToolHost;
-            providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
-                options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated));
             var modelInfo = await ResolveModelInfoAsync(linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
-            var runTools = new AgentRunTools(toolMap.Keys);
+            var runTools = new AgentRunTools(toolMap);
+            providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
+                options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated) { Tools = runTools, ExecutionToken = linkedCts.Token });
             var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools);
 
             while (true)
@@ -604,6 +604,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
 
         AgentToolResult result;
+        if (_turnExecutor is IAgentProviderToolCommit providerCommit)
+            await providerCommit.BeforeToolAsync(SessionId, toolCall, cancellationToken).ConfigureAwait(false);
         try
         {
             result = await toolDefinition.Handler(
@@ -738,6 +740,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
             }
+            if (_turnExecutor is IAgentProviderToolCommit providerResultCommit)
+                await providerResultCommit.AfterToolAsync(SessionId, toolCall, result, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

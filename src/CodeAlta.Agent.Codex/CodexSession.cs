@@ -14,6 +14,10 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
     private readonly SemaphoreSlim _closeGate = new(1, 1);
     private readonly ConcurrentDictionary<string, NativeTool> _nativeTools = new(StringComparer.Ordinal);
     private readonly List<Task> _requestReplies = [];
+    private readonly Lock _replyGate = new();
+    private CancellationTokenSource? _interactionLifetime;
+    private AgentTurnRequest? _request;
+    private TaskCompletionSource? _turnAcknowledged;
     private CodexClient? _client;
     private CancellationTokenSource? _readerLifetime;
     private Task? _reader;
@@ -29,6 +33,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
     {
         if (context.SessionId != sessionId) throw new InvalidOperationException("The run belongs to another session.");
         _run = context;
+        _interactionLifetime = CancellationTokenSource.CreateLinkedTokenSource(context.ExecutionToken);
     }
 
     internal async ValueTask EndRunAsync(AgentRunId runId)
@@ -36,6 +41,16 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         if (_run?.RunId != runId) return;
         if (_readingTurn) await AbortAsync().ConfigureAwait(false);
         _run = null;
+        if (_interactionLifetime is { } lifetime)
+        {
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            Task[] replies;
+            lock (_replyGate) replies = _requestReplies.ToArray();
+            await Task.WhenAll(replies).ConfigureAwait(false);
+            lifetime.Dispose();
+            _interactionLifetime = null;
+        }
+        _request = null;
     }
 
     internal async Task<AgentTurnResponse> ExecuteAsync(AgentTurnRequest request,
@@ -46,6 +61,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         await _turnGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            _request = request;
             if (!_readingTurn)
             {
                 await BindAsync(request, token).ConfigureAwait(false);
@@ -62,11 +78,13 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                 _binding = _binding with { InputPending = true, InputAttemptId = request.RunId.Value };
                 await CheckpointAsync(request, token).ConfigureAwait(false);
                 _readingTurn = true;
+                _turnAcknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 var response = await _client!.TurnStartAsync(new() { ThreadId = _binding.ThreadId, Input = input.ToArray(), ClientUserMessageId = request.RunId.Value,
                     Cwd = request.WorkingDirectory, Model = request.ModelId, Effort = request.ReasoningEffort?.ToString().ToLowerInvariant() }, token).ConfigureAwait(false);
                 _turnId = response.Turn.Id;
                 _binding = _binding with { Users = users, TurnId = _turnId, BootstrapAcknowledged = true };
                 await CheckpointAsync(request, token).ConfigureAwait(false);
+                _turnAcknowledged.TrySetResult();
             }
             return await ReadSegmentAsync(request, onUpdate, onSessionUpdate, token).ConfigureAwait(false);
         }
@@ -104,7 +122,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         }
         else
         {
-            var started = await _client.ThreadStartAsync(new() { DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId }, token).ConfigureAwait(false);
+            var started = await _client.ThreadStartAsync(new() { DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId, DynamicTools = BridgeTools() }, token).ConfigureAwait(false);
             var trailingUsers = request.Conversation.Reverse().TakeWhile(static message => message.Role == AgentConversationRole.User).Count();
             var prior = canonical.Take(canonical.Count - trailingUsers).ToArray();
             _binding = new() { ThreadId = started.Thread.Id, InstructionsHash = hash, HistoryHash = HistoryHash(prior), HistoryMessages = prior.Length,
@@ -131,6 +149,8 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                         continue;
                     case CodexNotification<ItemCompletedNotification> completed when Owns(completed.Parameters.ThreadId):
                         CompleteNativeTool(completed.Parameters.TurnId, completed.Parameters.Item);
+                        if (completed.Parameters.Item is ThreadItem.DynamicToolCallThreadItem dynamicItem && _bridgeCalls.TryGetValue(CallId(completed.Parameters.TurnId, dynamicItem.Id), out var bridge))
+                            bridge.NativeCompleted = true;
                         break;
                     case CodexNotification<TurnCompletedNotification> terminal when Owns(terminal.Parameters.ThreadId):
                         foreach (var pending in _nativeTools.Values.Where(tool => tool.CallId.StartsWith($"codex:{terminal.Parameters.ThreadId}:{terminal.Parameters.Turn.Id}:", StringComparison.Ordinal) && !tool.Completion.Task.IsCompleted))
@@ -143,12 +163,15 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                     case CodexUnknownNotification unknown when unknown.Method is "item/started" or "item/completed" or "turn/completed":
                         throw new IOException("Codex sent an unsupported item or terminal contract; execution stopped without replay.");
                 }
-                var rejection = RejectUnsupportedRequestAsync(message);
+                var rejection = HandleRequestAsync(message, token);
                 if (!rejection.IsCompletedSuccessfully || rejection.Result)
                 {
-                    _requestReplies.RemoveAll(static task => task.IsCompleted);
-                    if (_requestReplies.Count >= 64) throw new IOException("Too many outstanding Codex interactions.");
-                    _requestReplies.Add(ObserveReplyAsync(rejection, messages));
+                    lock (_replyGate)
+                    {
+                        _requestReplies.RemoveAll(static task => task.IsCompleted);
+                        if (_requestReplies.Count >= 64) throw new IOException("Too many outstanding Codex interactions.");
+                        _requestReplies.Add(ObserveReplyAsync(rejection, messages));
+                    }
                     continue;
                 }
                 if (!messages.Writer.TryWrite(message)) throw new IOException("The Codex session message buffer overflowed; execution stopped without dropping events.");
@@ -171,6 +194,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         {
             messages.Writer.TryComplete(ex);
             if (_readerLifetime is not null) await _readerLifetime.CancelAsync().ConfigureAwait(false);
+            if (_client is { } client) await client.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -186,6 +210,15 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         {
             switch (message)
             {
+                case CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> dynamicCall when Owns(dynamicCall.Parameters.ThreadId) && dynamicCall.Parameters.TurnId == _turnId:
+                    var bridge = _bridgeCalls[CallId(dynamicCall.Parameters.TurnId, dynamicCall.Parameters.CallId)];
+                    if (bridge.Exposed) break;
+                    bridge.Exposed = true;
+                    parts.Add(new AgentMessagePart.ToolCall(bridge.CallId, bridge.Name, bridge.Arguments)); ids.Add(bridge.CallId);
+                    return Response(request, parts, ids, true);
+                case CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> staleCall:
+                    await RejectBridgeAsync(staleCall, "The native turn identity is stale.").ConfigureAwait(false);
+                    break;
                 case CodexNotification<AgentMessageDeltaNotification> text when Owns(text.Parameters.ThreadId) && text.Parameters.TurnId == _turnId:
                     await onUpdate(new() { Kind = AgentContentKind.Assistant, ContentId = ContentId(text.Parameters.ItemId), Text = text.Parameters.Delta }, token).ConfigureAwait(false);
                     break;
@@ -231,6 +264,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                 case CodexNotification<TurnCompletedNotification> terminal when Owns(terminal.Parameters.ThreadId) && terminal.Parameters.Turn.Id == _turnId:
                     _readingTurn = false;
                     _binding = _binding! with { InputPending = false, TurnId = null };
+                    RecordNativeDeliveries();
                     if (terminal.Parameters.Turn.Status != TurnStatus.Completed)
                         throw new InvalidOperationException(terminal.Parameters.Turn.Error?.Message ?? $"Codex turn {terminal.Parameters.Turn.Status}.");
                     await CheckpointAsync(request, token).ConfigureAwait(false);
@@ -257,6 +291,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
     }
     internal AgentToolDefinition ResolveTool(AgentMessagePart.ToolCall call)
     {
+        if (_bridgeCalls.TryGetValue(call.CallId, out var bridge)) return ResolveBridge(call, bridge);
         if (!_nativeTools.TryGetValue(call.CallId, out var tool)) throw new InvalidOperationException("Codex tool identity is not owned by this session.");
         return new(new(tool.Name, "A tool executed by Codex.", ObjectSchema()), async (invocation, token) =>
         {
@@ -319,19 +354,9 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             ? new UserInput.LocalImageUserInput { Path = parsed.LocalPath } : new UserInput.ImageUserInput { Url = uri.Value },
         _ => throw new NotSupportedException("Codex input requires text or image content."),
     });
-    private static Task<bool> RejectUnsupportedRequestAsync(CodexServerMessage message) => message switch
-    {
-        CodexServerRequest<CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse> r => RejectAsync(r),
-        CodexServerRequest<FileChangeRequestApprovalParams, FileChangeRequestApprovalResponse> r => RejectAsync(r),
-        CodexServerRequest<ToolRequestUserInputParams, ToolRequestUserInputResponse> r => RejectAsync(r),
-        CodexServerRequest<McpServerElicitationRequestParams, McpServerElicitationRequestResponse> r => RejectAsync(r),
-        CodexServerRequest<PermissionsRequestApprovalParams, PermissionsRequestApprovalResponse> r => RejectAsync(r),
-        CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> r => RejectAsync(r),
-        _ => Task.FromResult(false),
-    };
-    private static async Task<bool> RejectAsync<T, R>(CodexServerRequest<T, R> request) { await request.RejectAsync(-32601, "The host interaction bridge is not available.").ConfigureAwait(false); return true; }
     private async Task AbortAsync()
     {
+        _turnAcknowledged?.TrySetCanceled();
         try
         {
             if (_client is not null && _binding is not null && _turnId is not null)
@@ -350,11 +375,14 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             if (_client is not null) await _client.DisposeAsync().ConfigureAwait(false);
             if (_readerLifetime is not null) await _readerLifetime.CancelAsync().ConfigureAwait(false);
             if (_reader is not null) await _reader.ConfigureAwait(false);
-            await Task.WhenAll(_requestReplies).ConfigureAwait(false);
-            _requestReplies.Clear();
+            Task[] replies;
+            lock (_replyGate) replies = _requestReplies.ToArray();
+            await Task.WhenAll(replies).ConfigureAwait(false);
+            lock (_replyGate) _requestReplies.Clear();
             _readerLifetime?.Dispose();
             _readerLifetime = null; _reader = null; _client = null; _messages = null;
             _nativeTools.Clear();
+            _bridgeCalls.Clear();
         }
         finally { _closeGate.Release(); }
     }
