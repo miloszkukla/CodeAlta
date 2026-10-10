@@ -1,5 +1,5 @@
 import type { WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
-import { sessionsForProject } from "./workspace";
+import { sessionScopePath, sessionsForProject } from "./workspace";
 
 export type SessionInfoView = Readonly<{
   id: string;
@@ -34,8 +34,8 @@ export function sessionInfoView(snapshot: WorkspaceSnapshot, session: WorkspaceS
     scopeWarning: null, path: null, worktree: null, provider: null, updatedAt: null, createdAt: null, canCopyId: false,
   };
 
-  const project = session.scopeKind === "project" && session.projectId && session.workspacePath
-    ? snapshot.projects.filter(value => value.id === session.projectId && value.path === session.workspacePath)
+  const project = session.scopeKind === "project" && session.projectId && sessionScopePath(session)
+    ? snapshot.projects.filter(value => value.id === session.projectId && value.path === sessionScopePath(session))
     : [];
   const verifiedProject = project.length === 1 ? project[0] : null;
   const scope = verifiedProject ? `Project: ${verifiedProject.name}`

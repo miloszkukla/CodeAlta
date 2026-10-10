@@ -6,10 +6,17 @@ internal static class CodexConnectionFactory
 {
     internal static Task<CodexClient> ConnectAsync(CodexModelProviderRuntimeOptions options, string? directory, CancellationToken token, bool harness = false)
     {
+        ValidateProfile(options);
         var process = new CodexProcessOptions { ExecutablePath = ResolveExecutable(options.Command), CodexHome = options.CodexHome, WorkingDirectory = directory, EnableMultiAgentV2 = harness };
         return options.Connect is { } connect ? connect(process, token) : CodexClient.ConnectAsync(process,
             new() { RequestTimeout = options.ControlTimeout },
             new() { ClientInfo = new() { Name = "codealta", Title = "CodeAlta", Version = "1.0" }, Capabilities = new() { ExperimentalApi = true } }, token);
+    }
+
+    internal static void ValidateProfile(CodexModelProviderRuntimeOptions options)
+    {
+        if (options.CodexHome is { } home && !Path.IsPathFullyQualified(home))
+            throw new ArgumentException("The Codex profile directory must be an absolute path.", nameof(options));
     }
 
     internal static string ResolveExecutable(string? command)

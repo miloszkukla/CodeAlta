@@ -13,7 +13,7 @@ internal sealed class ScriptedCodexFactory : IAsyncDisposable
     internal List<CodexProcessOptions> ProcessOptions { get; } = [];
     internal Action<ScriptedCodexServer>? Configure { get; set; }
 
-    internal CodexModelProviderRuntimeOptions CreateOptions(bool enabled = true, string? include = null, string? single = null, string? codexHome = null, TimeSpan? controlTimeout = null) => new()
+    internal CodexModelProviderRuntimeOptions CreateOptions(bool enabled = true, string? include = null, string? single = null, string? codexHome = null, TimeSpan? controlTimeout = null, string? hostPermissionMode = null) => new()
     {
         ProviderKey = "codex-server",
         Command = Environment.ProcessPath!,
@@ -22,6 +22,7 @@ internal sealed class ScriptedCodexFactory : IAsyncDisposable
         ModelsIncludeRegex = include,
         SingleModelId = single,
         CodexHome = codexHome,
+        HostPermissionMode = hostPermissionMode,
         ControlTimeout = controlTimeout ?? TimeSpan.FromSeconds(2),
         Connect = ConnectAsync,
     };

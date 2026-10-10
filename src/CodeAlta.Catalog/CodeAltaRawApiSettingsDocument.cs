@@ -314,10 +314,14 @@ public sealed class CodeAltaProviderDocument
     public int? NetworkTimeoutSeconds { get; set; }
 
     /// <summary>
-    /// Gets or sets the path or the name of the executable of a provider that runs a CLI (<c>claude-code</c>).
+    /// Gets or sets the path or the name of the executable of a provider that runs a CLI (<c>claude-code</c> or <c>codex-app-server</c>).
     /// </summary>
     [JsonPropertyName("command")]
     public string? Command { get; set; }
+
+    /// <summary>Gets or sets the absolute Codex CLI profile directory for a <c>codex-app-server</c> provider.</summary>
+    [JsonPropertyName("codex_home")]
+    public string? CodexHome { get; set; }
 
     /// <summary>
     /// Gets or sets arguments added to the command line of a provider that runs a CLI (<c>claude-code</c>).
@@ -326,7 +330,7 @@ public sealed class CodeAltaProviderDocument
     public List<string>? Arguments { get; set; }
 
     /// <summary>
-    /// Gets or sets the permission mode a provider that runs a CLI starts it with (<c>claude-code</c>).
+    /// Gets or sets the CLI permission mode for Claude Code, or the host approval preference for Codex app-server.
     /// </summary>
     [JsonPropertyName("permission_mode")]
     public string? PermissionMode { get; set; }

@@ -65,7 +65,8 @@ export function sendFailureMessage(status: string, reason?: string): string {
   }
 }
 
-export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, active = true, observing = true }: {
+export function OwnedSessionPanel({ nativeChild = false, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, active = true, observing = true }: {
+  nativeChild?: boolean;
   active?: boolean;
   observing?: boolean;
   sessionId: string; epoch: string; submissions: ReturnType<typeof createOwnedSubmissions>; capability: ReturnType<typeof createMutationCapability>;
@@ -176,7 +177,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
     setChoicesNotice("Selections apply on Send; active runs and queued text are unchanged.");
   }), [epoch, sessionId, capability, selections]);
   useEffect(() => {
-    if (!observing) { setLoadingChoices(false); return; }
+    if (nativeChild || !observing) { setLoadingChoices(false); return; }
     const controller = new AbortController();
     const revision = selectionRevision.current;
     setChoicesNotice("Loading session choices…");
@@ -208,7 +209,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
       }).catch(() => { if (!controller.signal.aborted && revision === selectionRevision.current) setChoicesNotice("Session choices could not be loaded. Reopen the Model selector to try again."); })
       .finally(() => { if (!controller.signal.aborted) setLoadingChoices(false); });
     return () => controller.abort();
-  }, [epoch, sessionId, capability, selections, choicesRevision, observing]);
+  }, [epoch, sessionId, capability, selections, choicesRevision, observing, nativeChild]);
   const [steerText, setSteerText] = useState("");
   const [steerMessage, setSteerMessage] = useState("Refresh runtime state explicitly before targeting a run.");
   const [compactMessage, setCompactMessage] = useState("Refresh runtime state explicitly before attempting idle compaction.");
@@ -414,6 +415,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
   // Above the composer and never refused: a queued prompt waits for the session to be idle, a steering prompt
   // for the running turn. Only the composer's own text takes its images along.
   function stagePrompt(kind: "Queue" | "Steer", value = text, attached = value === latestText.current ? images : []) {
+    if (nativeChild) return false;
     if (pending || invalidEpoch) return false;
     if (!queue.composer.add(kind, epoch, sessionId, value, attached.length ? attached : null)) return false;
     if (value === latestText.current) {
@@ -529,6 +531,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
     if (!capability.observe(result)) setInvalidEpoch(true);
   }
   function submit() {
+    if (nativeChild) return;
     const signal = scope.current?.signal;
     sendDiagnostics.info("composer action", { mounted: !!signal, aborted: signal?.aborted ?? false,
       capabilityValid: capability.canMutate(), pending: !!submissions.pending(sessionId),
@@ -591,7 +594,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
     if (!active) return;
     const run = (event: Event) => {
       const command = (event as CustomEvent<string>).detail;
-      if (invalidEpoch) return;
+      if (invalidEpoch || nativeChild && command !== "abort") return;
       if (command === "send") submit();
       else if (command === "abort") { if (composerBusy || availableAbortRun || pendingAbortRun) abortRun(); }
       else if (command === "clearQueue") queue.composer.clear(epoch, sessionId);
@@ -612,7 +615,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
       if (request.handled || (request.sessionId ? request.sessionId !== sessionId : !active)) return;
       request.handled = true;
       if (request.kind === "state") { request.state = { sessionId, draftText: latestText.current, busy: composerBusy }; request.result = true; return; }
-      if (invalidEpoch || pending) return;
+      if (invalidEpoch || pending || nativeChild) return;
       const value = request.text ?? "";
       // A prompt that names its agent prompt goes with it or not at all: a plan is carried out by the default one.
       if (request.agentPromptId && (request.kind === "send" || request.kind === "enqueue") && selected?.agentPromptId !== request.agentPromptId) {
@@ -642,7 +645,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
   // One shot per mounted composer: the parent's marker is a ref, so this prop outlives its consumption.
   const autoSent = useRef(false);
   useEffect(() => {
-    if (!autoSend || autoSent.current || text !== autoSend.text || pending || invalidEpoch || !scope.current || scope.current.signal.aborted
+    if (nativeChild || !autoSend || autoSent.current || text !== autoSend.text || pending || invalidEpoch || !scope.current || scope.current.signal.aborted
       || !choices || choices.status !== "ok" || choices.epoch !== epoch || choices.sessionId !== sessionId) return;
     const latest = selections.current(epoch, sessionId);
     if ((latest || selection) && (!validSelection(choices, latest ?? selection!) || latest && selection !== latest)) return;
@@ -700,6 +703,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
     stagePrompt(images.length ? "Queue" : "Steer");
   }
   function steer(fromComposer = false) {
+    if (nativeChild) return;
     if (images.length || pending?.request.images?.length) { setImageNotice("Steer refuses image attachments. Use normal Send or remove attachments first."); return; }
     const signal = scope.current?.signal;
     if (!signal || signal.aborted || !capability.canMutate()) return;
@@ -730,6 +734,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
     });
   }
   function compact() {
+    if (nativeChild) return;
     const signal = scope.current?.signal;
     if (!signal || signal.aborted || !capability.canMutate()) return;
     const retained = compaction.pending(sessionId);
@@ -766,6 +771,7 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
     });
   }
   function queueTextInHost(fromComposer: boolean) {
+    if (nativeChild) return;
     if (images.length || pending?.request.images?.length) { setImageNotice("Queue refuses image attachments. Use normal Send or remove attachments first."); return; }
     const signal = scope.current?.signal;
     if (!signal || signal.aborted || !capability.canMutate()) return;
@@ -874,6 +880,20 @@ export function OwnedSessionPanel({ onRunActivity, toolOutputs, sessionId, epoch
       inputRevision.current++;
       if (canEditImages() && imageOwner.replace(imageKey, images, images.filter((_, i) => i !== index))) setImageNotice("");
     }} />;
+  if (nativeChild) return <>
+    {permissionReviewer && <CommandPermissionPanel reviewer={permissionReviewer} epoch={epoch} sessionId={sessionId}
+      canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} running={composerBusy}
+      instruct={() => {}} takeFocus={() => false} onAnswered={() => {}} visible={active} />}
+    <div className="native-session-controls"><span>{t("Native Codex child — input is managed by its parent.")}</span>{infoControl}
+      {usageTarget && <SessionUsageInspector key={JSON.stringify(usageTarget)} target={usageTarget} capability={capability} persisted={persistedUsage}
+        provider={observedProvider ?? null} model={null} refreshKey={`${observing}:${composerBusy}:${liveState?.snapshot?.revision ?? ""}`} />}
+      <BackgroundTasksStatus tasks={background} disabled={invalidEpoch} onStop={stopBackgroundTask}
+        renderOutput={props => <BackgroundJobDialog {...props} outputs={toolOutputs} />} />
+      <Button intent="danger" icon={<AppIcon name="stop" size={16} fill="currentColor" />} onClick={abortRun}
+        disabled={invalidEpoch || !!pendingAbortRun?.inFlight || (pendingAbortRun ? !capability.canSubmit(pendingAbortRun.request) : !availableAbortRun || !capability.canSubmit(availableAbortRun))}
+        aria-label={t("Cancel observed run")} title={t("Stop the running turn")} />
+    </div>
+  </>;
   stageLatest.current = stagePrompt;
   editLatest.current = editText;
   return <>

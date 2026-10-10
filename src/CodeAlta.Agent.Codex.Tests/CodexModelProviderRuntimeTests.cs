@@ -8,6 +8,68 @@ namespace CodeAlta.Agent.Codex.Tests;
 public sealed class CodexModelProviderRuntimeTests
 {
     [TestMethod]
+    [DataRow("default")]
+    [DataRow("acceptEdits")]
+    [DataRow("bypassPermissions")]
+    public async Task HostApprovalPreference_IsDescribedWithoutOverridingNativeSandboxOrApprovalSettings(string preference)
+    {
+        await using var factory = new ScriptedCodexFactory();
+        var options = factory.CreateOptions(hostPermissionMode: preference);
+        var descriptor = CodexModelProviderRuntime.CreateDescriptor(options);
+        Assert.AreEqual(0, factory.Connections.Count);
+        Assert.AreEqual(preference, descriptor.DefaultPermissionMode);
+        CollectionAssert.AreEqual(new[] { "default", "acceptEdits", "bypassPermissions" }, descriptor.PermissionModes!.ToArray());
+        await using var runtime = new CodexModelProviderRuntime(options);
+        await CodexTurnExecutorTests.ExecuteAsync((CodexTurnExecutor)runtime.CreateTurnExecutor(), CodexTurnExecutorTests.Request([CodexTurnExecutorTests.User("native owns its policy")]));
+
+        var server = factory.Connections.Single();
+        foreach (var method in new[] { "thread/start", "turn/start" })
+        {
+            var request = server.Requests(method).Single().GetProperty("params");
+            foreach (var field in new[] { "approvalPolicy", "sandbox", "sandboxPolicy", "baseInstructions", "permissions" })
+                Assert.IsFalse(request.TryGetProperty(field, out _), "Host approval preference unexpectedly replaced native " + field);
+        }
+        Assert.AreEqual(AgentTransportKind.CodexAppServer, runtime.RuntimeDescriptor.TransportKind);
+        Assert.IsTrue(factory.ProcessOptions.Single().EnableMultiAgentV2);
+    }
+
+    [TestMethod]
+    public void HostApprovalModes_AreImmutableAndUnsupportedPreferencesFailBeforeConnecting()
+    {
+        var modes = (IList<string>)CodexModelProviderRuntimeOptions.HostPermissionModes;
+        Assert.IsTrue(modes.IsReadOnly);
+        Assert.ThrowsExactly<NotSupportedException>(() => modes[0] = "plan");
+        CollectionAssert.AreEqual(new[] { "default", "acceptEdits", "bypassPermissions" }, modes.ToArray());
+        foreach (var mode in new[] { "plan", "auto", "dontAsk", "AcceptEdits" })
+            Assert.ThrowsExactly<ArgumentException>(() => CodexModelProviderRuntime.CreateDescriptor(new() { ProviderKey = "native", HostPermissionMode = mode }));
+    }
+
+    [TestMethod]
+    public async Task ModelAndAccountInspection_UseSeparateOwnedConnectionsInTheConfiguredProfileWithoutHarnessOverrides()
+    {
+        await using var factory = new ScriptedCodexFactory();
+        var profile = Path.Combine(Path.GetTempPath(), "CodeAlta-native-model-profile-" + Guid.NewGuid().ToString("N"));
+        await using var runtime = new CodexModelProviderRuntime(factory.CreateOptions(codexHome: profile));
+
+        await runtime.ListModelsAsync(runtime.RuntimeDescriptor);
+        var probe = await runtime.ProbeAsync();
+
+        Assert.AreEqual(ModelProviderAvailability.Ready, probe.Availability);
+        Assert.AreEqual(2, factory.Connections.Count);
+        CollectionAssert.AreEqual(new[] { "model/list" }, factory.Connections[0].Frames.Select(frame => frame.GetProperty("method").GetString()!).ToArray());
+        CollectionAssert.AreEqual(new[] { "account/read", "model/list" }, factory.Connections[1].Frames.Select(frame => frame.GetProperty("method").GetString()!).ToArray());
+        foreach (var options in factory.ProcessOptions)
+        {
+            Assert.AreEqual(profile, options.CodexHome);
+            Assert.AreEqual(Path.GetFullPath(Environment.ProcessPath!), options.ExecutablePath);
+            Assert.IsNull(options.WorkingDirectory);
+            Assert.IsFalse(options.EnableMultiAgentV2);
+        }
+        foreach (var server in factory.Connections) await Assert.ThrowsAsync<IOException>(() => server.Client.AccountReadAsync(new()));
+        Assert.IsFalse(Directory.Exists(profile));
+    }
+
+    [TestMethod]
     public async Task RuntimeConstructionAndLifecycle_AreLazyAndDisableLocalCompaction()
     {
         await using var factory = new ScriptedCodexFactory();

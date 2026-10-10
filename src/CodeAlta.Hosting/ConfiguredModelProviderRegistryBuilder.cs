@@ -1,6 +1,7 @@
 using CodeAlta.Agent;
 using CodeAlta.Agent.Anthropic;
 using CodeAlta.Agent.Claude;
+using CodeAlta.Agent.Codex;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.Xai;
 using CodeAlta.Agent.GoogleGenAI;
@@ -143,14 +144,15 @@ public static class ConfiguredModelProviderRegistryBuilder
 
     /// <summary>
     /// Gets the permission modes a provider of a type can be configured with and a session of it given: those of the
-    /// Claude Code CLI for a provider that runs it, none for any other type.
+    /// Claude Code CLI modes or Codex host approval preferences; none for other provider types.
     /// </summary>
     /// <param name="providerType">The provider type of the configuration (<c>type</c>), such as <c>claude-code</c>.</param>
     /// <returns>The modes, empty when the type has none.</returns>
     public static IReadOnlyList<string> GetPermissionModes(string? providerType)
         => string.Equals(providerType?.Trim(), ClaudeCodeModelProviderRuntime.ProviderType, StringComparison.OrdinalIgnoreCase)
             ? ClaudeCodeModelProviderRuntimeOptions.PermissionModes
-            : [];
+            : string.Equals(providerType?.Trim(), CodexModelProviderRuntime.ProviderType, StringComparison.OrdinalIgnoreCase)
+                ? CodexModelProviderRuntimeOptions.HostPermissionModes : [];
 
     /// <summary>
     /// Tries to compose one provider descriptor and a lazy runtime factory without registering or invoking it.
@@ -212,6 +214,18 @@ public static class ConfiguredModelProviderRegistryBuilder
                 return TryCreateVertexAIProvider(definition, stateRootPath, modelCatalog, out descriptor, out createRuntime);
             case "mistral":
                 return TryCreateMistralProvider(definition, stateRootPath, modelCatalog, out descriptor, out createRuntime);
+            case CodexModelProviderRuntime.ProviderType:
+                var nativeOptions = new CodexModelProviderRuntimeOptions
+                {
+                    ProviderKey = definition.ProviderKey, DisplayName = ResolveProviderDisplayName(definition), Command = NormalizeText(definition.Command),
+                    CodexHome = NormalizeText(definition.CodexHome), HostPermissionMode = NormalizeText(definition.PermissionMode),
+                    DefaultModelId = NormalizeText(definition.Model), DefaultReasoningEffort = ParseReasoningEffort(definition.ReasoningEffort),
+                    SingleModelId = NormalizeText(definition.SingleModelId), ModelsIncludeRegex = NormalizeText(definition.ModelsIncludeRegex),
+                    IsEnabled = definition.Enabled != false, IsDefault = true, SortModels = definition.SortModels == true,
+                };
+                descriptor = CodexModelProviderRuntime.CreateDescriptor(nativeOptions);
+                createRuntime = () => new CodexModelProviderRuntime(nativeOptions);
+                return true;
             case ClaudeCodeModelProviderRuntime.ProviderType:
                 return TryCreateClaudeCodeProvider(definition, modelCatalog, out descriptor, out createRuntime);
             default:

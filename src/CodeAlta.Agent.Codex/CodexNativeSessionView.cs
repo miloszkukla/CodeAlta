@@ -8,7 +8,7 @@ using CodeAlta.Agent.Runtime.Tools;
 namespace CodeAlta.Agent.Codex;
 
 internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, CodexSession engine,
-    AgentProviderSessionContext context, AgentNativeChildHost host) : IAgentNativeSessionView, IAgentTargetedAbortProvider
+    AgentProviderSessionContext context, AgentNativeChildHost host) : IAgentNativeSessionView, IAgentTargetedAbortProvider, IAgentBackgroundTaskProvider
 {
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _canonicalGate = new(1, 1);
@@ -23,6 +23,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
     private AgentRunId? _activeRun;
     private Task? _projector;
     private IDisposable? _registration;
+    private IDisposable? _backgroundRegistration;
     private AgentSessionState _state = context.State;
 
     public AgentNativeSessionBinding Binding => binding;
@@ -30,9 +31,18 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
     public ModelProviderId ProviderId => context.ProviderId;
     public string SessionId => binding.SessionId;
     public string? WorkspacePath => binding.WorkingDirectory;
+    public IReadOnlyList<AgentBackgroundTask> BackgroundTasks => engine.BackgroundTasks;
+    public Task<bool> StopBackgroundTaskAsync(string taskId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        return CanControl ? engine.StopBackgroundTaskAsync(taskId, cancellationToken) : Task.FromResult(false);
+    }
 
     internal void Start()
     {
+        _backgroundRegistration = engine.OnBackgroundTasksChanged((tasks, ended) =>
+            Publish([new AgentBackgroundTasksEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, tasks, ended)]));
+        Publish([new AgentBackgroundTasksEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, engine.BackgroundTasks, [])]);
         _projector = ProjectAsync();
         _registration = engine.OnProviderTurn(() =>
         {
@@ -120,6 +130,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
                         : new AgentContentDeltaEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, delta.Kind, delta.ContentId ?? runId.Value, null, delta.Text, delta.Details);
                     await AppendAsync([item], ct).ConfigureAwait(false);
                 }, (update, ct) => AppendAsync([new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, update.Kind, update.Message, update.Details)], ct), execution.Token).ConfigureAwait(false);
+                if (response.Usage is { } usage) await PersistUsageAsync(usage, runId, token).ConfigureAwait(false);
                 var events = new List<AgentEvent>();
                 var knownCalls = snapshot.SelectMany(message => message.Parts).OfType<AgentMessagePart.ToolCall>().Select(call => call.CallId).ToHashSet(StringComparer.Ordinal);
                 var assistant = response.AssistantMessage with { Parts = response.AssistantMessage.Parts.Where(part => part is not AgentMessagePart.ToolCall call || !knownCalls.Contains(call.CallId)).ToArray() };
@@ -250,6 +261,23 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
         Publish(events);
     }
 
+    private async Task PersistUsageAsync(AgentSessionUsage usage, AgentRunId run, CancellationToken token)
+    {
+        var events = new AgentEvent[] { new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, run,
+            AgentSessionUpdateKind.UsageUpdated, "Native child usage updated.", Usage: usage) };
+        await _journalGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, SessionId, events, token).ConfigureAwait(false);
+            var candidate = _state with { Usage = usage, UpdatedAt = DateTimeOffset.UtcNow };
+            await context.Store.UpsertStateAsync(candidate, token).ConfigureAwait(false);
+            await context.Store.UpsertSessionAsync(context.Summary with { Usage = usage, UpdatedAt = candidate.UpdatedAt }, token).ConfigureAwait(false);
+            _state = candidate;
+        }
+        finally { _journalGate.Release(); }
+        Publish(events);
+    }
+
     private void Publish(IReadOnlyList<AgentEvent> events)
     {
         Action<AgentEvent>? subscribers;
@@ -294,6 +322,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
     internal async Task ShutdownAsync()
     {
         _registration?.Dispose();
+        _backgroundRegistration?.Dispose();
         await _lifetime.CancelAsync().ConfigureAwait(false);
         _turns.Writer.TryComplete();
         if (_projector is { } projector) await projector.ConfigureAwait(false);

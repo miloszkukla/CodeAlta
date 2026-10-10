@@ -1,3 +1,4 @@
+import { sessionScopePath } from "./workspace";
 import type { ReminderListResponse, WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
 import type { ReminderTarget } from "./reminderActions";
 import { selectedSessionInfoAvailable } from "./sessionInfo";
@@ -11,7 +12,7 @@ export function verifiedReminderCountTarget(snapshot: WorkspaceSnapshot, session
   if (projectId === null) return session.scopeKind === "global" && session.projectId === null;
   return session.scopeKind === "project" && session.projectId === projectId &&
     snapshot.projects.filter(project => project.id === projectId).length === 1 &&
-    snapshot.projects.some(project => project.id === projectId && project.path === session.workspacePath && !project.archived);
+    snapshot.projects.some(project => project.id === projectId && project.path === sessionScopePath(session) && !project.archived);
 }
 
 // The host's list contains all retained rows (at most 32), including completed rows.

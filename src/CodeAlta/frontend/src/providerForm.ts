@@ -12,6 +12,7 @@ export type ProviderForm = Readonly<{
   anthropicApiKey: string;
   /** The permission mode a provider that runs its own CLI starts its sessions in; blank for the CLI's own setting. */
   permissionMode: string;
+  command: string; codexHome: string; singleModelId: string; modelsIncludeRegex: string;
 }>;
 
 /** The form for an existing provider, or a blank form for a new one. */
@@ -20,9 +21,10 @@ export function providerForm(provider: GlobalConfigProvider | null, defaultProvi
     ? { key: provider.key, type: provider.type, enabled: provider.enabled, displayName: provider.displayName ?? "", model: provider.model ?? "",
       reasoningEffort: provider.reasoningEffort ?? "", apiUrl: provider.apiUrl ?? "", apiKeyEnv: provider.apiKeyEnv ?? "", apiKey: "",
       clearApiKey: false, makeDefault: provider.key === defaultProvider, icon: provider.icon ?? "", color: provider.color ?? "",
-      anthropicApiKey: provider.anthropicApiKey ?? "", permissionMode: provider.permissionMode ?? "" }
+      anthropicApiKey: provider.anthropicApiKey ?? "", permissionMode: provider.permissionMode ?? "", command: provider.command ?? "", codexHome: provider.codexHome ?? "",
+      singleModelId: provider.singleModelId ?? "", modelsIncludeRegex: provider.modelsIncludeRegex ?? "" }
     : { key: "", type: types[0] ?? "openai-chat", enabled: true, displayName: "", model: "", reasoningEffort: "", apiUrl: "", apiKeyEnv: "",
-      apiKey: "", clearApiKey: false, makeDefault: false, icon: "", color: "", anthropicApiKey: "", permissionMode: "" };
+      apiKey: "", clearApiKey: false, makeDefault: false, icon: "", color: "", anthropicApiKey: "", permissionMode: "", command: "", codexHome: "", singleModelId: "", modelsIncludeRegex: "" };
 }
 
 export function providerFormDirty(form: ProviderForm, baseline: ProviderForm): boolean {
@@ -49,9 +51,10 @@ export function providerEdit(form: ProviderForm): GlobalConfigProviderEdit {
   return { key: form.key.trim().toLowerCase(), type: form.type, enabled: form.enabled, displayName: optional(form.displayName), model: optional(form.model),
     reasoningEffort: optional(form.reasoningEffort), apiUrl: cli ? null : optional(form.apiUrl), apiKeyEnv: cli ? null : optional(form.apiKeyEnv),
     apiKey: cli || form.clearApiKey || !form.apiKey ? null : form.apiKey, clearApiKey: cli ? true : form.clearApiKey,
-    icon: optional(form.icon)?.toLowerCase() ?? null, color: optional(form.color), anthropicApiKey: cli ? optional(form.anthropicApiKey) : null,
+    icon: optional(form.icon)?.toLowerCase() ?? null, color: optional(form.color), anthropicApiKey: form.type === "claude-code" ? optional(form.anthropicApiKey) : null,
     // Only a provider that runs its own CLI takes a permission mode: the configuration file refuses it elsewhere.
-    permissionMode: cli ? optional(form.permissionMode) : null };
+    permissionMode: cli ? optional(form.permissionMode) : null, command: cli ? optional(form.command) : null,
+    codexHome: form.type === "codex-app-server" ? optional(form.codexHome) : null, singleModelId: optional(form.singleModelId), modelsIncludeRegex: optional(form.modelsIncludeRegex) };
 }
 
 /** Provider types that sign in through their own account flow instead of an API key. */
@@ -64,7 +67,7 @@ export function usesAccountSignIn(type: string): boolean {
  * sign-in of its own for them.
  */
 export function runsOwnCli(type: string): boolean {
-  return type === "claude-code";
+  return type === "claude-code" || type === "codex-app-server";
 }
 
 /** What to do about a provider that is not ready, when its test gave one of the reasons the host names. */
@@ -72,5 +75,8 @@ export function providerProblem(reason: string | null | undefined): MessageKey |
   return reason === "claude-code-signed-out" ? "Claude Code is not signed in. Run claude in a terminal and use /login, then test again."
     : reason === "claude-code-not-found" ? "Claude Code was not found. Install it, or set command of the provider to the path of its executable in the configuration file, then test again."
     : reason === "claude-code-unavailable" ? "Claude Code did not start or did not answer. Run claude in a terminal to check it, then test again."
+    : reason === "codex-app-server-signed-out" ? "Codex is not signed in. Run codex login, then test again."
+    : reason === "codex-app-server-not-found" ? "Codex CLI was not found. Install 0.162.1 or set its executable command."
+    : reason === "codex-app-server-unavailable" ? "Codex app-server did not answer. Check its executable and profile."
     : null;
 }

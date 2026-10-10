@@ -15,7 +15,7 @@ public sealed class CodexModelProviderRuntime : IAgentModelProviderRuntime, IMod
 
     /// <summary>Creates a runtime without launching Codex.</summary>
     /// <exception cref="ArgumentNullException">Options are null.</exception>
-    /// <exception cref="ArgumentException">The provider key is blank.</exception>
+    /// <exception cref="ArgumentException">The provider key, profile path or host approval preference is invalid.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The control timeout is not positive.</exception>
     public CodexModelProviderRuntime(CodexModelProviderRuntimeOptions options)
     {
@@ -24,17 +24,32 @@ public sealed class CodexModelProviderRuntime : IAgentModelProviderRuntime, IMod
         if (options.ControlTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "Control timeout must be positive.");
         _options = options;
         _executor = new(options);
-        Descriptor = new(new(options.ProviderKey.Trim()), options.DisplayName ?? options.ProviderKey.Trim(), ProviderType)
-        {
-            IsEnabled = options.IsEnabled, IsDefault = options.IsDefault, SortModels = options.SortModels,
-            DefaultModelId = options.SingleModelId ?? options.DefaultModelId, DefaultReasoningEffort = options.DefaultReasoningEffort,
-        };
+        Descriptor = CreateDescriptor(options);
         RuntimeDescriptor = new()
         {
             ProtocolFamily = ProviderType, ProviderKey = Descriptor.ProviderId.Value, DisplayName = Descriptor.DisplayName,
             TransportKind = AgentTransportKind.CodexAppServer, IsDefault = options.IsDefault,
-            Profile = new() { SupportsReasoningEffort = true, SupportsToolResultImages = true },
+            Profile = new() { SupportsReasoningEffort = true, SupportsToolResultImages = true, PermissionModes = CodexModelProviderRuntimeOptions.HostPermissionModes },
             Compaction = AgentCompactionSettings.Default with { Enabled = false },
+        };
+    }
+    /// <summary>Creates the catalog descriptor without resolving or launching the CLI.</summary>
+    /// <param name="options">Provider configuration.</param>
+    /// <returns>The configured descriptor.</returns>
+    /// <exception cref="ArgumentNullException">Options are null.</exception>
+    /// <exception cref="ArgumentException">The provider key, profile path or host approval preference is invalid.</exception>
+    public static ModelProviderDescriptor CreateDescriptor(CodexModelProviderRuntimeOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.ProviderKey);
+        CodexConnectionFactory.ValidateProfile(options);
+        if (options.HostPermissionMode is { } mode && !CodexModelProviderRuntimeOptions.HostPermissionModes.Contains(mode, StringComparer.Ordinal))
+            throw new ArgumentException("The Codex host approval preference is unsupported.", nameof(options));
+        return new(new(options.ProviderKey.Trim()), options.DisplayName ?? "Codex App Server", ProviderType)
+        {
+            IsEnabled = options.IsEnabled, IsDefault = options.IsDefault, SortModels = options.SortModels,
+            DefaultModelId = options.SingleModelId ?? options.DefaultModelId, DefaultReasoningEffort = options.DefaultReasoningEffort,
+            DefaultPermissionMode = options.HostPermissionMode, PermissionModes = CodexModelProviderRuntimeOptions.HostPermissionModes,
         };
     }
     /// <inheritdoc />
@@ -58,6 +73,12 @@ public sealed class CodexModelProviderRuntime : IAgentModelProviderRuntime, IMod
     public async Task<ModelProviderProbeResult> ProbeAsync(CancellationToken cancellationToken = default)
     {
         if (!Descriptor.IsEnabled) return new() { ProviderId = Descriptor.ProviderId, Availability = ModelProviderAvailability.Disabled };
+        try { CodexConnectionFactory.ResolveExecutable(_options.Command); }
+        catch (InvalidOperationException)
+        {
+            return new() { ProviderId = Descriptor.ProviderId, Availability = ModelProviderAvailability.Failed,
+                StatusMessage = "Codex CLI was not found. Install 0.162.1 or configure its executable.", ErrorCategory = "codex-app-server-not-found" };
+        }
         try
         {
             await using var client = await CodexConnectionFactory.ConnectAsync(_options, null, cancellationToken).ConfigureAwait(false);
@@ -103,7 +124,8 @@ public sealed class CodexModelProviderRuntime : IAgentModelProviderRuntime, IMod
                 result.Add(new(model.ModelValue, model.DisplayName, model.Description, ProviderType,
                     Enum.TryParse<AgentReasoningEffort>(model.DefaultReasoningEffort, true, out var effort) ? effort : null,
                     model.SupportedReasoningEfforts.Select(static option => Enum.TryParse<AgentReasoningEffort>(option.ReasoningEffort, true, out var value) ? (AgentReasoningEffort?)value : null)
-                        .Where(static value => value.HasValue).Select(static value => value.GetValueOrDefault()).Distinct().ToArray()));
+                        .Where(static value => value.HasValue).Select(static value => value.GetValueOrDefault()).Distinct().ToArray(),
+                    model.InputModalities is { } modalities ? new Dictionary<string, object?> { ["supportsImageInput"] = modalities.Contains(InputModality.Image) } : null));
             }
             cursor = page.NextCursor;
             if (cursor is not null && !seen.Add(cursor)) throw new IOException("Codex returned a repeated model cursor.");

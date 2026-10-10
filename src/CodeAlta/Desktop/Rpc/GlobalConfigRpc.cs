@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Hosting;
@@ -146,7 +147,8 @@ internal sealed class GlobalConfigService
                             Bound(definition?.Model), Bound(definition?.ReasoningEffort),
                             Bound(definition?.ApiUrl), Bound(effective.ApiUrl), Bound(definition?.ApiKeyEnv),
                             !string.IsNullOrEmpty(definition?.ApiKey), defaults.For(effective))
-                        { Icon = Bound(definition?.Icon), Color = Bound(definition?.Color), AnthropicApiKey = Bound(definition?.AnthropicApiKey), PermissionMode = Bound(definition?.PermissionMode) };
+                        { Icon = Bound(definition?.Icon), Color = Bound(definition?.Color), AnthropicApiKey = Bound(definition?.AnthropicApiKey), PermissionMode = Bound(definition?.PermissionMode), Command = Bound(definition?.Command), CodexHome = Bound(definition?.CodexHome),
+                            SingleModelId = Bound(definition?.SingleModelId), ModelsIncludeRegex = Bound(definition?.ModelsIncludeRegex) };
                     }).ToArray();
                 // The providers CodeAlta knows how to configure that this configuration does not have yet.
                 var builtIn = defaults.Template.Values.Where(entry => !providers.Any(provider => string.Equals(provider.Key, entry.ProviderKey, StringComparison.OrdinalIgnoreCase)))
@@ -166,6 +168,7 @@ internal sealed class GlobalConfigService
                     Unsupported = unsupported,
                     StartingProvider = starting?.Key,
                     PermissionModes = PermissionModes,
+                    CodexPermissionModes = ConfiguredModelProviderRegistryBuilder.GetPermissionModes("codex-app-server"),
                 };
             }
         }
@@ -207,7 +210,7 @@ internal sealed class GlobalConfigService
         var key = edit?.Key?.Trim().ToLowerInvariant();
         if (edit is null || string.IsNullOrEmpty(key) || key.Length > 64 || !key.All(static character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'))
             return new("invalid", null, "A provider key uses letters, digits, '-' or '_' (at most 64).", null, null, 0);
-        if (new[] { edit.DisplayName, edit.Model, edit.ReasoningEffort, edit.ApiUrl, edit.ApiKeyEnv, edit.ApiKey, edit.Type }.Any(static value => value?.Length > 2048))
+        if (new[] { edit.DisplayName, edit.Model, edit.ReasoningEffort, edit.ApiUrl, edit.ApiKeyEnv, edit.ApiKey, edit.Type, edit.Command, edit.CodexHome, edit.SingleModelId, edit.ModelsIncludeRegex }.Any(static value => value?.Length > 2048))
             return new("invalid", null, "A provider field is too long.", null, null, 0);
         // The file is written by hand too, and is read whatever these two say: only the form is held to their shape.
         var icon = Optional(edit.Icon)?.ToLowerInvariant();
@@ -220,8 +223,8 @@ internal sealed class GlobalConfigService
         if (anthropicApiKey is not (null or "use" or "ignore"))
             return new("invalid", null, "ANTHROPIC_API_KEY is used, ignored, or left to the answer of Claude Code.", null, null, 0);
         var permissionMode = Optional(edit.PermissionMode);
-        if (permissionMode is not null && !PermissionModes.Contains(permissionMode, StringComparer.Ordinal))
-            return new("invalid", null, $"A permission mode is one of: {string.Join(", ", PermissionModes)}.", null, null, 0);
+        if (permissionMode is not null && TakesPermissionMode(edit.Type) && !ConfiguredModelProviderRegistryBuilder.GetPermissionModes(edit.Type).Contains(permissionMode, StringComparer.Ordinal))
+            return new("invalid", null, $"A permission mode is one of: {string.Join(", ", ConfiguredModelProviderRegistryBuilder.GetPermissionModes(edit.Type))}.", null, null, 0);
         return Mutate(request.ExpectedEpoch, request.ExpectedRevision, request.ApplyProviders, (store, definitions) =>
         {
             var original = request.OriginalKey?.Trim();
@@ -241,6 +244,10 @@ internal sealed class GlobalConfigService
             definition.ReasoningEffort = Optional(edit.ReasoningEffort);
             definition.ApiUrl = Optional(edit.ApiUrl);
             definition.ApiKeyEnv = Optional(edit.ApiKeyEnv);
+            definition.Command = TakesPermissionMode(definition.ProviderType) ? Optional(edit.Command) : null;
+            definition.CodexHome = definition.ProviderType == "codex-app-server" ? Optional(edit.CodexHome) : null;
+            definition.SingleModelId = Optional(edit.SingleModelId);
+            definition.ModelsIncludeRegex = Optional(edit.ModelsIncludeRegex);
             // Only the CLI of Claude Code reads that variable by itself.
             definition.AnthropicApiKey = definition.ProviderType == "claude-code" ? anthropicApiKey : null;
             // Only a provider that runs the CLI takes a permission mode; the store refuses the field for any
@@ -359,7 +366,7 @@ internal sealed class GlobalConfigService
 
     private const int MaximumProviders = 64;
     private static readonly ImmutableArray<string> ProviderTypes =
-        ["openai-chat", "openai-responses", "azure-openai", "anthropic", "google-genai", "vertex-ai", "mistral", "codex", "copilot", "xai", "claude-code"];
+        ["openai-chat", "openai-responses", "azure-openai", "anthropic", "google-genai", "vertex-ai", "mistral", "codex", "copilot", "xai", "claude-code", "codex-app-server"];
     private static readonly ImmutableArray<string> ReasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
     /// <summary>
@@ -368,7 +375,7 @@ internal sealed class GlobalConfigService
     /// </summary>
     private static IReadOnlyList<string> PermissionModes => ConfiguredModelProviderRegistryBuilder.GetPermissionModes("claude-code");
 
-    /// <summary>Provider types that take a permission mode: the ones that run the Claude Code CLI.</summary>
+    /// <summary>Provider types that take CLI permission modes or host approval preferences.</summary>
     private static bool TakesPermissionMode(string? type) => ConfiguredModelProviderRegistryBuilder.GetPermissionModes(type).Count > 0;
 
     /// <summary>
@@ -480,10 +487,14 @@ internal sealed record GlobalConfigProvidersResponse(string Status, string? Revi
     public IReadOnlyList<GlobalConfigUnsupportedProvider> Unsupported { get; init; } = [];
 
     /// <summary>
-    /// The permission modes a provider that runs its own CLI can be given, for the form's selector. Empty for a
+    /// The Claude Code permission modes for the form's selector. Codex preferences are listed separately. Empty for a
     /// response that carries no listing.
     /// </summary>
     public IReadOnlyList<string> PermissionModes { get; init; } = [];
+
+    /// <summary>CodeAlta host approval preferences for the native Codex provider; CLI sandbox settings stay native.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public IReadOnlyList<string> CodexPermissionModes { get; init; } = [];
 
     /// <summary>
     /// The provider a new session starts with: <see cref="DefaultProvider"/> when it is enabled, otherwise the
@@ -522,9 +533,22 @@ internal sealed record GlobalConfigProvider(string Key, string Type, bool Enable
     /// </summary>
     public string? AnthropicApiKey { get; init; }
 
+    /// <summary>The executable path or command name for a CLI provider.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Command { get; init; }
+    /// <summary>The absolute native Codex profile directory.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CodexHome { get; init; }
+    /// <summary>A single selectable model, when configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SingleModelId { get; init; }
+    /// <summary>An optional discovered-model filter.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModelsIncludeRegex { get; init; }
+
     /// <summary>
-    /// The permission mode the file gives a provider that runs the Claude Code CLI; null when it leaves the mode
-    /// to the settings of the CLI, and always null for the other provider types.
+    /// The CLI permission mode or Codex host approval preference; null when the file leaves the preference
+    /// unset. Always null for providers without permission preferences.
     /// </summary>
     public string? PermissionMode { get; init; }
 }
@@ -545,9 +569,21 @@ internal sealed record GlobalConfigProviderEdit(string? Key, string? Type, bool 
 
     /// <summary><c>use</c> or <c>ignore</c> for <c>ANTHROPIC_API_KEY</c>; blank to follow Claude Code. Kept for <c>claude-code</c> only.</summary>
     public string? AnthropicApiKey { get; init; }
+
+    /// <summary>The executable path or command name for a CLI provider.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Command { get; init; }
+    /// <summary>The absolute native Codex profile directory.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CodexHome { get; init; }
+    /// <summary>A single selectable model, when configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SingleModelId { get; init; }
+    /// <summary>An optional discovered-model filter.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModelsIncludeRegex { get; init; }
     /// <summary>
-    /// The permission mode of a provider that runs the Claude Code CLI; blank to leave it to the settings of the
-    /// CLI. A provider of another type sends null: the configuration file takes the field for no other type.
+    /// The CLI permission mode or Codex host approval preference; blank to leave it unset. A provider of another type sends null: the configuration file takes the field for no other type.
     /// </summary>
     public string? PermissionMode { get; init; }
 }

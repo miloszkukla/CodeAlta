@@ -23,18 +23,23 @@ export async function loadWorkspace(
   }
 }
 
+/** Catalog affinity stays with the original owner when a native child uses another working directory. */
+export function sessionScopePath(session: { workspacePath: string | null; catalogPath?: string | null }): string | null {
+  return session.catalogPath ?? session.workspacePath;
+}
+
 export function sessionsForProject(snapshot: WorkspaceSnapshot, projectId: string | null) {
   if (projectId !== null) {
     const project = snapshot.projects.find(value => value.id === projectId);
     return project ? snapshot.sessions.filter(value => value.scopeKind === "project"
-      ? value.projectId === projectId && value.workspacePath === project.path
-      : value.scopeKind !== "global" && value.workspacePath === project.path) : [];
+      ? value.projectId === projectId && sessionScopePath(value) === project.path
+      : value.scopeKind !== "global" && sessionScopePath(value) === project.path) : [];
   }
   const knownPaths = new Set(snapshot.projects.map(value => value.path));
   const knownIds = new Set(snapshot.projects.map(value => value.id));
   return snapshot.sessions.filter(value => value.scopeKind === "global" || (value.scopeKind === "project"
     ? !knownIds.has(value.projectId ?? "") || !snapshot.projects.some(project => project.id === value.projectId
-        && project.path === value.workspacePath) : !value.workspacePath || !knownPaths.has(value.workspacePath)));
+        && project.path === sessionScopePath(value)) : !sessionScopePath(value) || !knownPaths.has(sessionScopePath(value) ?? "")));
 }
 
 /**
@@ -44,7 +49,7 @@ export function sessionsForProject(snapshot: WorkspaceSnapshot, projectId: strin
 export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
   return JSON.stringify([snapshot.projects.map(project => [project.id, project.name, project.path, project.archived]),
     snapshot.sessions.map(session => [session.id, session.title, session.parentSessionId, session.scopeKind, session.projectId, session.workspacePath,
-      session.worktreePath, session.worktreeMissing])
+      session.worktreePath, session.worktreeMissing, session.nativeChild, session.catalogPath])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
 }
 

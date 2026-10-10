@@ -42,6 +42,8 @@ public sealed class CodeAltaConfigStore
     private const string CodexSubscriptionProviderType = "codex";
     private const string CopilotDirectProviderType = "copilot";
     private const string XaiDirectProviderType = "xai";
+    private const string CodexAppServerProviderType = "codex-app-server";
+    private static IReadOnlyList<string> CodexAppServerPermissionModes { get; } = Array.AsReadOnly(new[] { "default", "acceptEdits", "bypassPermissions" });
     private const string ClaudeCodeProviderType = "claude-code";
     private const string ClaudeCodeDefaultDisplayName = "Claude Code";
     private static readonly string[] ClaudeCodePermissionModes = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
@@ -1451,6 +1453,7 @@ public sealed class CodeAltaConfigStore
             "vertex" or "vertex-ai" or "google-vertex" or "google_vertex" => "vertex-ai",
             "mistral" or "mistral-chat" or "mistral_chat" => "mistral",
             "codex" => CodexSubscriptionProviderType,
+            "codex-app-server" => CodexAppServerProviderType,
             "copilot" => CopilotDirectProviderType,
             "xai" or "xai-grok" or "grok" or "x-ai" => XaiDirectProviderType,
             "claude-code" or "claude_code" or "claudecode" or "claude-cli" or "claude-code-cli" => ClaudeCodeProviderType,
@@ -1476,12 +1479,19 @@ public sealed class CodeAltaConfigStore
         definition.Enabled ??= GetDefaultProviderEnabled(definition.ProviderKey);
         definition.ProviderType = NormalizeProviderType(definition.ProviderKey, definition.ProviderType)
             ?? throw new InvalidOperationException(
-                $"providers.{definition.ProviderKey} type must be one of: codex, copilot, openai-chat, openai-responses, azure-openai, anthropic, google-genai, vertex-ai, mistral, xai, claude-code.");
+                $"providers.{definition.ProviderKey} type must be one of: codex, copilot, openai-chat, openai-responses, azure-openai, anthropic, google-genai, vertex-ai, mistral, xai, claude-code, codex-app-server.");
         definition.Compaction = NormalizeAndCompleteCompactionSettings(definition.Compaction, DefaultCompaction);
         ApplyCodexSubscriptionDefaults(definition);
         ApplyCopilotDirectDefaults(definition);
         ApplyXaiDirectDefaults(definition);
         ApplyClaudeCodeDefaults(definition);
+        if (definition.ProviderType == CodexAppServerProviderType)
+        {
+            definition.DisplayName ??= "Codex App Server";
+            definition.Command = NormalizeText(definition.Command);
+            definition.CodexHome = NormalizeText(definition.CodexHome);
+            definition.PermissionMode = NormalizeText(definition.PermissionMode);
+        }
         ValidateProviderFields(definition);
     }
 
@@ -1558,11 +1568,15 @@ public sealed class CodeAltaConfigStore
 
     private static void ValidateProviderFields(CodeAltaProviderDocument definition)
     {
-        if (!string.Equals(definition.ProviderType, ClaudeCodeProviderType, StringComparison.Ordinal))
+        if (definition.ProviderType is not (ClaudeCodeProviderType or CodexAppServerProviderType))
         {
             RejectUnsupportedField(definition, "command", definition.Command);
-            RejectUnsupportedField(definition, "args", definition.Arguments is { Count: > 0 } ? definition.Arguments : null);
             RejectUnsupportedField(definition, "permission_mode", definition.PermissionMode);
+        }
+        if (definition.ProviderType != CodexAppServerProviderType) RejectUnsupportedField(definition, "codex_home", definition.CodexHome);
+        if (!string.Equals(definition.ProviderType, ClaudeCodeProviderType, StringComparison.Ordinal))
+        {
+            RejectUnsupportedField(definition, "args", definition.Arguments is { Count: > 0 } ? definition.Arguments : null);
             RejectUnsupportedField(definition, "anthropic_api_key", definition.AnthropicApiKey);
         }
 
@@ -1706,6 +1720,7 @@ public sealed class CodeAltaConfigStore
 
                 break;
 
+            case CodexAppServerProviderType:
             case ClaudeCodeProviderType:
                 // The CLI authenticates by itself, with what the user set up for it: CodeAlta holds no credential
                 // and names no endpoint for it.
@@ -1720,11 +1735,14 @@ public sealed class CodeAltaConfigStore
                 RejectUnsupportedField(definition, "extra_body", definition.ExtraBody);
                 RejectUnsupportedField(definition, "request", definition.Request);
                 RejectUnsupportedField(definition, "model_request", definition.ModelRequest);
+                if (definition.CodexHome is { } codexHome && !Path.IsPathFullyQualified(codexHome))
+                    throw new InvalidOperationException($"providers.{definition.ProviderKey} codex_home must be an absolute directory.");
+                var modes = definition.ProviderType == CodexAppServerProviderType ? CodexAppServerPermissionModes : ClaudeCodePermissionModes;
                 if (definition.PermissionMode is { } permissionMode &&
-                    !ClaudeCodePermissionModes.Contains(permissionMode, StringComparer.Ordinal))
+                    !modes.Contains(permissionMode, StringComparer.Ordinal))
                 {
                     throw new InvalidOperationException(
-                        $"providers.{definition.ProviderKey} permission_mode must be one of: {string.Join(", ", ClaudeCodePermissionModes)}.");
+                        $"providers.{definition.ProviderKey} permission_mode must be one of: {string.Join(", ", modes)}.");
                 }
 
                 if (definition.AnthropicApiKey is { } apiKeyChoice &&
@@ -2199,6 +2217,7 @@ public sealed class CodeAltaConfigStore
                !string.IsNullOrWhiteSpace(definition.ApiUrl) ||
                definition.NetworkTimeoutSeconds is not null ||
                !string.IsNullOrWhiteSpace(definition.Command) ||
+               !string.IsNullOrWhiteSpace(definition.CodexHome) ||
                definition.Arguments is { Count: > 0 } ||
                !string.IsNullOrWhiteSpace(definition.PermissionMode) ||
                !string.IsNullOrWhiteSpace(definition.AnthropicApiKey) ||
@@ -2295,6 +2314,7 @@ public sealed class CodeAltaConfigStore
             ApiUrl = definition.ApiUrl,
             NetworkTimeoutSeconds = definition.NetworkTimeoutSeconds,
             Command = definition.Command,
+            CodexHome = definition.CodexHome,
             Arguments = definition.Arguments is null ? null : [.. definition.Arguments],
             PermissionMode = definition.PermissionMode,
             AnthropicApiKey = definition.AnthropicApiKey,

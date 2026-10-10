@@ -3,7 +3,7 @@
 `CodeAlta.Codex` is the low-level app-server client. `CodeAlta.Codex.Generator`
 produces its checked-in contracts from a pruned JSON Schema snapshot. These
 projects have no runtime JSON-RPC dependency. `CodeAlta.Agent.Codex` is the native
-harness adapter; hosting registration follows in a separate phase. The existing
+harness adapter, registered by `CodeAlta.Hosting` as `codex-app-server`. The existing
 `codex` provider still uses CodeAlta's own agent loop.
 
 The snapshot was exported from Codex CLI **0.162.1**, including experimental
@@ -259,7 +259,49 @@ They never write replacement canonical conversation or provider state. Physical
 owner shutdown cancels and joins child routing, projections and interactions
 before releasing the shared connection.
 
-Hosting registration and Desktop integration follow in later phases.
+## Configuration and Desktop
+
+The disabled built-in **Codex App Server** entry uses `codex-app-server` for both
+its default key and its adapter type. Every existing key and type keeps its
+meaning; `codex` continues to use CodeAlta's loop with subscription authentication.
+Enable the new entry in Desktop Settings → Providers, or configure a separate
+key with the same type:
+
+```toml
+[providers.codex-app-server]
+enabled = true
+display_name = "Codex App Server"
+type = "codex-app-server"
+# command = "/absolute/path/to/codex"
+# codex_home = "/absolute/path/to/a/cli/profile"
+# model = "model-id-from-the-cli-catalog"
+# reasoning_effort = "low"
+# single_model_id = "model-id-from-the-cli-catalog"
+# models_include_regex = "^model-prefix"
+# permission_mode = "default"
+```
+
+`command` names an executable, not a shell command; Windows requires the native
+`.exe`. `codex_home` must be an absolute directory and becomes the owned
+process's `CODEX_HOME`. An omitted profile follows the CLI's inherited profile.
+Use `codex login` for that profile. CodeAlta neither imports nor writes its
+credentials, approval policy or sandbox configuration. Arbitrary CLI arguments,
+API credentials and endpoint fields are rejected for this adapter.
+
+`permission_mode` selects CodeAlta's host approval preference: `default`,
+`acceptEdits` or `bypassPermissions`. It applies to host tools and owned
+interactions, and never overrides Codex's native sandbox or approval settings.
+Executable/profile fields, the default model/effort, a single selectable model
+and a discovered-model regular expression round-trip through Desktop settings.
+Account, rate-limit and model probes launch short-lived processes in this
+profile and send no `thread/start` or `turn/start`.
+
+Native descendant views stay in their original catalog scope even if Codex gives
+them another working directory. Desktop displays their history, owned questions
+and approvals, runtime status, background tasks and targeted stop controls.
+They have no direct composer, provider selector, steering or compaction control.
+Ordinary CodeAlta delegates retain their editable session controls. New UI
+behavior is confined to Desktop; the TUI uses the shared registered adapter.
 
 ## Regeneration
 

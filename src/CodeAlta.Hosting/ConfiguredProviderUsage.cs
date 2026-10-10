@@ -1,5 +1,6 @@
 using CodeAlta.Agent;
 using CodeAlta.Agent.Claude;
+using CodeAlta.Agent.Codex;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.OpenAI.Codex;
 using CodeAlta.Catalog;
@@ -15,8 +16,8 @@ public static class ConfiguredProviderUsage
 {
     /// <summary>Gets whether a provider type is a subscription whose usage can be read.</summary>
     /// <param name="providerType">The provider type of a definition.</param>
-    /// <returns>True for Codex, Copilot and Claude Code.</returns>
-    public static bool Supports(string? providerType) => providerType is "codex" or "copilot" or "claude-code";
+    /// <returns>True for Codex, Codex App Server, Copilot and Claude Code.</returns>
+    public static bool Supports(string? providerType) => providerType is "codex" or "copilot" or "claude-code" or "codex-app-server";
 
     /// <summary>Asks the provider of a definition for the usage of its subscription.</summary>
     /// <param name="definition">The type-completed provider definition.</param>
@@ -24,9 +25,9 @@ public static class ConfiguredProviderUsage
     /// <param name="httpClient">The client that sends the requests of the providers that are asked over HTTP.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <returns>
-    /// The usage, or why there is none: no account signed in, or an account that gives no usage. Codex and Claude
-    /// Code are read by asking their own CLI, when the machine has it; for Codex it must be signed in with the same
-    /// account as CodeAlta, whose own sign-in is not given the usage of the plan.
+    /// The usage, or why there is none: no account signed in, or an account that gives no usage. CLI providers
+    /// are read without coding turns. The Codex model provider requires the CLI account to match CodeAlta;
+    /// Codex App Server reads only its configured CLI profile, without importing a CodeAlta credential.
     /// </returns>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
     /// <exception cref="ArgumentException">The root is blank, or the provider type is not one whose usage can be read.</exception>
@@ -43,6 +44,9 @@ public static class ConfiguredProviderUsage
         ArgumentNullException.ThrowIfNull(httpClient);
         switch (definition.ProviderType)
         {
+            case "codex-app-server":
+                return await CodexNativeAccountUsage.ReadAsync(new() { ProviderKey = definition.ProviderKey,
+                    Command = Text(definition.Command), CodexHome = Text(definition.CodexHome) }, cancellationToken).ConfigureAwait(false);
             case "codex":
                 var credential = await new FileOpenAICodexSubscriptionCredentialStore(stateRootPath)
                     .LoadAsync(definition.ProviderKey, cancellationToken).ConfigureAwait(false);

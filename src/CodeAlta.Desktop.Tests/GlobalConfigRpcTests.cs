@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Rpc;
@@ -8,6 +9,76 @@ namespace CodeAlta.Desktop.Tests;
 public sealed class GlobalConfigRpcTests
 {
     private const string Epoch = "epoch-1";
+
+    [TestMethod]
+    public async Task NativeProviderForm_RoundTripsExecutableProfileModelsAndHostApprovalsWithoutRenamingExistingProviders()
+    {
+        await using var fixture = new Fixture(ProvidersConfig);
+        var listed = fixture.Service.Providers(new(Epoch));
+        var profile = Path.Combine(Path.GetDirectoryName(fixture.ConfigPath)!, "native-profile");
+        var edit = new GlobalConfigProviderEdit("native", "codex-app-server", false, "Native CLI", "fallback-model", "high", null, null, null, true)
+        {
+            Command = Environment.ProcessPath!, CodexHome = profile, SingleModelId = "selected-model", ModelsIncludeRegex = "^selected-", PermissionMode = "acceptEdits",
+        };
+        Assert.AreEqual(edit, JsonSerializer.Deserialize(JsonSerializer.Serialize(edit, DesktopJsonContext.Default.GlobalConfigProviderEdit), DesktopJsonContext.Default.GlobalConfigProviderEdit));
+
+        var saved = fixture.Service.SaveProvider(new(Epoch, listed.Revision, null, edit, false, true));
+
+        Assert.AreEqual("ok", saved.Status, saved.Message);
+        var after = fixture.Service.Providers(new(Epoch));
+        var native = after.Providers.Single(provider => provider.Key == "native");
+        Assert.AreEqual(("codex-app-server", false, Environment.ProcessPath!, profile, "selected-model", "^selected-", "acceptEdits"),
+            (native.Type, native.Enabled, native.Command, native.CodexHome, native.SingleModelId, native.ModelsIncludeRegex, native.PermissionMode));
+        Assert.AreEqual("fallback-model", native.Model);
+        Assert.AreEqual("high", native.ReasoningEffort);
+        Assert.IsFalse(native.HasApiKey);
+        Assert.IsNull(native.ApiKeyEnv);
+        Assert.IsNull(native.ApiUrl);
+        Assert.AreEqual(native, JsonSerializer.Deserialize(JsonSerializer.Serialize(native, DesktopJsonContext.Default.GlobalConfigProvider), DesktopJsonContext.Default.GlobalConfigProvider));
+        CollectionAssert.AreEqual(new[] { "default", "acceptEdits", "bypassPermissions" }, after.CodexPermissionModes.ToArray());
+        CollectionAssert.Contains(after.ProviderTypes.ToArray(), "codex");
+        CollectionAssert.Contains(after.ProviderTypes.ToArray(), "codex-app-server");
+        Assert.AreEqual("openai-chat", after.Providers.Single(provider => provider.Key == "local").Type);
+        Assert.AreEqual("anthropic", after.Providers.Single(provider => provider.Key == "spare").Type);
+        Assert.AreEqual("local", after.DefaultProvider);
+        Assert.IsFalse(fixture.Registry.ListProviders(includeDisabled: true).Any(provider => provider.ProviderId.Value == "native"));
+        Assert.IsFalse(Directory.Exists(profile));
+
+        var enabled = fixture.Service.SaveProvider(new(Epoch, after.Revision, "native", edit with { Enabled = true }, false, true));
+        Assert.AreEqual("ok", enabled.Status, enabled.Message);
+        Assert.AreEqual("codex-app-server", fixture.Registry.ListProviders(includeDisabled: true).Single(provider => provider.ProviderId.Value == "native").ProviderType);
+        Assert.IsFalse(Directory.Exists(profile), "Applying the native provider must register its lazy factory without opening its profile.");
+
+        var moved = fixture.Service.SaveProvider(new(Epoch, enabled.Revision, "native", edit with { Type = "openai-responses", ApiKeyEnv = "SYNTHETIC_OPENAI_KEY", PermissionMode = null }, false, false));
+        Assert.AreEqual("ok", moved.Status, moved.Message);
+        var api = fixture.Service.Providers(new(Epoch)).Providers.Single(provider => provider.Key == "native");
+        Assert.AreEqual("openai-responses", api.Type);
+        Assert.IsNull(api.Command);
+        Assert.IsNull(api.CodexHome);
+        Assert.IsNull(api.PermissionMode);
+        Assert.AreEqual("selected-model", api.SingleModelId);
+    }
+
+    [TestMethod]
+    public async Task NativeProviderForm_RejectsCredentialsInvalidProfilesAndForeignApprovalModesBeforeWriting()
+    {
+        await using var fixture = new Fixture(ProvidersConfig);
+        var listed = fixture.Service.Providers(new(Epoch));
+        var native = new GlobalConfigProviderEdit("native", "codex-app-server", false, "Native", null, null, null, null, null, false);
+        foreach (var edit in new[]
+        {
+            native with { ApiKey = "synthetic-secret" }, native with { ApiKeyEnv = "SYNTHETIC_API_KEY" }, native with { ApiUrl = "https://provider.invalid" },
+            native with { CodexHome = "relative-profile" }, native with { PermissionMode = "plan" }, native with { PermissionMode = "auto" },
+            native with { PermissionMode = "dontAsk" }, native with { PermissionMode = "AcceptEdits" }, native with { ModelsIncludeRegex = "[" },
+            native with { Command = new string('x', 2049) },
+        })
+        {
+            var refused = fixture.Service.SaveProvider(new(Epoch, listed.Revision, null, edit, false, false));
+            Assert.AreEqual("invalid", refused.Status, refused.Message);
+            Assert.AreEqual(ProvidersConfig, File.ReadAllText(fixture.ConfigPath));
+            Assert.IsFalse(fixture.Service.Providers(new(Epoch)).Providers.Any(provider => provider.Key == "native"));
+        }
+    }
 
     [TestMethod]
     public void WithoutAnOwnedHost_EveryOperationIsUnavailableButValidationStillWorks()

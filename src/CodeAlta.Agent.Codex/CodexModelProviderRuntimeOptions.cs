@@ -7,12 +7,16 @@ public sealed class CodexModelProviderRuntimeOptions
 {
     /// <summary>The configured provider identity.</summary>
     public required string ProviderKey { get; init; }
-    /// <summary>The display name; the provider key is used when omitted.</summary>
+    /// <summary>The display name; Codex App Server is used when omitted.</summary>
     public string? DisplayName { get; init; }
     /// <summary>The executable name or path; otherwise Codex is resolved on PATH.</summary>
     public string? Command { get; init; }
     /// <summary>An optional isolated Codex profile directory.</summary>
     public string? CodexHome { get; init; }
+    /// <summary>CodeAlta host approval preferences; these never override native sandbox or approval settings.</summary>
+    public static IReadOnlyList<string> HostPermissionModes { get; } = Array.AsReadOnly(new[] { "default", "acceptEdits", "bypassPermissions" });
+    /// <summary>The default approval preference for CodeAlta-owned tools and interactions.</summary>
+    public string? HostPermissionMode { get; init; }
     /// <summary>The default model.</summary>
     public string? DefaultModelId { get; init; }
     /// <summary>An optional single model instead of the discovered catalog.</summary>

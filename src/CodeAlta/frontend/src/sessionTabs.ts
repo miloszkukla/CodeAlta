@@ -1,3 +1,4 @@
+import { sessionScopePath } from "./workspace";
 import type { WorkspaceSnapshot } from "#neoastra";
 
 export type SessionTab = Readonly<{ sessionId: string; projectId: string | null; path: string | null }>;
@@ -14,7 +15,7 @@ export function resolveSessionTab(snapshot: WorkspaceSnapshot, tab: SessionTab) 
   const rows = snapshot.sessions.filter(row => row.id === tab.sessionId);
   if (rows.length !== 1) return undefined;
   const row = rows[0];
-  if (row.workspacePath !== tab.path) return undefined;
+  if (sessionScopePath(row) !== tab.path) return undefined;
   if (tab.projectId === null) return row.scopeKind === "global" && row.projectId === null ? row : undefined;
   const projects = snapshot.projects.filter(project => project.id === tab.projectId);
   return projects.length === 1 && projects[0].path === tab.path && row.scopeKind === "project" && row.projectId === tab.projectId
@@ -24,7 +25,7 @@ export function resolveSessionTab(snapshot: WorkspaceSnapshot, tab: SessionTab) 
 export function selectedTab(snapshot: WorkspaceSnapshot, projectId: string | null, sessionId: string | null): SessionTab | null {
   const row = snapshot.sessions.find(row => row.id === sessionId);
   if (!row) return null;
-  const tab = { projectId, sessionId: row.id, path: row.workspacePath };
+  const tab = { projectId, sessionId: row.id, path: sessionScopePath(row) };
   return resolveSessionTab(snapshot, tab) ? tab : null;
 }
 

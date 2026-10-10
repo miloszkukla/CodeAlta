@@ -27,6 +27,11 @@ enabled = false
 display_name = "Claude Code"
 type = "claude-code"
 
+[providers.codex-app-server]
+enabled = false
+display_name = "Codex App Server"
+type = "codex-app-server"
+
 [providers.codex]
 enabled = false
 display_name = "Codex"

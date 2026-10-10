@@ -1,3 +1,4 @@
+import { sessionScopePath } from "./workspace";
 import type { ComponentProps, ReactNode } from "react";
 import { ComposerChrome, type ComposerChromeValue } from "./composerChrome";
 import type { WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
@@ -13,9 +14,9 @@ export function archivedRecoveryTarget(snapshot: WorkspaceSnapshot, projectId: s
   if (!epoch || !session || !archivedProjectScope(snapshot, projectId)) return false;
   const projects = snapshot.projects.filter(project => project.id === projectId);
   const sessions = snapshot.sessions.filter(row => row.id === session.id);
-  return projects.length === 1 && projects[0].path === session.workspacePath && session.scopeKind === "project"
+  return projects.length === 1 && projects[0].path === sessionScopePath(session) && session.scopeKind === "project"
     && session.projectId === projectId && sessions.length === 1 && sessions[0].scopeKind === session.scopeKind
-    && sessions[0].projectId === session.projectId && sessions[0].workspacePath === session.workspacePath;
+    && sessions[0].projectId === session.projectId && sessionScopePath(sessions[0]) === sessionScopePath(session);
 }
 
 const noChrome: ComposerChromeValue = {};

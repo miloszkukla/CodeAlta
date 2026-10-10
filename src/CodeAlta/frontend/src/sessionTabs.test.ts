@@ -80,3 +80,16 @@ test("versioned bounded persistence validates all fields, active membership, dup
   for (const item of [...many.open]) many = closeSessionTab(many, item);
   assert.equal(many.closed.length, sessionTabLimit);
 });
+
+
+test("native child tabs retain the original catalog scope across a distinct native workspace", () => {
+  const child = { ...catalog.sessions[0], id: "native-child", parentSessionId: "one", nativeChild: true,
+    workspacePath: "/worktrees/child", catalogPath: "/p" };
+  const snapshot = { ...catalog, sessions: [...catalog.sessions, child] };
+  const target = { sessionId: child.id, projectId: "p", path: "/p" };
+  assert.equal(resolveSessionTab(snapshot, target), child);
+  assert.deepEqual(selectedTab(snapshot, "p", child.id), target);
+  assert.equal(resolveSessionTab(snapshot, { ...target, path: child.workspacePath }), undefined);
+  assert.equal(resolveSessionTab(snapshot, { ...target, projectId: null }), undefined);
+  assert.equal(resolveSessionTab({ ...snapshot, sessions: [...snapshot.sessions, child] }, target), undefined);
+});

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using NeoAstra.Rpc;
@@ -142,6 +143,7 @@ internal sealed partial class WorkspaceService
         {
             ValidateIdentity(session.SessionId, 256, required: true);
             ValidateIdentity(session.WorkspacePath, 4096, required: false);
+            ValidateIdentity(session.NativeBinding?.RootWorkingDirectory, 4096, required: false);
             ValidateIdentity(session.ProviderKey, 256, required: false);
             if (!sessionIds.Add(session.SessionId)) throw new InvalidDataException("Duplicate session identity.");
         }
@@ -192,7 +194,7 @@ internal sealed partial class WorkspaceService
                 if (header.Kind == SessionViewKind.GlobalSession && header.ProjectRef is null)
                     scopeKind = "global";
                 else if (header.Kind == SessionViewKind.ProjectSession && header.ProjectRef is { } reference
-                    && projects.Any(project => project.Id == reference && project.ProjectPath == session.WorkspacePath))
+                    && projects.Any(project => project.Id == reference && project.ProjectPath == (session.NativeBinding?.RootWorkingDirectory ?? session.WorkspacePath)))
                 {
                     scopeKind = "project";
                     projectId = reference;
@@ -207,14 +209,15 @@ internal sealed partial class WorkspaceService
             var title = DisplayText(sourceTitle, ref shortened);
             var fullTitle = DisplayTextBounded(sourceTitle, 4096, ref shortened);
             var cost = 512 + 64 + 6 * (session.SessionId.Length + title.Length + fullTitle.Length + (parent?.Length ?? 0)
-                + (session.WorkspacePath?.Length ?? 0) + (session.ProviderKey?.Length ?? 0) + (projectId?.Length ?? 0) + (automationId?.Length ?? 0)
+                + (session.WorkspacePath?.Length ?? 0) + (session.NativeBinding?.RootWorkingDirectory?.Length ?? 0) + (session.ProviderKey?.Length ?? 0) + (projectId?.Length ?? 0) + (automationId?.Length ?? 0)
                 + (worktreePath?.Length ?? 0) + (worktreeRoot?.Length ?? 0) + (worktreeName?.Length ?? 0));
             if (cost > remaining) break;
             remaining -= cost;
             displayedSessions.Add(new WorkspaceSession(session.SessionId, title, session.WorkspacePath, session.ProviderKey, session.UpdatedAt,
                 fullTitle, sourceTitle.Length > 4096, parent, scopeKind, projectId, lineageIssue,
                 session.CreatedAt.Year > 1 ? session.CreatedAt : null, session.ViewState?.MessageCount is >= 0 ? session.ViewState.MessageCount : null,
-                automationId, worktreePath, worktreeRoot, worktreeName, worktreeMissing));
+                automationId, worktreePath, worktreeRoot, worktreeName, worktreeMissing) { NativeChild = session.NativeBinding is not null,
+                    CatalogPath = session.NativeBinding?.RootWorkingDirectory });
         }
         return new WorkspaceSnapshot(true, displayedProjects.ToArray(), displayedSessions.ToArray(),
             displayedProjects.Count < projects.Count, displayedSessions.Count < sessions.Count, shortened);
@@ -270,4 +273,12 @@ internal sealed record WorkspaceProject(string Id, string Name, string Path, boo
 internal sealed record WorkspaceSession(string Id, string Title, string? WorkspacePath, string? ProviderKey, DateTimeOffset UpdatedAt,
     string FullTitle, bool FullTitleTruncated, string? ParentSessionId, string? ScopeKind, string? ProjectId, string? LineageIssue,
     DateTimeOffset? CreatedAt, int? MessageCount = null, string? AutomationId = null,
-    string? WorktreePath = null, string? WorktreeRoot = null, string? WorktreeName = null, bool WorktreeMissing = false);
+    string? WorktreePath = null, string? WorktreeRoot = null, string? WorktreeName = null, bool WorktreeMissing = false)
+{
+    /// <summary>Whether this session is a native descendant view whose parent owns its input.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NativeChild { get; init; }
+    /// <summary>The original catalog directory, when a native child works in another directory.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CatalogPath { get; init; }
+}

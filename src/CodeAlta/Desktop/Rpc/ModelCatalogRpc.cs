@@ -165,6 +165,9 @@ internal sealed class ModelCatalogService(
         => state.Availability is ModelProviderAvailability.Failed or ModelProviderAvailability.Unsupported
             ? state.ErrorCategory switch
             {
+                "codex-app-server-signed-out" => "codex-app-server-signed-out",
+                "codex-app-server-not-found" => "codex-app-server-not-found",
+                "codex-app-server-unavailable" => "codex-app-server-unavailable",
                 "claude-code-signed-out" => "claude-code-signed-out",
                 "claude-code-not-found" => "claude-code-not-found",
                 "claude-code-unavailable" => "claude-code-unavailable",

@@ -256,7 +256,7 @@ export function ProviderSettings({ epoch, config = globalConfig, login = provide
                 <option value="">{fallback("reasoningEffort") ? t("Default ({value})", { value: fallback("reasoningEffort")! }) : t("High when supported")}</option>
                 {[...new Set([...(form.reasoningEffort ? [form.reasoningEffort] : []), ...listing.reasoningEfforts])].map(effort => <option key={effort} value={effort}>{effort}</option>)}
               </HTMLSelect></FormGroup>
-            {runsOwnCli(form.type) && <FormGroup label="ANTHROPIC_API_KEY" labelFor="provider-anthropic-key"
+            {form.type === "claude-code" && <FormGroup label="ANTHROPIC_API_KEY" labelFor="provider-anthropic-key"
               helperText={t("When this variable is set. Without an answer saved by Claude Code, sessions do not start.")}>
               <HTMLSelect id="provider-anthropic-key" fill value={form.anthropicApiKey} disabled={busy} onChange={event => edit({ anthropicApiKey: event.target.value })}>
                 <option value="">{t("Follow the answer saved by Claude Code")}</option>
@@ -264,15 +264,23 @@ export function ProviderSettings({ epoch, config = globalConfig, login = provide
                 <option value="use">{t("Use it: bill its API account")}</option>
               </HTMLSelect></FormGroup>}
             {runsOwnCli(form.type) && <FormGroup label={t("Permissions")} labelFor="provider-permission-mode"
-              helperText={t("The mode the CLI starts a session in. What the mode does not decide by itself is asked here.")}>
+              helperText={t(form.type === "codex-app-server" ? "Host approval preferences for CodeAlta tools. Codex keeps its own sandbox and approvals." : "The mode the CLI starts a session in. What the mode does not decide by itself is asked here.")}>
               <HTMLSelect id="provider-permission-mode" fill value={form.permissionMode} disabled={busy} onChange={event => edit({ permissionMode: event.target.value })}>
-                <option value="">{t("The setting of the CLI")}</option>
-                {[...new Set([...(form.permissionMode ? [form.permissionMode] : []), ...listing.permissionModes])].map(mode => <option key={mode} value={mode}>{mode}</option>)}
+                <option value="">{t(form.type === "codex-app-server" ? "Host default" : "The setting of the CLI")}</option>
+                {[...new Set([...(form.permissionMode ? [form.permissionMode] : []), ...(form.type === "codex-app-server" ? (listing.codexPermissionModes ?? []) : listing.permissionModes)])].map(mode => <option key={mode} value={mode}>{mode}</option>)}
               </HTMLSelect></FormGroup>}
+            {runsOwnCli(form.type) && <FormGroup label={t("Command")} labelFor="provider-command">
+              <InputGroup id="provider-command" value={form.command} placeholder={form.type === "codex-app-server" ? "codex" : "claude"} disabled={busy} onChange={event => edit({ command: event.target.value })} /></FormGroup>}
+            {form.type === "codex-app-server" && <FormGroup label={t("Codex profile directory")} labelFor="provider-codex-home">
+              <InputGroup id="provider-codex-home" value={form.codexHome} disabled={busy} onChange={event => edit({ codexHome: event.target.value })} /></FormGroup>}
+            <FormGroup label={t("Single selectable model")} labelFor="provider-single-model">
+              <InputGroup id="provider-single-model" value={form.singleModelId} disabled={busy} onChange={event => edit({ singleModelId: event.target.value })} /></FormGroup>
+            <FormGroup label={t("Model filter (regular expression)")} labelFor="provider-model-filter">
+              <InputGroup id="provider-model-filter" value={form.modelsIncludeRegex} disabled={busy} onChange={event => edit({ modelsIncludeRegex: event.target.value })} /></FormGroup>
             {!runsOwnCli(form.type) && <FormGroup label={t("API URL")} labelFor="provider-url">
               <DefaultedInput id="provider-url" value={form.apiUrl} fallback={fallback("apiUrl") ?? original?.effectiveApiUrl ?? null} disabled={busy} onChange={apiUrl => edit({ apiUrl })} /></FormGroup>}
             {runsOwnCli(form.type)
-              ? <Callout compact className="provider-settings-wide" icon={<AppIcon name="terminal" size={16} />}>{t("This provider runs the Claude Code CLI installed on this computer. It signs in by itself: run claude in a terminal and use /login. CodeAlta never handles its credentials. The executable path and the other settings are in the configuration file.")}</Callout>
+              ? <Callout compact className="provider-settings-wide" icon={<AppIcon name="terminal" size={16} />}>{t(form.type === "codex-app-server" ? "Codex CLI signs in with codex login. CodeAlta does not hold its credentials." : "This provider runs the Claude Code CLI installed on this computer. It signs in by itself: run claude in a terminal and use /login. CodeAlta never handles its credentials. The executable path and the other settings are in the configuration file.")}</Callout>
               : usesAccountSignIn(form.type)
               ? original && original.type === form.type
                 ? <ProviderAccount epoch={epoch} providerKey={original.key} api={login} blocked={dirty ? "Save before signing in." : null}

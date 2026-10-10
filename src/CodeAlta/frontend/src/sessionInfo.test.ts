@@ -66,6 +66,18 @@ test("a session that works in a git worktree names it, and says when its folder 
     /<dt>Git worktree<\/dt><dd>\/trees\/p\/quiet-heron<small>The folder of this worktree is gone/);
 });
 
+test("native child information verifies the original catalog project while displaying its native workspace", () => {
+  const child = { ...session, nativeChild: true, catalogPath: "/exact/p", workspacePath: "/worktrees/child" };
+  const current = { ...snapshot, sessions: [child] };
+  const info = sessionInfoView(current, child, "p");
+  assert.equal(info.scope, "Project: Recorded project");
+  assert.equal(info.scopeWarning, null);
+  assert.equal(info.path, "/worktrees/child");
+  assert.equal(selectedSessionInfoAvailable(current, child, "p"), true);
+  const foreign = { ...child, catalogPath: "/foreign" };
+  assert.equal(sessionInfoView({ ...snapshot, sessions: [foreign] }, foreign, "p").scope, "Unverified / unmatched scope");
+});
+
 test("global persists even when its working path equals a project; unknown or mismatched scope is not inferred", () => {
   const global = { ...session, scopeKind: "global" as const, projectId: null };
   assert.equal(sessionInfoView({ ...snapshot, sessions: [global] }, global, null).scope, "Chat");

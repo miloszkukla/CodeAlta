@@ -2257,3 +2257,5 @@ dialog.tool-call-dialog .app-window-body .tool-record > h4 { margin: 0 0 4px; co
 .settings-session-slider > .bp6-slider { min-width: 0; height: 16px; }
 .settings-session-width > .bp6-button { flex: none; white-space: nowrap; }
 .settings-session-width > output { flex: none; min-width: 5ch; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.native-session-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; }
