@@ -43,6 +43,12 @@ flowchart TD
 
 Same-session mutation is serialized by internal mailbox actors and session coordinators. Different sessions can run concurrently; a blocked provider call, tool execution, or journal append for one session must not serialize unrelated sessions. Runtime events use bounded streams so slow readers do not create unbounded memory pressure.
 
+Desktop archive RPC settlement clears its catalog admission slot and publishes the
+response under the same gate. An immediate follow-up request can use completed
+evidence without observing an outstanding archive operation. Canceling a caller's
+wait leaves an admitted write owned; closing imports joins its settlement before
+host disposal. A writer failure after a possible commit remains `archive_unconfirmed`.
+
 ### Selected-session current-runtime observation
 
 `SessionRuntimeService.GetCurrentStateAsync(sessionId, token)` returns immutable

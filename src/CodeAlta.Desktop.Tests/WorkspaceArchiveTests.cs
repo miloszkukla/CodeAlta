@@ -31,9 +31,11 @@ public sealed class WorkspaceArchiveTests
             Assert.AreEqual("ok", (await rpc.ArchiveProjectAsync(write, default)).Status);
             Assert.AreEqual("conflict", (await rpc.ArchiveProjectAsync(write, default)).Status);
             evidence = await rpc.ArchiveProjectAsync(read, default);
+            Assert.AreEqual("confirmation_required", evidence.Status);
             var unarchive = write with { ExpectedArchived = true, Archived = false, Revision = evidence.Revision };
             Assert.AreEqual("ok", (await rpc.ArchiveProjectAsync(unarchive, default)).Status);
             evidence = await rpc.ArchiveProjectAsync(read, default);
+            Assert.AreEqual("confirmation_required", evidence.Status);
             rpc.ArchiveWriter = async (request, revision) =>
             {
                 Assert.AreEqual(ProjectDisplayNameRenameStatus.Updated, await catalog.SetArchivedAsync(request.ProjectId, request.ProjectPath,

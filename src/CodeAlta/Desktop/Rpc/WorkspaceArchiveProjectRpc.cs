@@ -34,24 +34,32 @@ internal sealed partial class WorkspaceService
     {
         WorkspaceArchiveProjectResponse Reply(string status, ProjectArchiveSnapshot? evidence = null) => new(status, _importEpoch,
             request.ProjectId, request.ProjectPath, evidence?.SourcePath, evidence?.Revision.ContentHash, evidence?.Archived);
+        void Complete(WorkspaceArchiveProjectResponse response)
+        {
+            lock (_importGate)
+            {
+                if (ReferenceEquals(_archiveWork, completion.Task)) _archiveWork = null;
+                completion.TrySetResult(response);
+            }
+        }
         try
         {
             ProjectArchiveSnapshot? snapshot;
             try { snapshot = await _importCatalog!.ReadArchiveAsync(request.ProjectId, request.ProjectPath, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception) { completion.TrySetResult(Reply("read_failure")); return; }
-            if (snapshot is null) { completion.TrySetResult(Reply("unsupported")); return; }
-            if (!request.Confirmed) { completion.TrySetResult(Reply("confirmation_required", snapshot)); return; }
+            catch (Exception) { Complete(Reply("read_failure")); return; }
+            if (snapshot is null) { Complete(Reply("unsupported")); return; }
+            if (!request.Confirmed) { Complete(Reply("confirmation_required", snapshot)); return; }
             if (snapshot.SourcePath != request.SourcePath || snapshot.Revision.ContentHash != request.Revision || snapshot.Archived != request.ExpectedArchived)
-            { completion.TrySetResult(Reply("conflict")); return; }
+            { Complete(Reply("conflict")); return; }
             try
             {
                 var result = ArchiveWriter is { } write ? await write(request, snapshot.Revision).ConfigureAwait(false)
                     : await _importCatalog.SetArchivedAsync(request.ProjectId, request.ProjectPath, snapshot.SourcePath, snapshot.Revision,
                         request.ExpectedArchived, request.Archived, CancellationToken.None).ConfigureAwait(false);
-                completion.TrySetResult(Reply(result switch { ProjectDisplayNameRenameStatus.Updated => "ok", ProjectDisplayNameRenameStatus.Conflict => "conflict", _ => "unsupported" },
+                Complete(Reply(result switch { ProjectDisplayNameRenameStatus.Updated => "ok", ProjectDisplayNameRenameStatus.Conflict => "conflict", _ => "unsupported" },
                     snapshot with { Archived = result == ProjectDisplayNameRenameStatus.Updated ? request.Archived : snapshot.Archived }));
             }
-            catch (Exception) { completion.TrySetResult(Reply("archive_unconfirmed", snapshot)); }
+            catch (Exception) { Complete(Reply("archive_unconfirmed", snapshot)); }
         }
         finally { lock (_importGate) { if (ReferenceEquals(_archiveWork, completion.Task)) _archiveWork = null; } }
     }
