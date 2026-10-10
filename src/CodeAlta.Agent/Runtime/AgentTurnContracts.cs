@@ -45,6 +45,50 @@ internal interface IAgentProviderSessionCleanup
     ValueTask DisposeProviderSessionAsync(string sessionId);
 }
 
+// An attachment can retire while its provider still owns descendants or background work.
+internal sealed record AgentProviderSessionContext(ModelProviderId ProviderId, ModelProviderRuntimeDescriptor Provider,
+    AgentSessionSummary Summary, AgentSessionState State, IReadOnlyList<AgentEvent> History,
+    IAgentSessionJournalStore Store, AgentSessionCreateOptions Options)
+{
+    // These non-conversation events have already been committed by their original process owner.
+    internal Action<IReadOnlyList<AgentEvent>>? PublishEvents { get; init; }
+}
+
+internal interface IAgentProviderAttachments
+{
+    object AttachSession(AgentProviderSessionContext context);
+    ValueTask DetachSessionAsync(object attachment);
+}
+
+// Releasing a parent attachment is different from shutting down its retained process owners.
+internal interface IAgentProviderRetainedWork
+{
+    bool HasRetainedWork { get; }
+    Task WaitForRetirementAsync();
+    Task ShutdownAsync();
+}
+
+// Recovery runs before constructing the generic conversation, without inventing observed outcomes.
+internal interface IAgentProviderRecovery
+{
+    Task<AgentProviderRecoveryResult> RecoverAsync(AgentProviderSessionContext context, CancellationToken cancellationToken);
+}
+
+internal sealed record AgentProviderRecoveryResult(AgentSessionState State, IReadOnlyList<AgentEvent> History);
+
+internal sealed record AgentProviderAcceptedInput(string ClientMessageId, AgentInput Input);
+
+internal interface IAgentProviderNativeSteering
+{
+    Task<AgentProviderAcceptedInput> SteerAsync(string sessionId, AgentRunId runId, AgentSteerOptions options, CancellationToken cancellationToken);
+    ValueTask CommitAcceptedInputAsync(string sessionId, AgentRunId runId, string clientMessageId,
+        IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken);
+    ValueTask<AgentTurnResponse> RebaseResponseAsync(string sessionId, AgentRunId runId, AgentTurnResponse response,
+        IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken);
+    ValueTask CommitConversationAsync(string sessionId, AgentRunId runId,
+        IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// The handlers of one run, given to a provider that runs tools itself.
 /// </summary>
@@ -62,6 +106,7 @@ internal sealed record AgentProviderRunContext(
 {
     public AgentRunTools? Tools { get; init; }
     public CancellationToken ExecutionToken { get; init; }
+    public object? Attachment { get; init; }
 }
 
 /// <summary>
@@ -182,6 +227,7 @@ public sealed record AgentTurnRequest
 
     // Durable history identity must not depend on media pruning or provider-specific transformations.
     internal IReadOnlyList<AgentConversationMessage>? CanonicalConversation { get; init; }
+    internal IReadOnlyList<AgentEvent>? CanonicalEvents { get; init; }
 
     /// <summary>
     /// Gets or initializes the configured provider descriptor.
@@ -379,4 +425,9 @@ public sealed record AgentTurnSessionUpdate
     /// Gets or initializes an optional live usage snapshot associated with this update.
     /// </summary>
     public AgentSessionUsage? Usage { get; init; }
+}
+
+internal interface IAgentProviderToolOutcomeOrigin
+{
+    AgentToolResultOrigin FailureOrigin(string sessionId, string callId, Exception failure);
 }

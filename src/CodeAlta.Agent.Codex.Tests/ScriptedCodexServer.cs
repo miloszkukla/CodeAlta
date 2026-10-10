@@ -60,12 +60,17 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
     internal bool HasAccount { get; set; }
     internal Func<ScriptedCodexServer, JsonElement, string, Task>? OnTurn { get; set; }
     internal Func<ScriptedCodexServer, JsonElement, Task<bool>>? OnRequest { get; set; }
+    internal List<JsonObject> NativeTurns { get; } = [];
+    internal List<JsonObject> NativeItems { get; } = [];
+    internal List<JsonObject> BackgroundTerminals { get; } = [];
+    internal int PageSize { get; set; } = 50;
+    internal Func<ScriptedCodexServer, JsonElement, Task>? OnCompact { get; set; }
     internal TaskCompletionSource TurnStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Interrupted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool FailResponseWrites { get => _serverInput.FailResponseWrites; set => _serverInput.FailResponseWrites = value; }
-    internal ScriptedWriteBlock BlockNextClientWrite(string method)
+    internal ScriptedWriteBlock BlockNextClientWrite(string method, bool ignoreCancellation = false)
     {
-        var block = new ScriptedWriteBlock(method);
+        var block = new ScriptedWriteBlock(method, ignoreCancellation);
         _serverInput.WriteBlock = block;
         return block;
     }
@@ -112,6 +117,33 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
                         await ReplyAsync(frame, new JsonObject());
                         Interrupted.TrySetResult();
                         break;
+                    case "turn/steer":
+                        await ReplyAsync(frame, new JsonObject { ["turnId"] = frame.GetProperty("params").GetProperty("expectedTurnId").GetString() });
+                        break;
+                    case "thread/read":
+                        await ReplyAsync(frame, new JsonObject { ["thread"] = ThreadResponse()["thread"]!.DeepClone() });
+                        break;
+                    case "thread/turns/list":
+                        await ReplyAsync(frame, Page(frame, NativeTurns));
+                        break;
+                    case "thread/items/list":
+                        var turnFilter = frame.GetProperty("params").TryGetProperty("turnId", out var requestedTurn) ? requestedTurn.GetString() : null;
+                        await ReplyAsync(frame, Page(frame, NativeItems.Where(item => turnFilter is null || item["turnId"]!.GetValue<string>() == turnFilter).ToArray()));
+                        break;
+                    case "thread/inject_items":
+                        await ReplyAsync(frame, new JsonObject());
+                        break;
+                    case "thread/compact/start":
+                        await ReplyAsync(frame, new JsonObject());
+                        _turns.Add(OnCompact is { } compact ? compact(this, frame) : CompactTurnAsync("compact-" + ++_turn));
+                        break;
+                    case "thread/backgroundTerminals/list":
+                        await ReplyAsync(frame, Page(frame, BackgroundTerminals));
+                        break;
+                    case "thread/backgroundTerminals/terminate":
+                        var processId = frame.GetProperty("params").GetProperty("processId").GetString();
+                        await ReplyAsync(frame, new JsonObject { ["terminated"] = BackgroundTerminals.RemoveAll(item => item["processId"]!.GetValue<string>() == processId) != 0 });
+                        break;
                     case "account/read":
                         await ReplyAsync(frame, new JsonObject
                         {
@@ -130,6 +162,14 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (ObjectDisposedException) when (_lifetime.IsCancellationRequested) { }
+    }
+
+    private JsonObject Page(JsonElement request, IReadOnlyList<JsonObject> items)
+    {
+        var parameters = request.GetProperty("params");
+        var cursor = parameters.TryGetProperty("cursor", out var value) && value.ValueKind == JsonValueKind.String ? int.Parse(value.GetString()!, System.Globalization.CultureInfo.InvariantCulture) : 0;
+        var data = items.Skip(cursor).Take(PageSize).Select(static item => (JsonNode)item.DeepClone()).ToArray();
+        return new() { ["data"] = new JsonArray(data), ["nextCursor"] = cursor + data.Length < items.Count ? (cursor + data.Length).ToString(System.Globalization.CultureInfo.InvariantCulture) : null };
     }
 
     private JsonObject ThreadResponse()
@@ -181,6 +221,30 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
         await ItemAsync("item/completed", turnId, new JsonObject { ["type"] = "agentMessage", ["id"] = "answer-" + turnId, ["text"] = text, ["phase"] = "final_answer" });
         await CompleteAsync(turnId);
     }
+
+    internal Task StartNativeTurnAsync(string turnId) => NotifyAsync("turn/started", new JsonObject
+    {
+        ["threadId"] = ThreadId, ["turn"] = Turn(turnId, "inProgress"),
+    });
+    internal async Task CompactTurnAsync(string turnId)
+    {
+        await StartNativeTurnAsync(turnId);
+        await ItemAsync("item/completed", turnId, new JsonObject { ["type"] = "contextCompaction", ["id"] = "compaction-" + turnId });
+        await CompleteAsync(turnId);
+    }
+    internal static JsonObject Turn(string id, string status, params JsonObject[] items) => new()
+    {
+        ["id"] = id, ["status"] = status, ["items"] = new JsonArray(items.Select(static item => (JsonNode)item.DeepClone()).ToArray()),
+    };
+    internal static JsonObject UserMessage(string id, string clientId, string text) => new()
+    {
+        ["type"] = "userMessage", ["id"] = id, ["clientId"] = clientId, ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }),
+    };
+    internal static JsonObject ItemEntry(string turn, JsonObject item) => new() { ["turnId"] = turn, ["item"] = item.DeepClone(), ["startedAtMs"] = 100L, ["completedAtMs"] = 101L };
+    internal static JsonObject Background(string process, string item = "background") => new()
+    {
+        ["processId"] = process, ["itemId"] = item, ["command"] = "synthetic background " + process, ["cwd"] = "/workspace", ["osPid"] = 123U,
+    };
 
     internal Task ItemAsync(string method, string turnId, JsonObject item, string? threadId = null) => NotifyAsync(method, new JsonObject
     {
@@ -243,7 +307,8 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
                 {
                     WriteBlock = null;
                     block.Entered.TrySetResult();
-                    await block.Release.Task.WaitAsync(cancellationToken);
+                    if (block.IgnoreCancellation) await block.Release.Task;
+                    else await block.Release.Task.WaitAsync(cancellationToken);
                 }
             }
             if (FailResponseWrites)
@@ -267,9 +332,10 @@ internal sealed class ScriptedCodexServer : IAsyncDisposable
     }
 }
 
-internal sealed class ScriptedWriteBlock(string method)
+internal sealed class ScriptedWriteBlock(string method, bool ignoreCancellation = false)
 {
     internal string Method { get; } = method;
+    internal bool IgnoreCancellation { get; } = ignoreCancellation;
     internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }

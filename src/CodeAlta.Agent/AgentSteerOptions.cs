@@ -18,4 +18,10 @@ public sealed class AgentSteerOptions
     /// When omitted, the adapter may use its current active run if the provider supports that behavior.
     /// </remarks>
     public AgentRunId? ExpectedRunId { get; init; }
+
+    /// <summary>
+    /// Gets or initializes the expected native turn identity for a provider with immediate steering.
+    /// Omission targets the native turn captured by the active run.
+    /// </summary>
+    public string? ExpectedTurnId { get; init; }
 }

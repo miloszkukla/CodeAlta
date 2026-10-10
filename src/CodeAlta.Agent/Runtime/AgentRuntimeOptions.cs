@@ -5,6 +5,9 @@ namespace CodeAlta.Agent.Runtime;
 /// </summary>
 public sealed class AgentRuntimeOptions
 {
+    // A host shares journal serialization across replacement and retired native runtimes.
+    internal AgentSessionJournalFile? JournalFile { get; init; }
+
     /// <summary>
     /// Gets or initializes the agent runtime storage root path; session journals are stored under its
     /// <c>sessions</c> directory. Required: the runtime has no default location, so the host decides

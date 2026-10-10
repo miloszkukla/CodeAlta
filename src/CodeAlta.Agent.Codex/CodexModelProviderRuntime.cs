@@ -46,7 +46,7 @@ public sealed class CodexModelProviderRuntime : IAgentModelProviderRuntime, IMod
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken = default) { cancellationToken.ThrowIfCancellationRequested(); return Task.CompletedTask; }
     /// <inheritdoc />
-    public Task StopAsync(CancellationToken cancellationToken = default) { cancellationToken.ThrowIfCancellationRequested(); return Task.CompletedTask; }
+    public Task StopAsync(CancellationToken cancellationToken = default) { cancellationToken.ThrowIfCancellationRequested(); return _executor.ShutdownAsync(); }
     /// <inheritdoc />
     public IModelProviderTurnExecutor CreateTurnExecutor() => _executor;
     /// <inheritdoc />

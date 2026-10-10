@@ -14,7 +14,7 @@ public sealed class AgentRuntime : IAsyncDisposable
     private readonly AgentRuntimePathLayout _layout;
     private readonly IReadOnlyDictionary<string, AgentRuntimeProviderRegistration> _providersByKey;
     private readonly Dictionary<string, IReadOnlyList<AgentModelInfo>> _modelCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly AgentSessionJournalFile _journalFile = new();
+    private readonly AgentSessionJournalFile _journalFile;
     private FileSystemAgentSessionStore? _store;
     private bool _started;
 
@@ -40,6 +40,7 @@ public sealed class AgentRuntime : IAsyncDisposable
         ProviderId = new ModelProviderId(providerId.Value);
         DisplayName = displayName.Trim();
         _options = options;
+        _journalFile = options.JournalFile ?? new();
         // No default: a caller that forgets the root must not write session journals into the user's profile.
         if (string.IsNullOrWhiteSpace(options.StateRootPath))
         {
@@ -61,6 +62,11 @@ public sealed class AgentRuntime : IAsyncDisposable
     /// Gets the user-facing runtime name.
     /// </summary>
     public string DisplayName { get; }
+
+    internal bool HasRetainedProviderWork => _options.Providers.Any(provider => provider.TurnExecutor is IAgentProviderRetainedWork { HasRetainedWork: true });
+
+    internal Task WaitForProviderRetirementAsync()
+        => Task.WhenAll(_options.Providers.Select(provider => provider.TurnExecutor).OfType<IAgentProviderRetainedWork>().Select(provider => provider.WaitForRetirementAsync()));
 
     private FileSystemAgentSessionStore Store
     {
@@ -95,11 +101,12 @@ public sealed class AgentRuntime : IAsyncDisposable
     }
 
     /// <inheritdoc />
-    public Task StopAsync(CancellationToken cancellationToken = default)
+    public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        foreach (var provider in _options.Providers.Select(provider => provider.TurnExecutor).OfType<IAgentProviderRetainedWork>())
+            await provider.ShutdownAsync().ConfigureAwait(false);
         _started = false;
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -236,7 +243,7 @@ public sealed class AgentRuntime : IAsyncDisposable
         var state = TransferStateToProvider(snapshot.State, provider.Provider, now);
         cancellationToken.ThrowIfCancellationRequested();
         var candidate = new AgentSession(ProviderId, provider.Provider, summary, state, snapshot.History,
-            Store, provider.TurnExecutor, options, allowProviderContinuation: false, cachedModels: GetCachedModels(provider));
+            Store, provider.TurnExecutor, options, allowProviderContinuation: false, cachedModels: GetCachedModels(provider), attachProvider: false);
         return new AgentPreparedTransfer(candidate, snapshot.Summary, snapshot.State, summary, state, snapshot.Revision);
     }
 
@@ -275,6 +282,12 @@ public sealed class AgentRuntime : IAsyncDisposable
             await Store.UpsertStateAsync(state, cancellationToken).ConfigureAwait(false);
         }
 
+        if (provider.TurnExecutor is IAgentProviderRecovery recovery)
+        {
+            var recovered = await recovery.RecoverAsync(new(ProviderId, provider.Provider, OverrideSummary(summary, options), state, history, Store, options), cancellationToken).ConfigureAwait(false);
+            state = recovered.State;
+            history = recovered.History;
+        }
         (summary, state) = await RepairRecoveredUsageAsync(summary, state, history, provider, options, cancellationToken).ConfigureAwait(false);
 
         return new AgentSession(

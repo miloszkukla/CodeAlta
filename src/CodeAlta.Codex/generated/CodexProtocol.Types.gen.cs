@@ -3541,6 +3541,76 @@ public enum ThreadActiveFlag
     WaitingOnUserInput,
 }
 
+/// <summary>Generated ThreadBackgroundTerminal contract.</summary>
+public sealed record ThreadBackgroundTerminal
+{
+    /// <summary>The command field.</summary>
+    [JsonPropertyName("command")]
+    public required string Command { get; init; }
+    /// <summary>The cpuPercent field.</summary>
+    [JsonPropertyName("cpuPercent")]
+    public double? CpuPercent { get; init; }
+    /// <summary>The cwd field.</summary>
+    [JsonPropertyName("cwd")]
+    public required string Cwd { get; init; }
+    /// <summary>The itemId field.</summary>
+    [JsonPropertyName("itemId")]
+    public required string ItemId { get; init; }
+    /// <summary>The osPid field.</summary>
+    [JsonPropertyName("osPid")]
+    public uint? OsPid { get; init; }
+    /// <summary>The processId field.</summary>
+    [JsonPropertyName("processId")]
+    public required string ProcessId { get; init; }
+    /// <summary>The rssKb field.</summary>
+    [JsonPropertyName("rssKb")]
+    public ulong? RssKb { get; init; }
+}
+
+/// <summary>Generated ThreadBackgroundTerminalsListParams contract.</summary>
+public sealed record ThreadBackgroundTerminalsListParams
+{
+    /// <summary>The cursor field.</summary>
+    [JsonPropertyName("cursor")]
+    public string? Cursor { get; init; }
+    /// <summary>The limit field.</summary>
+    [JsonPropertyName("limit")]
+    public uint? Limit { get; init; }
+    /// <summary>The threadId field.</summary>
+    [JsonPropertyName("threadId")]
+    public required string ThreadId { get; init; }
+}
+
+/// <summary>Generated ThreadBackgroundTerminalsListResponse contract.</summary>
+public sealed record ThreadBackgroundTerminalsListResponse
+{
+    /// <summary>The data field.</summary>
+    [JsonPropertyName("data")]
+    public required ThreadBackgroundTerminal[] Data { get; init; }
+    /// <summary>The nextCursor field.</summary>
+    [JsonPropertyName("nextCursor")]
+    public string? NextCursor { get; init; }
+}
+
+/// <summary>Generated ThreadBackgroundTerminalsTerminateParams contract.</summary>
+public sealed record ThreadBackgroundTerminalsTerminateParams
+{
+    /// <summary>The processId field.</summary>
+    [JsonPropertyName("processId")]
+    public required string ProcessId { get; init; }
+    /// <summary>The threadId field.</summary>
+    [JsonPropertyName("threadId")]
+    public required string ThreadId { get; init; }
+}
+
+/// <summary>Generated ThreadBackgroundTerminalsTerminateResponse contract.</summary>
+public sealed record ThreadBackgroundTerminalsTerminateResponse
+{
+    /// <summary>The terminated field.</summary>
+    [JsonPropertyName("terminated")]
+    public required bool Terminated { get; init; }
+}
+
 /// <summary>Generated ThreadClosedNotification contract.</summary>
 public sealed record ThreadClosedNotification
 {

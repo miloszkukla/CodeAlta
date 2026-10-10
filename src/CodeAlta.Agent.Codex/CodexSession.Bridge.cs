@@ -30,6 +30,16 @@ internal sealed partial class CodexSession
         return document.RootElement.Clone();
     }
 
+    private async Task<bool> RegisterOwnedBridgeAsync(CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> request, CancellationToken token)
+    {
+        if (Owns(request.Parameters.ThreadId))
+        {
+            await RequestRunAsync(request.Parameters.ThreadId, request.Parameters.TurnId, token).ConfigureAwait(false);
+            if (_turnAcknowledged is { } ready) await ready.Task.WaitAsync(options.ControlTimeout, token).ConfigureAwait(false);
+        }
+        return await RegisterBridgeAsync(request).ConfigureAwait(false);
+    }
+
     private Task<bool> RegisterBridgeAsync(CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> request)
     {
         var parameters = request.Parameters;
@@ -100,6 +110,8 @@ internal sealed partial class CodexSession
         if (call.Name != bridge.Name || !JsonElement.DeepEquals(call.Arguments, bridge.Arguments)) throw new InvalidOperationException("The bridge call does not match its owned native request.");
         return new(new(bridge.Name, "A tool requested through the CodeAlta bridge.", ObjectSchema()), async (invocation, token) =>
         {
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _ownerLifetime.Token);
+            token = lifetime.Token;
             EnsureBridgeRun(bridge, token);
             var record = _binding!.Invocations.SingleOrDefault(item => item.CallId == call.CallId);
             if (record?.Result is { } observed) return observed;
@@ -130,7 +142,7 @@ internal sealed partial class CodexSession
             if (existing.Result is null) throw new InvalidOperationException("The prior bridge attempt is uncertain; automatic execution retry is disabled.");
             return;
         }
-        var record = new CodexInvocation { CallId = call.CallId, ThreadId = bridge.Parameters.ThreadId, TurnId = bridge.Parameters.TurnId, Name = call.Name, Arguments = call.Arguments };
+        var record = new CodexInvocation { CallId = call.CallId, ThreadId = bridge.Parameters.ThreadId, TurnId = bridge.Parameters.TurnId, Name = call.Name, NativeFunction = bridge.Parameters.Tool, Arguments = call.Arguments };
         await CommitInvocationAsync(record, token).ConfigureAwait(false);
         bridge.IntentCommitted = true;
     }
@@ -138,6 +150,7 @@ internal sealed partial class CodexSession
     internal async ValueTask AfterToolAsync(AgentMessagePart.ToolCall call, AgentToolResult result, CancellationToken token)
     {
         if (!_bridgeCalls.TryGetValue(call.CallId, out var bridge)) return;
+        if (result.Origin != AgentToolResultOrigin.Observed) throw new InvalidOperationException("The bridge outcome is uncertain; no synthetic result was delivered to Codex.");
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, bridge.Owner?.ExecutionToken ?? CancellationToken.None);
         token = lifetime.Token;
         EnsureBridgeRun(bridge, token);
@@ -154,9 +167,7 @@ internal sealed partial class CodexSession
 
     private async ValueTask CommitInvocationAsync(CodexInvocation record, CancellationToken token)
     {
-        var candidate = _binding! with { Invocations = [.. _binding!.Invocations.Where(item => item.CallId != record.CallId), record] };
-        await _request!.CommitProviderCheckpoint!(candidate.ThreadId, JsonSerializer.SerializeToElement(candidate, CodexRuntimeJsonContext.Default.CodexBinding), token).ConfigureAwait(false);
-        _binding = candidate;
+        await UpdateBindingAsync(binding => binding with { Invocations = [.. binding.Invocations.Where(item => item.CallId != record.CallId), record] }, _request, token).ConfigureAwait(false);
     }
 
     private static async Task<DynamicToolCallResponse> ToNativeResultAsync(AgentToolResult result, CancellationToken token)

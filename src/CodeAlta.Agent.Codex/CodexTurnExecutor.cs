@@ -4,11 +4,18 @@ using CodeAlta.Agent.Runtime;
 namespace CodeAlta.Agent.Codex;
 
 internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options) : IModelProviderTurnExecutor,
-    IAgentProviderToolHost, IAgentProviderSessionCleanup, IAgentProviderReplayPolicy, IAgentProviderNativeContext, IAgentProviderRunLifetime, IAgentProviderToolCommit, IAsyncDisposable
+    IAgentProviderToolHost, IAgentProviderSessionCleanup, IAgentProviderReplayPolicy, IAgentProviderNativeContext, IAgentProviderRunLifetime, IAgentProviderToolCommit,
+    IAgentProviderToolOutcomeOrigin, IAgentProviderAttachments, IAgentProviderRetainedWork, IAgentProviderNativeSteering, IAgentProviderRecovery, IAgentProviderCompaction, IAgentProviderInitiatedTurns, IAgentProviderBackgroundTasks, IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<string, CodexSession> _sessions = new(StringComparer.Ordinal);
+    private readonly Lock _ownerGate = new();
+    private readonly ConcurrentDictionary<string, CodexAttachment> _attachments = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CodexSession> _owners = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Session, string Run), CodexSession> _runs = new();
     private int _disposed;
     public bool PreservePendingToolCalls => true;
+    public bool HasRetainedWork => _owners.Values.Any(owner => owner.Leases.HasRetainedWork);
+    public Task WaitForRetirementAsync() => Task.WhenAll(_owners.Values.Select(owner => owner.Retirement));
+    Task IAgentProviderRetainedWork.ShutdownAsync() => ShutdownAsync();
 
     public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request,
         Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
@@ -23,30 +30,146 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
         ArgumentNullException.ThrowIfNull(onSessionUpdate);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (request.IsStandalone) throw new NotSupportedException("Codex owns compaction of its context.");
-        return GetSession(request.SessionId).ExecuteAsync(request, onUpdate, onSessionUpdate, cancellationToken);
+        return GetRun(request.SessionId, request.RunId).ExecuteAsync(request, onUpdate, onSessionUpdate, cancellationToken);
     }
-    public void AttachRun(AgentProviderRunContext context) => GetSession(context.SessionId).AttachRun(context);
+    public void AttachRun(AgentProviderRunContext context)
+    {
+        var owner = context.Attachment is CodexAttachment attachment ? attachment.Owner : GetSession(context.SessionId);
+        if (!_runs.TryAdd((context.SessionId, context.RunId.Value), owner))
+            throw new InvalidOperationException("The run already has a Codex owner.");
+        try { owner.AttachRun(context); }
+        catch { _runs.TryRemove((context.SessionId, context.RunId.Value), out _); throw; }
+    }
     public AgentToolDefinition? ResolveTool(string sessionId, AgentMessagePart.ToolCall toolCall, AgentToolDefinition? registered)
-        => GetSession(sessionId).ResolveTool(toolCall);
+        => GetCallOwner(sessionId, toolCall.CallId).ResolveTool(toolCall);
+    public AgentToolResultOrigin FailureOrigin(string sessionId, string callId, Exception failure) => GetCallOwner(sessionId, callId).FailureOrigin(callId, failure);
     public Task? WhenToolStarts(string sessionId, AgentMessagePart.ToolCall toolCall) => Task.CompletedTask;
-    public ValueTask EndRunAsync(string sessionId, AgentRunId runId)
-        => _sessions.TryGetValue(sessionId, out var session) ? session.EndRunAsync(runId) : ValueTask.CompletedTask;
+    public async ValueTask EndRunAsync(string sessionId, AgentRunId runId)
+    {
+        if (!_runs.TryGetValue((sessionId, runId.Value), out var owner)) return;
+        await owner.EndRunAsync(runId).ConfigureAwait(false);
+        _runs.TryRemove((sessionId, runId.Value), out _);
+        await RetireIfUnusedAsync(owner).ConfigureAwait(false);
+    }
     public ValueTask BeforeToolAsync(string sessionId, AgentMessagePart.ToolCall call, CancellationToken cancellationToken)
-        => GetSession(sessionId).BeforeToolAsync(call, cancellationToken);
+        => GetCallOwner(sessionId, call.CallId).BeforeToolAsync(call, cancellationToken);
     public ValueTask AfterToolAsync(string sessionId, AgentMessagePart.ToolCall call, AgentToolResult result, CancellationToken cancellationToken)
-        => GetSession(sessionId).AfterToolAsync(call, result, cancellationToken);
+        => GetCallOwner(sessionId, call.CallId).AfterToolAsync(call, result, cancellationToken);
+
+    private CodexSession GetRun(string sessionId, AgentRunId runId)
+        => _runs.TryGetValue((sessionId, runId.Value), out var owner) ? owner : GetSession(sessionId);
+    private CodexSession GetCallOwner(string sessionId, string callId)
+        => _owners.Values.SingleOrDefault(owner => owner.SessionId == sessionId && owner.OwnsCall(callId))
+            ?? throw new InvalidOperationException("The native call has no Codex owner.");
     private CodexSession GetSession(string sessionId)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return _sessions.GetOrAdd(sessionId, id => new(options, id));
+        lock (_ownerGate)
+        {
+            if (_attachments.TryGetValue(sessionId, out var existing)) return existing.Owner;
+            var owner = new CodexSession(options, sessionId) { Retire = RetireIfUnusedAsync };
+            var attachment = new CodexAttachment(owner, owner.Leases.Acquire(CodexOwnerLeases.Kind.Attachment), null);
+            _owners.TryAdd(owner.OwnerId, owner);
+            _attachments[sessionId] = attachment;
+            owner.SetAttachment(attachment);
+            return owner;
+        }
+    }
+    public object AttachSession(AgentProviderSessionContext context)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        lock (_ownerGate)
+        {
+            if (_attachments.TryGetValue(context.Summary.SessionId, out var existing))
+            {
+                if (existing.Context is not null) throw new InvalidOperationException("The CodeAlta session already has a Codex attachment.");
+                existing.Lease.Dispose();
+                _attachments.TryRemove(context.Summary.SessionId, out _);
+            }
+            var binding = CodexSession.ReadBinding(context.State.ProviderState);
+            var id = binding?.OwnerId ?? Guid.CreateVersion7().ToString();
+            var owner = _owners.GetOrAdd(id, _ => new(options, context.Summary.SessionId, id) { Retire = RetireIfUnusedAsync });
+            var attachment = new CodexAttachment(owner, owner.Leases.Acquire(CodexOwnerLeases.Kind.Attachment), context);
+            _attachments[context.Summary.SessionId] = attachment;
+            owner.SetAttachment(attachment);
+            return attachment;
+        }
+    }
+    public async ValueTask DetachSessionAsync(object attachment)
+    {
+        if (attachment is not CodexAttachment owned) throw new ArgumentException("The attachment is not owned by Codex.", nameof(attachment));
+        await owned.Owner.ReleaseAttachmentAsync(owned).ConfigureAwait(false);
+        lock (_ownerGate)
+        {
+            if (_attachments.TryGetValue(owned.Owner.SessionId, out var current) && ReferenceEquals(current, owned))
+                _attachments.TryRemove(owned.Owner.SessionId, out _);
+        }
+        await RetireIfUnusedAsync(owned.Owner).ConfigureAwait(false);
     }
     public async ValueTask DisposeProviderSessionAsync(string sessionId)
     {
-        if (_sessions.TryRemove(sessionId, out var session)) await session.DisposeAsync().ConfigureAwait(false);
+        if (_attachments.TryGetValue(sessionId, out var attachment) && attachment.Context is null) await DetachSessionAsync(attachment).ConfigureAwait(false);
+    }
+    private async ValueTask RetireIfUnusedAsync(CodexSession owner)
+    {
+        lock (_ownerGate) { if (!owner.Leases.TryRetire()) return; }
+        await owner.DisposeAsync().ConfigureAwait(false);
+        _owners.TryRemove(owner.OwnerId, out _);
+    }
+    public Task<AgentProviderAcceptedInput> SteerAsync(string sessionId, AgentRunId runId, AgentSteerOptions steer, CancellationToken cancellationToken)
+        => GetRun(sessionId, runId).SteerAsync(runId, steer, cancellationToken);
+    public ValueTask CommitAcceptedInputAsync(string sessionId, AgentRunId runId, string clientMessageId, IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken)
+        => GetRun(sessionId, runId).CommitAcceptedInputAsync(clientMessageId, conversation, cancellationToken);
+    public ValueTask<AgentTurnResponse> RebaseResponseAsync(string sessionId, AgentRunId runId, AgentTurnResponse response, IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken)
+        => GetRun(sessionId, runId).RebaseResponseAsync(response, conversation, cancellationToken);
+    public ValueTask CommitConversationAsync(string sessionId, AgentRunId runId, IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken)
+        => GetRun(sessionId, runId).CommitConversationAsync(conversation, cancellationToken);
+    public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
+        => GetSession(request.SessionId).CompactAsync(request, cancellationToken);
+    public IDisposable OnProviderTurn(string sessionId, Action handler) => GetSession(sessionId).OnProviderTurn(handler);
+    public string? GetPendingProviderTurn(string sessionId) => GetSession(sessionId).PendingProviderTurn;
+    public IDisposable OnBackgroundTasksChanged(string sessionId, Action<IReadOnlyList<AgentBackgroundTask>, IReadOnlyList<AgentBackgroundTaskEnd>> handler)
+        => GetSession(sessionId).OnBackgroundTasksChanged(handler);
+    public IReadOnlyList<AgentBackgroundTask> GetBackgroundTasks(string sessionId) => GetSession(sessionId).BackgroundTasks;
+    public Task<bool> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken)
+        => GetSession(sessionId).StopBackgroundTaskAsync(taskId, cancellationToken);
+    public async Task<AgentProviderRecoveryResult> RecoverAsync(AgentProviderSessionContext context, CancellationToken cancellationToken)
+    {
+        var binding = CodexSession.ReadBinding(context.State.ProviderState);
+        if (binding is null) return new(context.State, context.History);
+        CodexSession owner;
+        lock (_ownerGate)
+        {
+            if (_attachments.TryGetValue(context.Summary.SessionId, out var current) && current.Context is not null)
+                throw new InvalidOperationException("The Codex session already has an active attachment.");
+            owner = _owners.GetOrAdd(binding.OwnerId, id => new(options, context.Summary.SessionId, id) { Retire = RetireIfUnusedAsync });
+        }
+        var recovered = await owner.RecoverAsync(context, binding, cancellationToken).ConfigureAwait(false);
+        if (recovered.State.ProviderState is null) await RetireIfUnusedAsync(owner).ConfigureAwait(false);
+        return recovered;
+    }
+    internal async Task ShutdownAsync()
+    {
+        var owners = _owners.Values.ToArray();
+        foreach (var owner in owners) owner.Leases.Shutdown();
+        var failures = new List<Exception>();
+        foreach (var owner in owners)
+        {
+            try
+            {
+                await owner.DisposeAsync().ConfigureAwait(false);
+                _owners.TryRemove(owner.OwnerId, out _);
+            }
+            catch (Exception ex) { failures.Add(ex); }
+        }
+        if (failures.Count != 0) throw new AgentDependencyRetentionException("Codex runtime", "owner shutdown", failures, this);
+        _attachments.Clear();
+        _runs.Clear();
     }
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (var id in _sessions.Keys) await DisposeProviderSessionAsync(id).ConfigureAwait(false);
+        try { await ShutdownAsync().ConfigureAwait(false); }
+        catch { Volatile.Write(ref _disposed, 0); throw; }
     }
 }

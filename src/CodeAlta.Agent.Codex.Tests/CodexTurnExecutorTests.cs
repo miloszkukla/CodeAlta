@@ -461,7 +461,7 @@ public sealed class CodexTurnExecutorTests
 
         await ExecuteAsync(executor, request);
 
-        CollectionAssert.AreEqual(new[] { "thread/start", "checkpoint", "pending-checkpoint", "turn/start", "pending-checkpoint", "checkpoint" }, order.ToArray());
+        CollectionAssert.AreEqual(new[] { "thread/start", "checkpoint", "pending-checkpoint", "turn/start", "pending-checkpoint", "checkpoint" }, order.Where(item => item is "thread/start" or "turn/start" or "checkpoint" or "pending-checkpoint").ToArray());
         var states = checkpoints.ToArray();
         Assert.AreEqual("thread-1", states[0].GetProperty("ThreadId").GetString());
         Assert.IsFalse(states[0].GetProperty("BootstrapAcknowledged").GetBoolean());

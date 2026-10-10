@@ -4,6 +4,7 @@ using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using CodeAlta.Agent.Runtime.Compaction;
@@ -49,10 +50,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private readonly bool _allowProviderContinuation;
     private readonly Channel<AgentEvent> _eventChannel;
     private readonly ConcurrentDictionary<Guid, Action<AgentEvent>> _subscribers = new();
+    private readonly ConcurrentQueue<AgentEvent> _providerEvents = new();
     // Held while an event is given to those who listen: the events of a run and what a provider says outside
     // the runs, from the thread that reads it, reach them one at a time.
     private readonly Lock _publication = new();
     private readonly IDisposable? _backgroundTasksRegistration;
+    private readonly object? _providerAttachment;
+    private readonly SemaphoreSlim _nativeInputGate = new(1, 1);
+    private readonly Queue<AgentProviderAcceptedInput> _acceptedNativeInputs = new();
     private readonly SemaphoreSlim _stateGate = new(initialCount: 1, maxCount: 1);
     private readonly List<AgentEvent> _history;
     private readonly List<AgentConversationMessage> _conversation;
@@ -102,6 +107,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentSessionCreateOptions options,
         bool allowProviderContinuation = false,
         IReadOnlyList<AgentModelInfo>? cachedModels = null)
+        : this(providerId, provider, summary, state, history, store, turnExecutor, options, allowProviderContinuation, cachedModels, attachProvider: true)
+    {
+    }
+
+    internal AgentSession(ModelProviderId providerId, ModelProviderRuntimeDescriptor provider, AgentSessionSummary summary,
+        AgentSessionState state, IReadOnlyList<AgentEvent> history, IAgentSessionJournalStore store,
+        IModelProviderTurnExecutor turnExecutor, AgentSessionCreateOptions options, bool allowProviderContinuation,
+        IReadOnlyList<AgentModelInfo>? cachedModels, bool attachProvider)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(summary);
@@ -135,8 +148,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             AllowSynchronousContinuations = false,
         });
         Provider = provider;
+        _providerAttachment = attachProvider && turnExecutor is IAgentProviderAttachments attachments
+            ? attachments.AttachSession(new(providerId, provider, summary, _state, history, store, options) { PublishEvents = PublishProviderEvents }) : null;
         // A provider that goes on working outside the runs says so to those who listen to the session.
-        _backgroundTasksRegistration = turnExecutor is IAgentProviderBackgroundTasks background
+        _backgroundTasksRegistration = attachProvider && turnExecutor is IAgentProviderBackgroundTasks background
             ? background.OnBackgroundTasksChanged(summary.SessionId, PublishBackgroundTasks)
             : null;
     }
@@ -210,6 +225,15 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         if (!_disposed)
         {
             Publish(new AgentBackgroundTasksEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, tasks, ended));
+        }
+    }
+
+    private void PublishProviderEvents(IReadOnlyList<AgentEvent> events)
+    {
+        foreach (var item in events)
+        {
+            _providerEvents.Enqueue(item);
+            if (!_disposed) Publish(item);
         }
     }
 
@@ -323,7 +347,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     instructionBundle.InstructionHash,
                     linkedCts.Token)
                 .ConfigureAwait(false);
-            await AppendUserMessageAsync(options.Input, runId, options.AskId, linkedCts.Token, options.SourceSessionId).ConfigureAwait(false);
+            if (options.IsProviderInitiated && _turnExecutor is IAgentProviderNativeContext)
+                await AppendEventsAsync([new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, AgentSessionUpdateKind.Info, "Codex started a native turn.")], linkedCts.Token).ConfigureAwait(false);
+            else await AppendUserMessageAsync(options.Input, runId, options.AskId, linkedCts.Token, options.SourceSessionId).ConfigureAwait(false);
 
             _state = _state with
             {
@@ -342,7 +368,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
             var runTools = new AgentRunTools(toolMap);
             providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
-                options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated) { Tools = runTools, ExecutionToken = linkedCts.Token });
+                options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated) { Tools = runTools, ExecutionToken = linkedCts.Token, Attachment = _providerAttachment });
             var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools);
 
             while (true)
@@ -358,6 +384,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 }
 
                 _ = await AppendPendingSteerInputsAsync(runId, linkedCts.Token).ConfigureAwait(false);
+                await DrainAcceptedNativeInputsAsync(runId, linkedCts.Token).ConfigureAwait(false);
                 await RefreshEstimatedUsageAsync(
                         runId,
                         instructionBundle.SystemMessage,
@@ -390,7 +417,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         linkedCts.Token)
                     .ConfigureAwait(false);
 
-                await AppendAssistantMessageAsync(
+                await _nativeInputGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+                try
+                {
+                    await AppendAcceptedNativeInputsAsync(runId, linkedCts.Token).ConfigureAwait(false);
+                    if (_turnExecutor is IAgentProviderNativeSteering nativeHistory)
+                        response = await nativeHistory.RebaseResponseAsync(SessionId, runId, response, _conversation.ToArray(), linkedCts.Token).ConfigureAwait(false);
+                    await AppendAssistantMessageAsync(
                         response,
                         runId,
                         instructionBundle.SystemMessage,
@@ -398,6 +431,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         modelInfo,
                         linkedCts.Token)
                     .ConfigureAwait(false);
+                    if (_turnExecutor is IAgentProviderNativeSteering committedHistory)
+                        await committedHistory.CommitConversationAsync(SessionId, runId, _conversation.ToArray(), linkedCts.Token).ConfigureAwait(false);
+                }
+                finally { _nativeInputGate.Release(); }
 
                 var toolCalls = response.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>().ToArray();
                 if (toolCalls.Length == 0)
@@ -648,10 +685,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             result = CreateToolExecutionFailureResult(toolCall.Name, ex);
+            if (_turnExecutor is IAgentProviderToolOutcomeOrigin origin) result = result with { Origin = origin.FailureOrigin(SessionId, toolCall.CallId, ex) };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             result = CreateToolExecutionFailureResult(toolCall.Name, ex);
+            if (_turnExecutor is IAgentProviderToolOutcomeOrigin origin) result = result with { Origin = origin.FailureOrigin(SessionId, toolCall.CallId, ex) };
         }
 
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -757,6 +796,30 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (_turnExecutor is IAgentProviderNativeSteering nativeSteering)
+        {
+            AgentRunId runId;
+            await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (_activeRun is not { Closing: false } run || _activeRunId != run.Id)
+                    throw new InvalidOperationException("Native steering requires an active run.");
+                runId = run.Id;
+                if (options.ExpectedRunId is { } expected && expected != runId)
+                    throw new InvalidOperationException("The expected run is no longer active.");
+            }
+            finally { _stateGate.Release(); }
+            await _nativeInputGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var accepted = await nativeSteering.SteerAsync(SessionId, runId, options, cancellationToken).ConfigureAwait(false);
+                _acceptedNativeInputs.Enqueue(accepted);
+                return runId;
+            }
+            finally { _nativeInputGate.Release(); }
+        }
+        if (options.ExpectedTurnId is not null) throw new NotSupportedException("This provider has no native turn identity for steering.");
 
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -958,7 +1021,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         using var operation = EnterOperation(allowRetained: true);
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult<IReadOnlyList<AgentEvent>>([.. _history]);
+        return Task.FromResult<IReadOnlyList<AgentEvent>>(_history.Concat(_providerEvents).OrderBy(item => item.Timestamp).ToArray());
     }
 
     /// <inheritdoc />
@@ -1005,7 +1068,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         try
         {
-            if (_turnExecutor is IAgentProviderSessionCleanup providerSessionCleanup)
+            if (_providerAttachment is { } attachment && _turnExecutor is IAgentProviderAttachments attachments)
+                await attachments.DetachSessionAsync(attachment).ConfigureAwait(false);
+            else if (_turnExecutor is not IAgentProviderAttachments && _turnExecutor is IAgentProviderSessionCleanup providerSessionCleanup)
             {
                 await providerSessionCleanup.DisposeProviderSessionAsync(SessionId).ConfigureAwait(false);
             }
@@ -1016,6 +1081,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             throw new AgentDependencyRetentionException(SessionId, "provider session cleanup", failures, this);
         }
         _pendingSteerInputs.Clear();
+        _acceptedNativeInputs.Clear();
+        _nativeInputGate.Dispose();
         _stateGate.Dispose();
         _eventChannel.Writer.TryComplete();
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
@@ -1400,6 +1467,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             PermissionMode = _activeRun is { } active && active.Id == runId ? active.PermissionMode : PermissionMode,
             Conversation = _toolImages.Resolve(conversation ?? CreateProviderConversation().Messages, modelInfo).ToArray(),
             CanonicalConversation = conversation ?? _conversation.ToArray(),
+            CanonicalEvents = _history.ToArray(),
+            CommitProviderCheckpoint = CommitProviderCheckpointAsync,
             Tools = tools,
             CanUseProviderContinuation = _allowProviderContinuation,
             State = _state,
@@ -1484,19 +1553,27 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         };
     }
 
-    private async Task AppendUserMessageAsync(AgentInput input, AgentRunId runId, string? askId, CancellationToken cancellationToken, string? sourceSessionId = null)
+    private async Task AppendUserMessageAsync(AgentInput input, AgentRunId runId, string? askId, CancellationToken cancellationToken, string? sourceSessionId = null, string? nativeClientMessageId = null)
     {
         var message = new AgentConversationMessage(
             AgentConversationRole.User,
             MapInputItems(input.Items));
         _conversation.Add(message);
 
+        var serializedInput = SerializeAgentInput(input);
+        if (nativeClientMessageId is not null)
+        {
+            var identified = JsonNode.Parse(serializedInput.GetRawText())!.AsObject();
+            identified["nativeClientMessageId"] = nativeClientMessageId;
+            using var identifiedDocument = JsonDocument.Parse(identified.ToJsonString());
+            serializedInput = identifiedDocument.RootElement.Clone();
+        }
         var rawEvent = new AgentRawEvent(
             ProviderId,
             SessionId,
             DateTimeOffset.UtcNow,
             UserMessageEventType,
-            SerializeAgentInput(input),
+            serializedInput,
             runId);
         var userContent = new AgentContentCompletedEvent(
             ProviderId,
@@ -1504,7 +1581,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             DateTimeOffset.UtcNow,
             runId,
             AgentContentKind.User,
-            $"user:{Guid.CreateVersion7()}",
+            nativeClientMessageId is null ? $"user:{Guid.CreateVersion7()}" : $"codex:user:{nativeClientMessageId}",
             null,
             RenderUserInput(input.Items),
             SerializeAgentInput(input),
@@ -1572,6 +1649,25 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
 
         return true;
+    }
+
+    private async Task DrainAcceptedNativeInputsAsync(AgentRunId runId, CancellationToken cancellationToken)
+    {
+        if (_turnExecutor is not IAgentProviderNativeSteering) return;
+        await _nativeInputGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { await AppendAcceptedNativeInputsAsync(runId, cancellationToken).ConfigureAwait(false); }
+        finally { _nativeInputGate.Release(); }
+    }
+
+    private async Task AppendAcceptedNativeInputsAsync(AgentRunId runId, CancellationToken cancellationToken)
+    {
+        while (_acceptedNativeInputs.TryPeek(out var accepted))
+        {
+            await AppendUserMessageAsync(accepted.Input, runId, null, cancellationToken, nativeClientMessageId: accepted.ClientMessageId).ConfigureAwait(false);
+            await ((IAgentProviderNativeSteering)_turnExecutor).CommitAcceptedInputAsync(SessionId, runId, accepted.ClientMessageId,
+                _conversation.ToArray(), cancellationToken).ConfigureAwait(false);
+            _acceptedNativeInputs.Dequeue();
+        }
     }
 
     // Clear steering/replay/media bookkeeping before post-turn usage refresh and compaction, but
@@ -1685,6 +1781,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentModelInfo? modelInfo,
         CancellationToken cancellationToken)
     {
+        var priorConversationCount = _conversation.Count;
         var hasDurableAssistantOutput = response.AssistantMessage.Parts.Count > 0 || !response.RequiresProviderFollowUp;
         if (hasDurableAssistantOutput)
         {
@@ -1702,14 +1799,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             response.Usage,
             providerKeepsContext: _turnExecutor is IAgentProviderCompaction);
 
-        _state = _state with
+        var candidateState = _state with
         {
             ProviderSessionId = response.ProviderSessionId ?? _state.ProviderSessionId,
             ProviderState = response.ProviderState ?? _state.ProviderState,
             Usage = effectiveUsage ?? _state.Usage,
             UpdatedAt = DateTimeOffset.UtcNow,
         };
-        _summary = _summary with
+        var candidateSummary = _summary with
         {
             ModelId = _summary.ModelId ?? _options.Model,
             ReasoningEffort = _options.ReasoningEffort ?? _summary.ReasoningEffort,
@@ -1800,7 +1897,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 Usage: effectiveUsage));
         }
 
-        await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
+        try { await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false); }
+        catch
+        {
+            _conversation.RemoveRange(priorConversationCount, _conversation.Count - priorConversationCount);
+            throw;
+        }
+        _state = candidateState;
+        _summary = candidateSummary;
         await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
         await _store.UpsertSessionAsync(_summary, cancellationToken).ConfigureAwait(false);
     }
@@ -2204,11 +2308,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             return;
         }
 
-        _history.AddRange(events);
         if (persistenceMode is AgentEventPersistenceMode.DurableCanonical)
         {
             await _store.AppendEventsAsync(_protocolFamily, _providerKey, SessionId, events, cancellationToken).ConfigureAwait(false);
         }
+        _history.AddRange(events);
 
         foreach (var @event in events)
         {
@@ -3252,7 +3356,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         return results;
     }
 
-    private static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items)
+    internal static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items)
     {
         var parts = new List<AgentMessagePart>(items.Count);
         foreach (var item in items)
@@ -4008,7 +4112,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         };
     }
 
-    private static List<AgentConversationMessage> ReplayConversation(
+    internal static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
         AgentSessionState state, bool normalizeMissingResults = true)
     {

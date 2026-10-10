@@ -157,7 +157,20 @@ public delegate Task<AgentToolResult> AgentToolHandler(
 public sealed record AgentToolResult(
     bool Success,
     IReadOnlyList<AgentToolResultItem> Items,
-    string? Error = null);
+    string? Error = null)
+{
+    /// <summary>Gets whether this is an observed outcome or a synthetic replay placeholder.</summary>
+    public AgentToolResultOrigin Origin { get; init; }
+}
+
+/// <summary>Identifies the evidence behind a persisted tool result.</summary>
+public enum AgentToolResultOrigin
+{
+    /// <summary>The tool produced this outcome.</summary>
+    Observed,
+    /// <summary>Replay synthesized this placeholder without observing a tool outcome.</summary>
+    SyntheticRecovery,
+}
 
 /// <summary>
 /// Represents a tool result content item.

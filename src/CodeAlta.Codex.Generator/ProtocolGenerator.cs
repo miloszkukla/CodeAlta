@@ -35,6 +35,8 @@ internal sealed class ProtocolGenerator
         ("ClientRequest", "thread/items/list", "ThreadItemsListResponse"),
         ("ClientRequest", "thread/unsubscribe", "ThreadUnsubscribeResponse"),
         ("ClientRequest", "thread/compact/start", "ThreadCompactStartResponse"),
+        ("ClientRequest", "thread/backgroundTerminals/list", "ThreadBackgroundTerminalsListResponse"),
+        ("ClientRequest", "thread/backgroundTerminals/terminate", "ThreadBackgroundTerminalsTerminateResponse"),
         ("ClientRequest", "turn/start", "TurnStartResponse"),
         ("ClientRequest", "turn/steer", "TurnSteerResponse"),
         ("ClientRequest", "turn/interrupt", "TurnInterruptResponse"),

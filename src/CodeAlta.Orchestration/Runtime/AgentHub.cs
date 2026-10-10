@@ -24,6 +24,8 @@ public sealed class AgentHub : IAsyncDisposable
     private readonly object _disposalGate = new();
     private Task? _disposeTask;
     private SessionEntry[]? _disposalEntries;
+    private readonly Dictionary<ProviderSessionRuntimeLease, RetiredProviderRuntime> _retiredRuntimes = new();
+    private readonly AgentSessionJournalFile _journalFile = new();
 
     internal IReadOnlyList<ModelProviderDescriptor> SelectionProviders => _modelProviderRegistry.ListProviders();
 
@@ -443,6 +445,14 @@ public sealed class AgentHub : IAsyncDisposable
         var failures = new List<Exception>();
         foreach (var disposal in disposals)
             if (await disposal.Outcome.ConfigureAwait(false) is not null) failures.Add(disposal.Failure!);
+        RetiredProviderRuntime[] retired;
+        lock (_disposalGate) retired = _retiredRuntimes.Values.ToArray();
+        foreach (var runtime in retired) runtime.RequestShutdown();
+        foreach (var runtime in retired)
+        {
+            try { await runtime.Completion.ConfigureAwait(false); }
+            catch (Exception ex) { failures.Add(ex); }
+        }
         if (failures.Any(OwnedProviderEventForwarding.HasRetention))
             throw new AgentDependencyRetentionException("hub", "session disposal", failures, new { Owner = this, Entries = _disposalEntries, Disposals = disposals });
         _sessions.Clear();
@@ -467,7 +477,7 @@ public sealed class AgentHub : IAsyncDisposable
             ProviderId = new ModelProviderId(providerId.Value),
             ParentSessionId = normalizedParentSessionId,
         };
-        var entry = new SessionEntry(new AgentSessionCoordinator(session), runtime);
+        var entry = new SessionEntry(new AgentSessionCoordinator(session), runtime, RetireProviderRuntimeAsync);
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -524,6 +534,7 @@ public sealed class AgentHub : IAsyncDisposable
             {
                 StateRootPath = _stateRootPath,
                 SessionProjectionCache = _sessionProjectionCache,
+                JournalFile = _journalFile,
                 Providers = [agentProviderRuntime.CreateProviderRegistration()],
             });
         try
@@ -609,12 +620,50 @@ public sealed class AgentHub : IAsyncDisposable
         if (stopFailure is not null) ExceptionDispatchInfo.Capture(runtime.StopOriginal.Failure!).Throw();
     }
 
+    private async ValueTask RetireProviderRuntimeAsync(ProviderSessionRuntimeLease runtime)
+    {
+        RetiredProviderRuntime? retired = null;
+        lock (_disposalGate)
+        {
+            if (!_disposed && runtime.HasRetainedWork)
+            {
+                retired = new(runtime, () => { lock (_disposalGate) _retiredRuntimes.Remove(runtime); });
+                _retiredRuntimes.Add(runtime, retired);
+            }
+        }
+        if (retired is not null) retired.Start();
+        else await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
+    }
+
+    // The hub keeps the original runtime and its dependencies until physical native work joins.
+    private sealed class RetiredProviderRuntime
+    {
+        private readonly TaskCompletionSource _launch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal RetiredProviderRuntime(ProviderSessionRuntimeLease runtime, Action released)
+        {
+            Completion = ReapAsync(runtime, released);
+        }
+        internal Task Completion { get; }
+        internal void Start() => _launch.TrySetResult();
+        internal void RequestShutdown() => _shutdown.TrySetResult();
+        private async Task ReapAsync(ProviderSessionRuntimeLease runtime, Action released)
+        {
+            await _launch.Task.ConfigureAwait(false);
+            await Task.WhenAny(runtime.WaitForRetirementAsync(), _shutdown.Task).ConfigureAwait(false);
+            await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
+            released();
+        }
+    }
+
     private sealed class ProviderSessionRuntimeLease : IAsyncDisposable
     {
         private readonly AgentRuntime? _runtime;
         private readonly IModelProviderSessionRuntime? _sessionRuntime;
         internal SessionPermissionService.DeliveryStage? StopOriginal { get; set; }
         internal SessionPermissionService.DeliveryStage? DisposalOriginal { get; set; }
+        internal bool HasRetainedWork => _runtime?.HasRetainedProviderWork == true;
+        internal Task WaitForRetirementAsync() => _runtime?.WaitForProviderRetirementAsync() ?? Task.CompletedTask;
 
         public ProviderSessionRuntimeLease(AgentRuntime runtime)
         {
@@ -902,11 +951,11 @@ public sealed class AgentHub : IAsyncDisposable
 
     private sealed class SessionEntry : IAsyncDisposable
     {
-        public SessionEntry(AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime)
+        public SessionEntry(AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, Func<ProviderSessionRuntimeLease, ValueTask> retireProvider)
         {
             Coordinator = coordinator;
             Lifetime = new SessionEntryLifetime(this, () => coordinator.AbortAsync(CancellationToken.None),
-                coordinator.DisposeAsync, () => DisposeProviderRuntimeAsync(providerRuntime));
+                coordinator.DisposeAsync, () => retireProvider(providerRuntime));
         }
         public AgentSessionCoordinator Coordinator { get; }
         internal SessionEntryLifetime Lifetime { get; }

@@ -96,6 +96,7 @@ public sealed class CodexReviewRegressionTests
         }
         Assert.AreEqual(0, callbacksBeforeCommit, "The acknowledged-binding checkpoint still owns the effect barrier.");
         Assert.AreEqual(0, repliesBeforeCommit);
+        await executor.EndRunAsync("session", new("run"));
     }
 
     [TestMethod]
@@ -158,6 +159,7 @@ public sealed class CodexReviewRegressionTests
         Assert.AreEqual(0, callbacksBeforeCommit);
         Assert.IsTrue(connectionFailed || canceled, "The approval was silently consumed: the owner connection remains usable and Codex received no cancellation.");
         Assert.AreEqual(0, callbacks);
+        await executor.EndRunAsync("session", new("run"));
     }
 
     [TestMethod]
@@ -186,10 +188,12 @@ public sealed class CodexReviewRegressionTests
             await run.CancelAsync();
         }
         finally { block.Release.TrySetResult(); }
-        await blocker;
+        try { await blocker; }
+        catch (IOException) { }
         await ObserveReplyAsync(reply);
 
         Assert.IsFalse(Replies(server, "blocked-approval").Any(frame => frame.TryGetProperty("result", out var result) && result.GetProperty("decision").GetString() is "accept" or "acceptForSession"));
+        await executor.EndRunAsync("session", new("run"));
     }
 
     [TestMethod]
@@ -214,10 +218,12 @@ public sealed class CodexReviewRegressionTests
             await fixture.RunLifetime.CancelAsync();
         }
         finally { block.Release.TrySetResult(); }
-        await blocker;
+        try { await blocker; }
+        catch (IOException) { }
         try { await committing; }
         catch (OperationCanceledException) { }
         catch (InvalidOperationException) { }
+        catch (IOException) { }
         await ObserveReplyAsync(duplicate);
 
         Assert.AreEqual(1, fixture.Executions);

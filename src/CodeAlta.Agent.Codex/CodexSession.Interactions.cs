@@ -11,7 +11,7 @@ internal sealed partial class CodexSession
 {
     private Task<bool> HandleRequestAsync(CodexServerMessage message, CancellationToken token) => message switch
     {
-        CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> request => RegisterBridgeAsync(request),
+        CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> request => RegisterOwnedBridgeAsync(request, token),
         CodexServerRequest<CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse> request => CommandApprovalAsync(request, token),
         CodexServerRequest<FileChangeRequestApprovalParams, FileChangeRequestApprovalResponse> request => FileApprovalAsync(request, token),
         CodexServerRequest<PermissionsRequestApprovalParams, PermissionsRequestApprovalResponse> request => PermissionGrantAsync(request, token),
@@ -27,7 +27,7 @@ internal sealed partial class CodexSession
     private async Task<bool> InteractionAsync<T, R>(CodexServerRequest<T, R> request, string threadId, string? turnId,
         Func<AgentProviderRunContext, CancellationToken, Task<R>> invoke, R canceled, CancellationToken token)
     {
-        var run = _run;
+        var run = await RequestRunAsync(threadId, turnId, token).ConfigureAwait(false);
         var lifetime = _interactionLifetime;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime?.Token ?? CancellationToken.None, run?.ExecutionToken ?? CancellationToken.None);
         var response = canceled;

@@ -148,6 +148,7 @@ internal sealed class BridgeFailureFixture : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await Executor.EndRunAsync("session", new("run"));
         await Executor.DisposeAsync();
         await Factory.DisposeAsync();
         RunLifetime.Dispose();

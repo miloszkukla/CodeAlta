@@ -11,5 +11,5 @@ public static class CodexProtocol
     /// <summary>CLI version used to export the schema.</summary>
     public const string Version = "0.162.1";
     /// <summary>SHA-256 of the checked-in schema bytes.</summary>
-    public const string SchemaSha256 = "406d8c4e900670f94d6409fa3ee4e12e1b1d20b12267af53b4d751bc836ef932";
+    public const string SchemaSha256 = "46fa054a56a5fa05a859d0119ae8cb3f66b6d934f523af41840ff54477e3b8e5";
 }

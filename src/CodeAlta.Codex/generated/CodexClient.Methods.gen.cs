@@ -91,6 +91,20 @@ public sealed partial class CodexClient
     /// <exception cref="TimeoutException">The request deadline expires.</exception>
     public Task<ThreadCompactStartResponse> ThreadCompactStartAsync(ThreadCompactStartParams parameters, CancellationToken cancellationToken = default) => _connection.RequestAsync<ThreadCompactStartParams, ThreadCompactStartResponse>("thread/compact/start", parameters, cancellationToken);
 
+    /// <summary>Sends thread/backgroundTerminals/list to the app-server.</summary>
+    /// <exception cref="CodexRpcException">The server rejects the call.</exception>
+    /// <exception cref="IOException">The connection fails.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancels the wait.</exception>
+    /// <exception cref="TimeoutException">The request deadline expires.</exception>
+    public Task<ThreadBackgroundTerminalsListResponse> ThreadBackgroundTerminalsListAsync(ThreadBackgroundTerminalsListParams parameters, CancellationToken cancellationToken = default) => _connection.RequestAsync<ThreadBackgroundTerminalsListParams, ThreadBackgroundTerminalsListResponse>("thread/backgroundTerminals/list", parameters, cancellationToken);
+
+    /// <summary>Sends thread/backgroundTerminals/terminate to the app-server.</summary>
+    /// <exception cref="CodexRpcException">The server rejects the call.</exception>
+    /// <exception cref="IOException">The connection fails.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancels the wait.</exception>
+    /// <exception cref="TimeoutException">The request deadline expires.</exception>
+    public Task<ThreadBackgroundTerminalsTerminateResponse> ThreadBackgroundTerminalsTerminateAsync(ThreadBackgroundTerminalsTerminateParams parameters, CancellationToken cancellationToken = default) => _connection.RequestAsync<ThreadBackgroundTerminalsTerminateParams, ThreadBackgroundTerminalsTerminateResponse>("thread/backgroundTerminals/terminate", parameters, cancellationToken);
+
     /// <summary>Sends turn/start to the app-server.</summary>
     /// <exception cref="CodexRpcException">The server rejects the call.</exception>
     /// <exception cref="IOException">The connection fails.</exception>

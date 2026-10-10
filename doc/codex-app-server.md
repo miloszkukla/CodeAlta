@@ -13,9 +13,10 @@ snapshot. Dynamic tool registration requires the caller to set
 
 ## Generated surface
 
-- Fifteen client requests: initialize, account/read, account/rateLimits/read,
+- Seventeen client requests: initialize, account/read, account/rateLimits/read,
   model/list, thread/start, thread/resume, thread/read, thread/unsubscribe,
   thread/inject_items, thread/turns/list, thread/items/list, thread/compact/start,
+  thread/backgroundTerminals/list, thread/backgroundTerminals/terminate,
   turn/start, turn/steer and turn/interrupt.
 - The initialized client notification.
 - Six server request contracts: command/file approval, user input, MCP elicitation,
@@ -143,8 +144,64 @@ checkpoint cannot leave Codex waiting for a consumed interaction request.
 MCP questions retain the originating server and its message alongside the scalar
 field prompts.
 
-Hosting registration, controls/recovery, native child attachments and Desktop
-integration follow in later phases.
+## Controls, recovery and ownership
+
+Immediate steering targets both the active CodeAlta run and native turn. Each
+accepted input has a unique durable client message ID, even when two inputs are
+identical. The canonical writer records accepted input without sending it again.
+Steering waits for the durable turn-start acknowledgement, then checks that the
+original run and native turn are still active before admitting its input.
+Native initiated turns add no synthetic user prompt. Explicit interruption stops
+the owned turn; background terminals use their own list and terminate operations.
+An initiated turn waits for its own run attachment while the prior turn finishes
+its projection; its tools and interactions retain that distinct run ownership.
+Local summary compaction stays disabled. Manual compaction requires an observed
+completed context-compaction item and successful native terminal, rather than
+just the request acknowledgement.
+
+A native command can outlive its originating turn. A matching live terminal after
+turn completion produces one observed running-state tool result; the native
+command keeps its own lease until its final outcome is committed. Disappearance
+from the live list does not establish success. Late output and the final native
+item are durable content events under the original thread/turn/item identity,
+without a second canonical tool result. The reader never waits for their journal
+writer. Output bursts are coalesced with a 128 KiB pending limit and an explicit
+truncation marker; the final native item retains its aggregated output.
+
+Fresh-process recovery runs before generic missing-result normalization. It
+pages native turns and items, matches accepted input IDs, restores canonical
+observed tool results, and projects missing native outcomes by stable identity.
+Input intents include the target accepted-user count. A lost acknowledgement on
+any turn can therefore be reconciled without resending that turn's input.
+Canonical calls and results are reconciled independently of timeline content IDs.
+Synthetic interrupted results have a distinct origin and cannot establish an
+observed tool outcome. A missing observed bridge output can be repaired through
+`thread/inject_items` after committing its unique response-item identity and
+exact payload. Recovery never repeats that delivery attempt when its receipt is
+uncertain, and never repeats the tool effect. Unresolved input, tool or delivery
+attempts appear in history and block automatic continuation of that binding.
+
+Attachment tokens identify a particular process owner; cleanup from an old
+session cannot detach a replacement. Native descendants, background terminals
+and in-flight operations hold separate leases. Append-only owner checkpoints
+remain in the original root journal after attachment retirement, and retired
+owners cannot update the replacement provider's canonical state. Conversation
+fingerprints acknowledge committed journal history; a pending assistant
+projection cannot advance an owner checkpoint's history revision. Instruction
+changes remain pending while retained work prevents a cold rebind. Explicit
+runtime shutdown cancels and joins owned work with bounded cleanup; a failure to
+join retains the dependencies and reports the failure.
+Transient background-list failures preserve observed tasks and leases and retry
+the read. Completed worker failures are reported after joined resources are
+released; only an unfinished worker deadline retains its dependencies.
+
+Releasing a parent through `AgentHub` retires its attachment while the hub retains
+the original runtime lease for native work. That runtime is reaped after its
+process owners retire. Explicit hub shutdown cancels and joins both attached and
+retired runtimes.
+
+Hosting registration, native child attachments and Desktop integration follow in
+later phases.
 
 ## Regeneration
 
