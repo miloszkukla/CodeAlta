@@ -1150,11 +1150,15 @@ public sealed class FileSystemAgentSessionStore : IAgentSessionJournalStore, Ima
             return snapshot;
         }
 
+        if (current.NativeBinding is { } original && snapshot.NativeBinding is { } changed && original != changed &&
+            !(original.ParentTurnId is null && (original with { ParentTurnId = changed.ParentTurnId }) == changed))
+            throw new IOException("A native child's immutable owner binding changed.");
         return snapshot with
         {
             ParentSessionId = NormalizeOptionalText(snapshot.ParentSessionId) ?? NormalizeOptionalText(current.ParentSessionId),
             CreatedBySessionId = NormalizeOptionalText(snapshot.CreatedBySessionId) ?? NormalizeOptionalText(current.CreatedBySessionId),
             CreatedByRunId = snapshot.CreatedByRunId ?? current.CreatedByRunId,
+            NativeBinding = snapshot.NativeBinding ?? current.NativeBinding,
         };
     }
 
@@ -1396,7 +1400,8 @@ public sealed class FileSystemAgentSessionStore : IAgentSessionJournalStore, Ima
             CreatedBySessionId: summary.CreatedBySessionId,
             CreatedByRunId: summary.CreatedByRunId,
             ViewState: localState,
-            WorktreePath: string.IsNullOrWhiteSpace(summary.WorktreeDirectory) ? null : summary.WorktreeDirectory);
+            WorktreePath: string.IsNullOrWhiteSpace(summary.WorktreeDirectory) ? null : summary.WorktreeDirectory)
+        { NativeBinding = summary.NativeBinding };
 
     private void DeleteEmptySessionDirectories(string? directory)
     {

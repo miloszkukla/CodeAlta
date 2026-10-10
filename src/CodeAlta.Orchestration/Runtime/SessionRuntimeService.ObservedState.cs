@@ -32,10 +32,11 @@ public sealed partial class SessionRuntimeService
         var persisted = await _sessionViewCatalog.JournalStore.ReadBoundedHeaderAsync(id, createdAt, token).ConfigureAwait(false);
         if (persisted.Status != BoundedSessionHeaderStatus.Found) return new("metadata_unavailable", null);
         var header = persisted.Header!;
+        var catalogDirectory = header.NativeBinding?.RootWorkingDirectory ?? header.WorkingDirectory;
         if (header.SchemaVersion != 1 || header.SessionId != id || header.CreatedAt != createdAt
             || (scope == "global" ? header.Kind != SessionViewKind.GlobalSession || header.ProjectRef is not null
-                || header.WorkingDirectory != _projectCatalog.Options.GlobalRoot
-                : header.Kind != SessionViewKind.ProjectSession || header.ProjectRef != projectId || header.WorkingDirectory != projectPath))
+                || catalogDirectory != _projectCatalog.Options.GlobalRoot
+                : header.Kind != SessionViewKind.ProjectSession || header.ProjectRef != projectId || catalogDirectory != projectPath))
             return new("scope_mismatch", null);
         if (scope == "project")
         {

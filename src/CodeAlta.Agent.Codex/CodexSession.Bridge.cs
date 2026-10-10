@@ -32,9 +32,11 @@ internal sealed partial class CodexSession
 
     private async Task<bool> RegisterOwnedBridgeAsync(CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> request, CancellationToken token)
     {
+        if (_attachmentRetired) return await RejectBridgeAsync(request, "The original CodeAlta run is detached.").ConfigureAwait(false);
         if (Owns(request.Parameters.ThreadId))
         {
             await RequestRunAsync(request.Parameters.ThreadId, request.Parameters.TurnId, token).ConfigureAwait(false);
+            if (_attachmentRetired) return await RejectBridgeAsync(request, "The original CodeAlta run is detached.").ConfigureAwait(false);
             if (_turnAcknowledged is { } ready) await ready.Task.WaitAsync(options.ControlTimeout, token).ConfigureAwait(false);
         }
         return await RegisterBridgeAsync(request).ConfigureAwait(false);
@@ -84,8 +86,13 @@ internal sealed partial class CodexSession
     private async Task<bool> ReplyDuplicateAsync(BridgeCall call, CodexServerRequest<DynamicToolCallParams, DynamicToolCallResponse> request)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_readerLifetime!.Token, call.Owner?.ExecutionToken ?? CancellationToken.None);
-        var result = await call.CommittedReply.Task.WaitAsync(lifetime.Token).ConfigureAwait(false);
-        if (!ReferenceEquals(call.Owner, _run) || !_readingTurn || call.Parameters.TurnId != _turnId)
+        DynamicToolCallResponse result;
+        try { result = await call.CommittedReply.Task.WaitAsync(lifetime.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (call.Owner?.ExecutionToken.IsCancellationRequested == true || _attachmentRetired)
+        {
+            return await RejectBridgeAsync(request, "The duplicate request no longer has its original run owner.").ConfigureAwait(false);
+        }
+        if (_attachmentRetired || !ReferenceEquals(call.Owner, _run) || !_readingTurn || call.Parameters.TurnId != _turnId)
             return await RejectBridgeAsync(request, "The duplicate request no longer has its original run owner.").ConfigureAwait(false);
         await request.ReplyAsync(result, lifetime.Token).ConfigureAwait(false);
         return true;

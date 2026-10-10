@@ -44,6 +44,10 @@ public sealed class SessionViewDescriptor
     [JsonPropertyName("parent_session_id")]
     public string? ParentSessionId { get; set; }
 
+    /// <summary>Gets or sets the original ownership of a passive native child.</summary>
+    [JsonPropertyName("native_binding")]
+    public CodeAlta.Agent.AgentNativeSessionBinding? NativeBinding { get; set; }
+
     /// <summary>
     /// Gets or sets durable attribution for the actor that created this session.
     /// </summary>

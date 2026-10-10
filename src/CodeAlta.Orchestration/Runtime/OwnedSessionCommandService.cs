@@ -175,6 +175,18 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(reviewPermissions);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _runtime = runtime;
+        _runtime.NativeTools = async (binding, project, token) =>
+        {
+            var tools = ToolsFor(binding.SessionId, project, binding.WorkingDirectory, binding.ProviderKey);
+            if (Plugins is null) return tools;
+            var options = new SessionExecutionOptions
+            {
+                ProviderId = new(binding.ProviderKey), ProviderKey = binding.ProviderKey, WorkingDirectory = binding.WorkingDirectory,
+                ProjectRoots = project is null ? [] : [project.ProjectPath], Tools = tools,
+                OnPermissionRequest = _runtime.Permissions.OwnedDefaultPermissionHandler, OnUserInputRequest = _runtime.Permissions.OwnedDefaultUserInputHandler,
+            };
+            return await Plugins.CreateNativeToolsAsync(options, project?.Id, binding.SessionId, token).ConfigureAwait(false);
+        };
         _projects = projects;
         _catalog = catalog;
         _capacity = capacity;
@@ -942,6 +954,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         {
             var session = await _runtime.ResolveOwnedSessionAsync(operation.SessionId, CancellationToken.None).ConfigureAwait(false);
             if (session is null || !string.Equals(session.SessionId, operation.SessionId, StringComparison.OrdinalIgnoreCase)) return null;
+            if (session.NativeBinding is not null) throw new NotSupportedException("Native child views cannot accept direct input or change providers.");
             var project = string.IsNullOrWhiteSpace(session.ProjectRef) ? null
                 : await _projects.GetByIdAsync(session.ProjectRef, CancellationToken.None).ConfigureAwait(false);
             var input = AgentInput.Text(operation.Request.Text);

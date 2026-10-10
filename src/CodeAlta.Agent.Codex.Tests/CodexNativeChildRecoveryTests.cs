@@ -1,0 +1,199 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CodeAlta.Agent.Runtime;
+
+namespace CodeAlta.Agent.Codex.Tests;
+
+[TestClass]
+public sealed class CodexNativeChildRecoveryTests
+{
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ColdChildResume_ResumesOriginalParentsBeforeChildrenAndPreservesReplacementRoot(bool replaceRoot)
+    {
+        await using var fixture = new CodexNativeChildFixture();
+        await fixture.StartAsync();
+        await fixture.AttachAsync("child-a", "thread-1", "turn-1", "child-turn");
+        await fixture.AttachAsync("grandchild", "child-a", "child-turn", "grandchild-turn");
+        await fixture.FinishChildAsync("grandchild", "grandchild-turn", "original grandchild answer");
+        await fixture.FinishChildAsync("child-a", "child-turn", "original child answer");
+        await fixture.FinishRootAsync();
+        var bindings = fixture.Views.Values.Select(view => view.Binding).ToArray();
+        var requested = fixture.Views["grandchild"].Binding;
+        var descriptions = fixture.Server.NativeThreads.Values.Select(item => item.DeepClone().AsObject()).ToArray();
+        await fixture.Core.Session.DisposeAsync();
+        await fixture.Core.Executor.DisposeAsync();
+        fixture.Views.Clear();
+        if (replaceRoot)
+        {
+            var summary = (await fixture.Core.Store.GetSessionSummaryAsync("session"))!;
+            await fixture.Core.Store.UpsertSessionAsync(summary with { ProviderId = new("replacement"), ProviderKey = "replacement", ProtocolFamily = "replacement", ModelId = "replacement-model" });
+            await fixture.Core.Store.UpsertStateAsync(new() { SessionId = "session", ProviderKey = "replacement", ProtocolFamily = "replacement", ProviderSessionId = "replacement-thread", UpdatedAt = DateTimeOffset.UtcNow });
+        }
+        var originalRootState = JsonSerializer.Serialize(await fixture.Core.Store.GetStateAsync("session"));
+        var originalRootSummary = JsonSerializer.Serialize(await fixture.Core.Store.GetSessionSummaryAsync("session"));
+        fixture.Core.Factory.Configure = server =>
+        {
+            foreach (var description in descriptions) server.NativeThreads[description["id"]!.GetValue<string>()] = description.DeepClone().AsObject();
+            AddCompletedHistory(server, "child-a", "child-turn", "original child answer");
+            AddCompletedHistory(server, "grandchild", "grandchild-turn", "original grandchild answer");
+            server.OnRequest = async (fake, frame) =>
+            {
+                if (frame.GetProperty("method").GetString() == "thread/resume" && frame.GetProperty("params").GetProperty("threadId").GetString() is { } id && id != "thread-1")
+                    await fake.StartNativeTurnAsync("fresh-" + id, id);
+                return false;
+            };
+        };
+        await using var executor = new CodexTurnExecutor(fixture.Core.Factory.CreateOptions(controlTimeout: TimeSpan.FromSeconds(5)));
+        await using var runtime = new AgentRuntime(new("codex-server"), "Codex App Server", new() { StateRootPath = fixture.Core.Path,
+            Providers = [new() { Provider = fixture.Core.Context.Provider, TurnExecutor = executor }] });
+
+        var resumed = (IAgentNativeSessionView)await runtime.ResumeSessionAsync(requested.SessionId, new() { NativeChildren = fixture.Host, OnPermissionRequest = DenyAsync }).WaitAsync(TimeSpan.FromSeconds(5));
+        var parent = await fixture.WaitForViewAsync("child-a");
+        var fresh = fixture.Server;
+        var replies = await Task.WhenAll(fresh.ToolAsync("fresh-parent-call", "fresh-effect", "fresh-child-a", "call_tool", CodexBridgeTests.Call("identify"), "child-a"),
+            fresh.ToolAsync("fresh-grandchild-call", "fresh-effect", "fresh-grandchild", "call_tool", CodexBridgeTests.Call("identify"), "grandchild"));
+        await fixture.FinishChildAsync("grandchild", "fresh-grandchild", "recovered grandchild answer");
+        await fixture.FinishChildAsync("child-a", "fresh-child-a", "recovered child answer");
+
+        Assert.AreEqual(requested, resumed.Binding);
+        Assert.AreEqual(bindings.Single(binding => binding.ThreadId == "child-a"), parent.Binding);
+        CollectionAssert.AreEqual(new[] { "thread-1", "child-a", "grandchild" }, fresh.Requests("thread/resume").Select(frame => frame.GetProperty("params").GetProperty("threadId").GetString()).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "child:child-a", "child:grandchild" }, replies.Select(CodexBridgeTests.Output).ToArray());
+        Assert.AreEqual(1, fixture.Executions["child-a"]);
+        Assert.AreEqual(1, fixture.Executions["grandchild"]);
+        Assert.AreEqual(0, fixture.RootExecutions);
+        Assert.AreEqual(0, fresh.Requests("thread/start").Length);
+        Assert.AreEqual(0, fresh.Requests("turn/start").Length);
+        Assert.AreEqual(0, fresh.Requests("thread/inject_items").Length);
+        Assert.AreEqual(2, fixture.Core.Factory.Connections.Count);
+        Assert.AreEqual(originalRootState, JsonSerializer.Serialize(await fixture.Core.Store.GetStateAsync("session")));
+        Assert.AreEqual(originalRootSummary, JsonSerializer.Serialize(await fixture.Core.Store.GetSessionSummaryAsync("session")));
+        foreach (var view in fixture.Views.Values)
+        {
+            var history = await view.GetHistoryAsync();
+            Assert.AreEqual(0, history.OfType<AgentRawEvent>().Count(item => item.BackendEventType == "local.userMessage"));
+            Assert.AreEqual(1, history.OfType<AgentRawEvent>().Count(item => item.BackendEventType == "local.toolMessage"));
+            Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Kind == AgentContentKind.Assistant && item.Content.StartsWith("original ", StringComparison.Ordinal)));
+            Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Kind == AgentContentKind.Assistant && item.Content.StartsWith("recovered ", StringComparison.Ordinal)));
+        }
+    }
+
+    [TestMethod]
+    public async Task MissingOriginalProvider_OpensTheNativeJournalWithoutStartingAnAgent()
+    {
+        await using var fixture = new CodexNativeChildFixture();
+        await fixture.StartAsync();
+        await fixture.AttachAsync("child-a", "thread-1", "turn-1", "child-turn");
+        await fixture.FinishChildAsync("child-a", "child-turn", "original child answer");
+        await fixture.FinishRootAsync();
+        var binding = fixture.Views["child-a"].Binding;
+        await fixture.Core.Session.DisposeAsync();
+        await fixture.Core.Executor.DisposeAsync();
+        var ordinary = new IndependentCodexTestExecutor();
+        var replacement = fixture.Core.Context.Provider with { ProviderKey = "replacement", ProtocolFamily = "replacement" };
+        await using var runtime = new AgentRuntime(new("replacement"), "Replacement", new() { StateRootPath = fixture.Core.Path, Providers = [new() { Provider = replacement, TurnExecutor = ordinary }] });
+
+        var view = (IAgentNativeSessionView)await runtime.ResumeSessionAsync(binding.SessionId, new() { OnPermissionRequest = DenyAsync });
+
+        Assert.AreEqual(binding, view.Binding);
+        Assert.IsFalse(view.CanControl);
+        var history = await view.GetHistoryAsync();
+        Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Kind == AgentContentKind.Assistant && item.Content == "original child answer"));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => view.SendAsync(new() { Input = AgentInput.Text("forbidden prompt") }));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.ResumeSessionAsync(binding.SessionId, new() { ProviderKey = "replacement", OnPermissionRequest = DenyAsync }));
+        Assert.AreEqual(0, ordinary.Requests.Count);
+        Assert.AreEqual(1, fixture.Core.Factory.Connections.Count);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ActiveChildResume_AdoptsTheReturnedTurnAndUnfinishedNativeCommandWithoutAStartedNotification(bool stop)
+    {
+        await using var fixture = new CodexNativeChildFixture();
+        await fixture.StartAsync();
+        await fixture.AttachAsync("child-a", "thread-1", "turn-1", "child-turn");
+        await fixture.FinishChildAsync("child-a", "child-turn", "original child answer");
+        await fixture.FinishRootAsync();
+        var binding = fixture.Views["child-a"].Binding;
+        var description = fixture.Server.NativeThreads["child-a"].DeepClone().AsObject();
+        await fixture.Core.Session.DisposeAsync();
+        await fixture.Core.Executor.DisposeAsync();
+        fixture.Views.Clear();
+        fixture.Core.Factory.Configure = server =>
+        {
+            var unfinished = ScriptedCodexServer.Command("resumed-command", "inProgress");
+            unfinished["cwd"] = binding.WorkingDirectory;
+            var active = ScriptedCodexServer.Turn("resumed-turn", "inProgress", unfinished);
+            var native = description.DeepClone().AsObject();
+            native["status"] = new JsonObject { ["type"] = "active", ["activeFlags"] = new JsonArray() };
+            native["turns"] = new JsonArray(active.DeepClone());
+            server.NativeThreads["child-a"] = native;
+            AddCompletedHistory(server, "child-a", "child-turn", "original child answer");
+            server.ThreadTurns["child-a"].Add(active);
+            var entry = ScriptedCodexServer.ItemEntry("resumed-turn", unfinished);
+            entry["completedAtMs"] = null;
+            server.ThreadItems["child-a"].Add(entry);
+        };
+        await using var executor = new CodexTurnExecutor(fixture.Core.Factory.CreateOptions(controlTimeout: TimeSpan.FromSeconds(5)));
+        await using var runtime = new AgentRuntime(new("codex-server"), "Codex App Server", new() { StateRootPath = fixture.Core.Path,
+            Providers = [new() { Provider = fixture.Core.Context.Provider, TurnExecutor = executor }] });
+
+        var view = (IAgentNativeSessionView)await runtime.ResumeSessionAsync(binding.SessionId, new() { NativeChildren = fixture.Host, OnPermissionRequest = DenyAsync }).WaitAsync(TimeSpan.FromSeconds(5));
+        var callId = "codex:child-a:resumed-turn:resumed-command";
+        var history = await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentActivityEvent>().Any(item => item.Kind == AgentActivityKind.ToolCall && item.Phase == AgentActivityPhase.Started && item.ActivityId == callId));
+        var run = history.OfType<AgentActivityEvent>().Single(item => item.Kind == AgentActivityKind.Turn && item.Phase == AgentActivityPhase.Started && item.RunId?.Value == "codex:child-a:resumed-turn").RunId!.Value;
+        await fixture.Server.NotifyAsync("item/commandExecution/outputDelta", new JsonObject { ["threadId"] = "child-a", ["turnId"] = "resumed-turn", ["itemId"] = "resumed-command", ["delta"] = "owned resumed output" });
+        await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentContentDeltaEvent>().Any(item => item.Kind == AgentContentKind.CommandOutput && item.Delta == "owned resumed output"));
+        if (stop)
+        {
+            var targeted = (IAgentTargetedAbortProvider)view;
+            Assert.AreEqual(AgentTargetedAbortOutcome.TargetNotActive, await targeted.AbortRunAsync(new("codex:child-a:other-turn")));
+            Assert.AreEqual(AgentTargetedAbortOutcome.CancellationSignalled, await targeted.AbortRunAsync(run));
+            var interruption = fixture.Server.Requests("turn/interrupt").Single().GetProperty("params");
+            Assert.AreEqual("child-a", interruption.GetProperty("threadId").GetString());
+            Assert.AreEqual("resumed-turn", interruption.GetProperty("turnId").GetString());
+        }
+        var completed = ScriptedCodexServer.Command("resumed-command", stop ? "failed" : "completed", "owned resumed final output");
+        completed["exitCode"] = stop ? 130 : 0;
+        await fixture.Server.ItemAsync("item/completed", "resumed-turn", completed, "child-a");
+        if (stop) await fixture.Server.CompleteAsync("resumed-turn", "interrupted", threadId: "child-a");
+        else await fixture.Server.TextTurnAsync("resumed-turn", "resumed child final answer", "child-a");
+        history = await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentActivityEvent>().Any(item => item.Kind == AgentActivityKind.Turn && item.RunId == run && item.Phase is AgentActivityPhase.Completed or AgentActivityPhase.Canceled));
+
+        var result = history.OfType<AgentRawEvent>().Where(item => item.BackendEventType == "local.toolMessage")
+            .SelectMany(item => item.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentConversationMessage)!.Parts.OfType<AgentMessagePart.ToolResult>()).Single(item => item.CallId == callId).Result;
+        Assert.AreEqual(AgentToolResultOrigin.Observed, result.Origin);
+        Assert.AreEqual(!stop, result.Success);
+        StringAssert.Contains(string.Join("\n", result.Items.OfType<AgentToolResultItem.Text>().Select(item => item.Value)), "owned resumed final output");
+        Assert.AreEqual(1, history.OfType<AgentContentDeltaEvent>().Count(item => item.Delta == "owned resumed output" && item.ContentId.StartsWith(callId, StringComparison.Ordinal)));
+        Assert.AreEqual(stop ? 0 : 1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Kind == AgentContentKind.Assistant && item.Content == "resumed child final answer"));
+        Assert.AreEqual(0, fixture.Executions.Count);
+        Assert.AreEqual(0, fixture.RootExecutions);
+        Assert.AreEqual(0, fixture.Server.Requests("thread/start").Length);
+        Assert.AreEqual(0, fixture.Server.Requests("turn/start").Length);
+        Assert.AreEqual(0, fixture.Server.Requests("thread/inject_items").Length);
+        Assert.AreEqual(2, fixture.Core.Factory.Connections.Count);
+    }
+
+    private static void AddCompletedHistory(ScriptedCodexServer server, string thread, string turn, string text)
+    {
+        var item = new JsonObject { ["type"] = "agentMessage", ["id"] = "answer-" + turn, ["text"] = text, ["phase"] = "final_answer" };
+        server.ThreadTurns[thread] = [ScriptedCodexServer.Turn(turn, "completed", item)];
+        server.ThreadItems[thread] = [ScriptedCodexServer.ItemEntry(turn, item)];
+    }
+    private static Task<AgentPermissionDecision> DenyAsync(AgentPermissionRequest request, CancellationToken token) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny));
+}
+
+internal sealed class IndependentCodexTestExecutor : IModelProviderTurnExecutor
+{
+    internal List<AgentTurnRequest> Requests { get; } = [];
+    public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(request);
+        return Task.FromResult(new AgentTurnResponse { AssistantMessage = new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("ordinary editable session answer")]) });
+    }
+}

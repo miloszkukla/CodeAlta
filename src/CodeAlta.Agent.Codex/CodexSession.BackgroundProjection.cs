@@ -85,7 +85,8 @@ internal sealed partial class CodexSession
                     {
                         await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, sessionId, events, CancellationToken.None).ConfigureAwait(false);
                         // Publication cannot write replacement provider state or mutate its conversation.
-                        if (!_attachmentRetired && _attachment?.Context?.PublishEvents is { } publish) publish(events);
+                        if (_root is not null && context.PublishEvents is { } childPublish) childPublish(events);
+                        else if (!_attachmentRetired && _attachment?.Context?.PublishEvents is { } publish) publish(events);
                     }
                     if (final is not null)
                         await UpdateBindingAsync(binding => binding with { RetainedCommands = binding.RetainedCommands.Select(command => command.CallId == tool.CallId ? command with { FinalObserved = true } : command).ToArray() }, null, CancellationToken.None).ConfigureAwait(false);

@@ -137,6 +137,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         _options = options;
         _permissionMode = NormalizeOptionalText(options.PermissionMode);
         _allowProviderContinuation = allowProviderContinuation;
+        if (summary.NativeBinding is not null) throw new NotSupportedException("Native views cannot own an independent CodeAlta loop.");
         _summary = summary;
         _state = RebuildLoadedSkillsState(state, history);
         _history = [.. history];

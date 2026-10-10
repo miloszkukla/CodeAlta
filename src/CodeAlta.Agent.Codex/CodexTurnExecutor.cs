@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.Concurrent;
 using CodeAlta.Agent.Runtime;
 
@@ -5,7 +6,7 @@ namespace CodeAlta.Agent.Codex;
 
 internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options) : IModelProviderTurnExecutor,
     IAgentProviderToolHost, IAgentProviderSessionCleanup, IAgentProviderReplayPolicy, IAgentProviderNativeContext, IAgentProviderRunLifetime, IAgentProviderToolCommit,
-    IAgentProviderToolOutcomeOrigin, IAgentProviderAttachments, IAgentProviderRetainedWork, IAgentProviderNativeSteering, IAgentProviderRecovery, IAgentProviderCompaction, IAgentProviderInitiatedTurns, IAgentProviderBackgroundTasks, IAsyncDisposable
+    IAgentProviderToolOutcomeOrigin, IAgentProviderNativeSessions, IAgentProviderAttachments, IAgentProviderRetainedWork, IAgentProviderNativeSteering, IAgentProviderRecovery, IAgentProviderCompaction, IAgentProviderInitiatedTurns, IAgentProviderBackgroundTasks, IAsyncDisposable
 {
     private readonly Lock _ownerGate = new();
     private readonly ConcurrentDictionary<string, CodexAttachment> _attachments = new(StringComparer.Ordinal);
@@ -90,8 +91,9 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
             var id = binding?.OwnerId ?? Guid.CreateVersion7().ToString();
             var owner = _owners.GetOrAdd(id, _ => new(options, context.Summary.SessionId, id) { Retire = RetireIfUnusedAsync });
             var attachment = new CodexAttachment(owner, owner.Leases.Acquire(CodexOwnerLeases.Kind.Attachment), context);
+            try { owner.SetAttachment(attachment); }
+            catch { attachment.Lease.Dispose(); throw; }
             _attachments[context.Summary.SessionId] = attachment;
-            owner.SetAttachment(attachment);
             return attachment;
         }
     }
@@ -147,6 +149,27 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
         var recovered = await owner.RecoverAsync(context, binding, cancellationToken).ConfigureAwait(false);
         if (recovered.State.ProviderState is null) await RetireIfUnusedAsync(owner).ConfigureAwait(false);
         return recovered;
+    }
+    public bool OwnsOwner(string ownerId) => _owners.ContainsKey(ownerId);
+    public bool OwnsStateOwner(AgentSessionState state) => CodexSession.ReadBinding(state.ProviderState) is { } binding && OwnsOwner(binding.OwnerId);
+    public async Task<IAgentSession> ResumeNativeAsync(AgentProviderSessionContext context, AgentNativeSessionBinding binding, CancellationToken token)
+    {
+        var rootHistory = await context.Store.ReadEventsAsync(binding.RootSessionId, token).ConfigureAwait(false);
+        var checkpoints = rootHistory.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == "codex.ownerCheckpoint")
+            .Select(raw => raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint))
+            .Where(checkpoint => checkpoint?.OwnerId == binding.RootOwnerId).ToArray();
+        var checkpoint = checkpoints.LastOrDefault();
+        if (checkpoint is null || checkpoint.ProviderKey != binding.ProviderKey || checkpoint.Binding.ThreadId != binding.RootThreadId || checkpoint.Command != options.Command || checkpoint.CodexHome != options.CodexHome)
+            return new JournalNativeSessionView(context.ProviderId, binding, context.Store);
+        CodexSession owner;
+        lock (_ownerGate)
+            owner = _owners.GetOrAdd(binding.RootOwnerId, id => new(options, binding.RootSessionId, id) { Retire = RetireIfUnusedAsync });
+        var rootSummary = new AgentSessionSummary { SessionId = binding.RootSessionId, ProviderId = context.ProviderId, ProtocolFamily = context.Provider.ProtocolFamily,
+            ProviderKey = binding.ProviderKey, WorkingDirectory = binding.RootWorkingDirectory ?? checkpoint.WorkingDirectory, WorktreeDirectory = checkpoint.WorkingDirectory,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+        var rootState = new AgentSessionState { SessionId = binding.RootSessionId, ProtocolFamily = context.Provider.ProtocolFamily, ProviderKey = binding.ProviderKey, UpdatedAt = DateTimeOffset.UtcNow };
+        await owner.RestorePassiveOwnerAsync(new(context.ProviderId, context.Provider, rootSummary, rootState, rootHistory, context.Store, context.Options), checkpoint, token).ConfigureAwait(false);
+        return await owner.ResumeChildAsync(binding, token).ConfigureAwait(false);
     }
     internal async Task ShutdownAsync()
     {

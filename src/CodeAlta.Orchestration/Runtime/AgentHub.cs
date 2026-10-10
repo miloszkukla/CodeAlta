@@ -26,6 +26,7 @@ public sealed class AgentHub : IAsyncDisposable
     private SessionEntry[]? _disposalEntries;
     private readonly Dictionary<ProviderSessionRuntimeLease, RetiredProviderRuntime> _retiredRuntimes = new();
     private readonly AgentSessionJournalFile _journalFile = new();
+    private readonly SemaphoreSlim _nativeResumeGate = new(1, 1);
 
     internal IReadOnlyList<ModelProviderDescriptor> SelectionProviders => _modelProviderRegistry.ListProviders();
 
@@ -81,7 +82,7 @@ public sealed class AgentHub : IAsyncDisposable
         IAgentSession? session = null;
         try
         {
-            session = await runtime.CreateSessionAsync(options, cancellationToken).ConfigureAwait(false);
+            session = await runtime.CreateSessionAsync(WithNativeHost(options, providerId, runtime), cancellationToken).ConfigureAwait(false);
             EnsureRuntimePreservedRequestedSessionId(options.SessionId, session.SessionId);
             return await AttachSessionAsync(providerId, runtime, session, options.ParentSessionId, cancellationToken).ConfigureAwait(false);
         }
@@ -115,25 +116,101 @@ public sealed class AgentHub : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(options);
 
-        var providerId = ResolveProviderId(options);
-        var runtime = await CreateStartedProviderRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
-        IAgentSession? session = null;
+        await _nativeResumeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            session = await runtime.ResumeSessionAsync(sessionId, options, cancellationToken).ConfigureAwait(false);
-            EnsureRuntimePreservedRequestedSessionId(sessionId, session.SessionId);
-            return await AttachSessionAsync(providerId, runtime, session, options.ParentSessionId, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (session is not null)
+            var store = _stateRootPath is null ? null : new FileSystemAgentSessionStore(new(_stateRootPath), _journalFile, _sessionProjectionCache);
+            var summary = store is null ? null : await store.GetSessionSummaryAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var native = summary?.NativeBinding;
+            var state = store is null ? null : await store.GetStateAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var providerId = native is null ? ResolveProviderId(options) : new ModelProviderId(native.ProviderKey);
+            if (native is not null && options.ProviderKey is { } requested && requested != native.ProviderKey)
+                throw new NotSupportedException("Native child views cannot change providers.");
+            ProviderSessionRuntimeLease? runtime = null;
+            if (native is not null || state?.ProviderKey == providerId.Value)
             {
-                await session.DisposeAsync().ConfigureAwait(false);
+                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var existing = _sessions.Values.FirstOrDefault(entry => entry.SessionId == sessionId && !entry.Lifetime.DependenciesReleased &&
+                        (native is not null || state is not null && entry.Runtime.OwnsStateOwner(state)));
+                    if (existing is not null) return existing.Handle;
+                    lock (_disposalGate)
+                        runtime = _sessions.Values.Select(entry => entry.Runtime).Concat(_retiredRuntimes.Keys).Distinct()
+                            .FirstOrDefault(candidate => (native is not null ? candidate.OwnsOwner(native.RootOwnerId) : state is not null && candidate.OwnsStateOwner(state)) && candidate.TryAddReference());
+                }
+                finally { _gate.Release(); }
+                if (native is not null && runtime is null && !_modelProviderRegistry.ListProviders().Any(provider => provider.ProviderId.Value == native.ProviderKey && provider.ProviderType == summary!.ProtocolFamily))
+                    return await AttachSessionAsync(providerId, new ProviderSessionRuntimeLease(), new JournalNativeSessionView(providerId, native, store!), native.ParentSessionId, cancellationToken).ConfigureAwait(false);
             }
-
-            await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
-            throw;
+            runtime ??= await CreateStartedProviderRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
+            IAgentSession? session = null;
+            try
+            {
+                session = await runtime.ResumeSessionAsync(sessionId, (AgentSessionResumeOptions)WithNativeHost(options, providerId, runtime), cancellationToken).ConfigureAwait(false);
+                EnsureRuntimePreservedRequestedSessionId(sessionId, session.SessionId);
+                // Cold child attachment may have completed through the host before Resume returned.
+                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var attached = native is null ? null : _sessions.Values.FirstOrDefault(entry => entry.SessionId == sessionId && !entry.Lifetime.DependenciesReleased);
+                    if (attached is not null) { runtime.ReleaseReference(); return attached.Handle; }
+                }
+                finally { _gate.Release(); }
+                return await AttachSessionAsync(providerId, runtime, session, native?.ParentSessionId ?? options.ParentSessionId, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (session is not null) await session.DisposeAsync().ConfigureAwait(false);
+                await RetireProviderRuntimeAsync(runtime).ConfigureAwait(false);
+                throw;
+            }
         }
+        finally { _nativeResumeGate.Release(); }
+    }
+
+    private AgentSessionCreateOptions WithNativeHost(AgentSessionCreateOptions options, ModelProviderId providerId, ProviderSessionRuntimeLease runtime)
+    {
+        if (options.NativeChildren is not { } host) return options;
+        var wrapped = new AgentNativeChildHost
+        {
+            PrepareAsync = host.PrepareAsync,
+            PrepareTurnAsync = host.PrepareTurnAsync,
+            TurnClosedAsync = host.TurnClosedAsync,
+            AttachedAsync = async (view, summary, token) =>
+            {
+                if (!runtime.TryAddReference()) throw new InvalidOperationException("The original native runtime is retiring.");
+                AgentSessionHandle? handle = null;
+                try
+                {
+                    handle = await AttachSessionAsync(providerId, runtime, view, summary.ParentSessionId, token).ConfigureAwait(false);
+                    if (host.AttachedAsync is { } attach) await attach(view, summary, token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    if (handle is not null) await StopSessionAsync(handle.HandleId, CancellationToken.None).ConfigureAwait(false);
+                    else await RetireProviderRuntimeAsync(runtime).ConfigureAwait(false);
+                    throw;
+                }
+            },
+        };
+        return new AgentSessionResumeOptions
+        {
+            SessionId = options.SessionId, ParentSessionId = options.ParentSessionId, CreatedBySessionId = options.CreatedBySessionId, CreatedByRunId = options.CreatedByRunId,
+            CreatedAt = options.CreatedAt, Title = options.Title, ProviderKey = options.ProviderKey, Model = options.Model, WorkingDirectory = options.WorkingDirectory,
+            WorktreeDirectory = options.WorktreeDirectory, LeaveWorktree = options.LeaveWorktree, ProjectRoots = options.ProjectRoots, Streaming = options.Streaming,
+            ReasoningEffort = options.ReasoningEffort, PermissionMode = options.PermissionMode, SystemMessage = options.SystemMessage, DeveloperInstructions = options.DeveloperInstructions,
+            InstructionsAlreadyComposed = options.InstructionsAlreadyComposed, InstructionTransformations = options.InstructionTransformations,
+            AgentPromptId = options.AgentPromptId, AgentPromptUsage = options.AgentPromptUsage, Tools = options.Tools, NativeChildren = wrapped,
+            McpServers = options.McpServers, OnPermissionRequest = options.OnPermissionRequest, OnUserInputRequest = options.OnUserInputRequest,
+        };
+    }
+
+    internal async Task<AgentSessionHandle> GetNativeHandleAsync(string sessionId, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { return _sessions.Values.Single(entry => entry.SessionId == sessionId && !entry.Lifetime.DependenciesReleased).Handle; }
+        finally { _gate.Release(); }
     }
 
     /// <summary>
@@ -477,7 +554,7 @@ public sealed class AgentHub : IAsyncDisposable
             ProviderId = new ModelProviderId(providerId.Value),
             ParentSessionId = normalizedParentSessionId,
         };
-        var entry = new SessionEntry(new AgentSessionCoordinator(session), runtime, RetireProviderRuntimeAsync);
+        var entry = new SessionEntry(handle, session.SessionId, new AgentSessionCoordinator(session), runtime, RetireProviderRuntimeAsync);
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -622,17 +699,19 @@ public sealed class AgentHub : IAsyncDisposable
 
     private async ValueTask RetireProviderRuntimeAsync(ProviderSessionRuntimeLease runtime)
     {
+        if (!runtime.ReleaseReference()) return;
         RetiredProviderRuntime? retired = null;
         lock (_disposalGate)
         {
             if (!_disposed && runtime.HasRetainedWork)
             {
+                if (_retiredRuntimes.ContainsKey(runtime)) return;
                 retired = new(runtime, () => { lock (_disposalGate) _retiredRuntimes.Remove(runtime); });
                 _retiredRuntimes.Add(runtime, retired);
             }
         }
         if (retired is not null) retired.Start();
-        else await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
+        else if (runtime.TryClaimDisposal()) await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
     }
 
     // The hub keeps the original runtime and its dependencies until physical native work joins.
@@ -651,13 +730,22 @@ public sealed class AgentHub : IAsyncDisposable
         {
             await _launch.Task.ConfigureAwait(false);
             await Task.WhenAny(runtime.WaitForRetirementAsync(), _shutdown.Task).ConfigureAwait(false);
-            await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
+            if (runtime.TryClaimDisposal()) await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
             released();
         }
     }
 
     private sealed class ProviderSessionRuntimeLease : IAsyncDisposable
     {
+        private readonly Lock _referenceGate = new();
+        private int _references = 1;
+        private bool _closing;
+        internal bool TryAddReference() { lock (_referenceGate) { if (_closing) return false; _references++; return true; } }
+        internal bool ReleaseReference() { lock (_referenceGate) { if (_references <= 0) throw new InvalidOperationException("Runtime reference count is already zero."); return --_references == 0; } }
+        internal bool TryClaimDisposal() { lock (_referenceGate) { if (_references != 0 || _closing) return false; _closing = true; return true; } }
+        internal bool OwnsOwner(string ownerId) => _runtime?.HasNativeOwner(ownerId) == true;
+        internal bool OwnsStateOwner(AgentSessionState state) => _runtime?.HasNativeStateOwner(state) == true;
+        internal ProviderSessionRuntimeLease() { }
         private readonly AgentRuntime? _runtime;
         private readonly IModelProviderSessionRuntime? _sessionRuntime;
         internal SessionPermissionService.DeliveryStage? StopOriginal { get; set; }
@@ -679,7 +767,7 @@ public sealed class AgentHub : IAsyncDisposable
             => _runtime?.StartAsync(cancellationToken) ?? _sessionRuntime!.StartAsync(cancellationToken);
 
         public Task StopAsync(CancellationToken cancellationToken = default)
-            => _runtime?.StopAsync(cancellationToken) ?? _sessionRuntime!.StopAsync(cancellationToken);
+            => _runtime?.StopAsync(cancellationToken) ?? _sessionRuntime?.StopAsync(cancellationToken) ?? Task.CompletedTask;
 
         public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken cancellationToken)
             => _runtime?.CreateSessionAsync(options, cancellationToken) ?? _sessionRuntime!.CreateSessionAsync(options, cancellationToken);
@@ -688,11 +776,12 @@ public sealed class AgentHub : IAsyncDisposable
             => _runtime?.ResumeSessionAsync(sessionId, options, cancellationToken) ?? _sessionRuntime!.ResumeSessionAsync(sessionId, options, cancellationToken);
 
         public ValueTask DisposeAsync()
-            => _runtime?.DisposeAsync() ?? _sessionRuntime!.DisposeAsync();
+            => _runtime?.DisposeAsync() ?? _sessionRuntime?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 
     private sealed class AgentSessionCoordinator : IAsyncDisposable
     {
+        internal bool IsNativeView => _session is IAgentNativeSessionView;
         private readonly IAgentSession _session;
         private readonly SemaphoreSlim _runGate = new(initialCount: 1, maxCount: 1);
         private readonly SemaphoreSlim _controlGate = new(initialCount: 1, maxCount: 1);
@@ -951,12 +1040,16 @@ public sealed class AgentHub : IAsyncDisposable
 
     private sealed class SessionEntry : IAsyncDisposable
     {
-        public SessionEntry(AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, Func<ProviderSessionRuntimeLease, ValueTask> retireProvider)
+        public SessionEntry(AgentSessionHandle handle, string sessionId, AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, Func<ProviderSessionRuntimeLease, ValueTask> retireProvider)
         {
+            Handle = handle; SessionId = sessionId; Runtime = providerRuntime;
             Coordinator = coordinator;
-            Lifetime = new SessionEntryLifetime(this, () => coordinator.AbortAsync(CancellationToken.None),
+            Lifetime = new SessionEntryLifetime(this, () => coordinator.IsNativeView ? Task.CompletedTask : coordinator.AbortAsync(CancellationToken.None),
                 coordinator.DisposeAsync, () => retireProvider(providerRuntime));
         }
+        internal AgentSessionHandle Handle { get; }
+        internal string SessionId { get; }
+        internal ProviderSessionRuntimeLease Runtime { get; }
         public AgentSessionCoordinator Coordinator { get; }
         internal SessionEntryLifetime Lifetime { get; }
         public bool TryAddReference() => Lifetime.TryAddReference();

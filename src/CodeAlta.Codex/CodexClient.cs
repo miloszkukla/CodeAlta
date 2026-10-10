@@ -25,6 +25,8 @@ public sealed partial class CodexClient : IAsyncDisposable
 
     /// <summary>The incoming typed notifications and server requests. Drain continuously; queue overflow closes the connection.</summary>
     public ChannelReader<CodexServerMessage> Messages => _connection.Messages;
+    /// <summary>Whether the protocol connection failed or was disposed; this does not acknowledge process termination.</summary>
+    public bool IsClosed => _connection.IsClosed;
     internal int PendingCount => _connection.PendingCount;
 
     /// <summary>Starts an owned app-server process and completes initialize/initialized without starting a coding turn.</summary>

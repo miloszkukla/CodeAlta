@@ -13,8 +13,8 @@ snapshot. Dynamic tool registration requires the caller to set
 
 ## Generated surface
 
-- Seventeen client requests: initialize, account/read, account/rateLimits/read,
-  model/list, thread/start, thread/resume, thread/read, thread/unsubscribe,
+- Eighteen client requests: initialize, account/read, account/rateLimits/read,
+  model/list, thread/start, thread/resume, thread/read, thread/list, thread/unsubscribe,
   thread/inject_items, thread/turns/list, thread/items/list, thread/compact/start,
   thread/backgroundTerminals/list, thread/backgroundTerminals/terminate,
   turn/start, turn/steer and turn/interrupt.
@@ -200,8 +200,66 @@ the original runtime lease for native work. That runtime is reaped after its
 process owners retire. Explicit hub shutdown cancels and joins both attached and
 retired runtimes.
 
-Hosting registration, native child attachments and Desktop integration follow in
-later phases.
+## Mixed delegation
+
+Owned coding processes enable `multi_agent_v2` and
+`multi_agent_v2_dynamic_tools`. Account/model probes leave these overrides off and
+start no coding turns. Native descendants share their original process; ordinary
+CodeAlta delegates have their own runtimes and remain editable.
+
+The reader routes each native thread into its own bounded mailbox. Admission
+retains a provisional descendant lease before asynchronous ancestry checks. A
+child must have a complete `parentThreadId` chain to the original root and the
+same native session identity. The spawning turn is established only by a
+`subAgentActivity` `started` item in its immediate parent's native history or
+notifications. Unknown spawning provenance keeps effects paused. Cycles, foreign
+roots, foreign sessions and direct-input threads cannot borrow the root context.
+
+Bindings record stable local/native identities, the immutable original owner,
+immediate parent and spawning turn, provider, native workspace and original
+catalog directory. They are
+committed before host tools, interactions or subscriptions become available.
+Each turn rebuilds a child-scoped tool registry; tools activated within a turn
+remain immediately callable. Its observed bridge results commit to the child's
+journal before native delivery. Passive views project the existing native turn
+without issuing `thread/start` or `turn/start`. They support history, status and
+exact targeted interruption, and reject direct prompts, steering, compaction and
+provider changes. CodeAlta's automatic parent-notification prompts are suppressed
+for these views because Codex already owns native result delivery.
+
+Cold child recovery reads the original owner's append-only checkpoint, resumes
+the original root before native parents and children, and reconciles child history
+before generic replay repair. It does not load a replacement provider's root
+state. Missing or changed original executable/profile configuration permits a
+journal-only view with unavailable live controls. Native child discovery uses
+paginated `thread/list` with an ancestor filter; spawning proof uses paginated
+`thread/items/list`.
+
+A resumed child with an in-progress native turn adopts that turn even when
+`thread/resume` emits no new `turn/started`. Existing native commands are observed
+through their original identities; recovery never executes them again. Warm root
+reattachment acquires the original runtime while retained descendants own it.
+Completed native items and turns are reconciled before buffered notifications
+are projected, including children without a first local checkpoint. Only
+unfinished items create active observation waits. A child tool infrastructure
+failure immediately quarantines its view, interrupts the captured native turn
+and joins its workers. Duplicate and later callbacks are explicitly denied;
+root and sibling routing continues unless the shared protocol transport fails.
+An uncertain host effect is never executed automatically again.
+Late child terminal output and final outcomes publish through the original
+child view only after their journal append succeeds, including after parent
+attachment retirement.
+
+Idle descendants conservatively retain ownership because their native parent can
+wake them later. Parent attachment retirement therefore leaves descendants on
+their original connection and keeps changed instructions visibly pending. New
+turns of a detached root drain into owner-tagged `codex.retiredRoot.*` events;
+without an original run, all host callbacks receive explicit denial/cancellation.
+They never write replacement canonical conversation or provider state. Physical
+owner shutdown cancels and joins child routing, projections and interactions
+before releasing the shared connection.
+
+Hosting registration and Desktop integration follow in later phases.
 
 ## Regeneration
 

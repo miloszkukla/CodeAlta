@@ -5,14 +5,18 @@ namespace CodeAlta.Codex;
 /// <summary>A server notification or a server request delivered independently of client responses.</summary>
 public abstract class CodexServerMessage
 {
-    internal CodexServerMessage() { }
+    internal CodexServerMessage(string method, JsonElement parameters) { Method = method; RawParameters = parameters.Clone(); }
+    /// <summary>The original wire method.</summary>
+    public string Method { get; }
+    /// <summary>The raw parameters, owned independently of the input frame.</summary>
+    public JsonElement RawParameters { get; }
 }
 
 /// <summary>A notification with schema-generated parameters.</summary>
 /// <typeparam name="TParams">The notification contract.</typeparam>
 public sealed class CodexNotification<TParams> : CodexServerMessage
 {
-    internal CodexNotification(TParams parameters) => Parameters = parameters;
+    internal CodexNotification(string method, JsonElement raw, TParams parameters) : base(method, raw) => Parameters = parameters;
     /// <summary>The notification's parameters.</summary>
     public TParams Parameters { get; }
 }
@@ -20,9 +24,7 @@ public sealed class CodexNotification<TParams> : CodexServerMessage
 /// <summary>A notification with an unrecognized method or undecodable contract, retained for forward compatibility.</summary>
 public sealed class CodexUnknownNotification : CodexServerMessage
 {
-    internal CodexUnknownNotification(string method, JsonElement parameters) { Method = method; Parameters = parameters; }
-    /// <summary>The original wire method.</summary>
-    public string Method { get; }
+    internal CodexUnknownNotification(string method, JsonElement parameters) : base(method, parameters) => Parameters = RawParameters;
     /// <summary>The raw parameters, owned independently of the input frame.</summary>
     public JsonElement Parameters { get; }
 }
@@ -34,7 +36,7 @@ public sealed class CodexServerRequest<TParams, TResult> : CodexServerMessage
 {
     private readonly CodexConnection _connection;
     private int _answered;
-    internal CodexServerRequest(CodexRequestId id, TParams parameters, CodexConnection connection) { Id = id; Parameters = parameters; _connection = connection; }
+    internal CodexServerRequest(CodexRequestId id, string method, JsonElement raw, TParams parameters, CodexConnection connection) : base(method, raw) { Id = id; Parameters = parameters; _connection = connection; }
     /// <summary>The original request ID, including its numeric or string wire type.</summary>
     public CodexRequestId Id { get; }
     /// <summary>The request's parameters.</summary>

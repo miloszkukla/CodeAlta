@@ -77,6 +77,9 @@ public sealed record AgentSessionSummary
     /// </summary>
     public string? ParentSessionId { get; init; }
 
+    /// <summary>Gets immutable original ownership when this session is a passive native child.</summary>
+    public AgentNativeSessionBinding? NativeBinding { get; init; }
+
     /// <summary>
     /// Gets or initializes the session that created this session, when known.
     /// </summary>

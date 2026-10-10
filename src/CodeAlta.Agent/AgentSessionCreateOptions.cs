@@ -125,6 +125,9 @@ public class AgentSessionCreateOptions
     /// </summary>
     public IReadOnlyList<AgentToolDefinition>? Tools { get; init; }
 
+    /// <summary>Gets or initializes the host of passive native descendants.</summary>
+    public AgentNativeChildHost? NativeChildren { get; init; }
+
     /// <summary>
     /// Gets or initializes MCP server configurations available to this session.
     /// </summary>

@@ -8,7 +8,7 @@ namespace CodeAlta.Codex.Generator;
 
 internal sealed class ProtocolGenerator
 {
-    private static readonly FrozenSet<string> RawUnions = new[] { "AskForApproval", "CodexErrorInfo", "CommandExecutionApprovalDecision", "FunctionCallOutputBody", "McpElicitationEnumSchema", "McpElicitationMultiSelectEnumSchema", "McpElicitationPrimitiveSchema", "McpElicitationSingleSelectEnumSchema", "MultiAgentMode", "SessionSource", "SubAgentSource", "ThreadItemsListCursor" }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> RawUnions = new[] { "AskForApproval", "CodexErrorInfo", "CommandExecutionApprovalDecision", "FunctionCallOutputBody", "McpElicitationEnumSchema", "McpElicitationMultiSelectEnumSchema", "McpElicitationPrimitiveSchema", "McpElicitationSingleSelectEnumSchema", "MultiAgentMode", "SessionSource", "SubAgentSource", "ThreadItemsListCursor", "ThreadListCwdFilter" }.ToFrozenSet(StringComparer.Ordinal);
     private readonly JsonObject _schema;
     private readonly JsonObject _definitions;
     private readonly StringBuilder _types = new();
@@ -30,6 +30,7 @@ internal sealed class ProtocolGenerator
         ("ClientRequest", "thread/start", "ThreadStartResponse"),
         ("ClientRequest", "thread/resume", "ThreadResumeResponse"),
         ("ClientRequest", "thread/read", "ThreadReadResponse"),
+        ("ClientRequest", "thread/list", "ThreadListResponse"),
         ("ClientRequest", "thread/inject_items", "ThreadInjectItemsResponse"),
         ("ClientRequest", "thread/turns/list", "ThreadTurnsListResponse"),
         ("ClientRequest", "thread/items/list", "ThreadItemsListResponse"),
@@ -327,7 +328,7 @@ internal sealed class ProtocolGenerator
             var method = node["method"]!.GetValue<string>();
             var parameters = node["parameters"]!.GetValue<string>();
             var constructor = kind == "ServerRequest" ? $"CodexServerRequest<{parameters}, {node["response"]!.GetValue<string>()}>(id!.Value, " : $"CodexNotification<{parameters}>(";
-            output.AppendLine($"            ({Literal(method)}, {(kind == "ServerRequest" ? "true" : "false")}) => new {constructor}connection.Deserialize<{parameters}>(parameters){(kind == "ServerRequest" ? ", connection" : "")}),");
+            output.AppendLine($"            ({Literal(method)}, {(kind == "ServerRequest" ? "true" : "false")}) => new {constructor}method, parameters, connection.Deserialize<{parameters}>(parameters){(kind == "ServerRequest" ? ", connection" : "")}),");
         }
         return output.AppendLine("            _ => null\n        };\n}").ToString();
     }

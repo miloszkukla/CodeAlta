@@ -232,6 +232,12 @@ public sealed class PluginOrchestrationBridge
             : new PluginAugmentedRun(executionOptions, input, augmentation.CancelReason);
     }
 
+    internal async Task<IReadOnlyList<AgentToolDefinition>> CreateNativeToolsAsync(SessionExecutionOptions executionOptions, string? projectId, string sessionId, CancellationToken cancellationToken)
+    {
+        var augmentation = await BuildAugmentationAsync(executionOptions, new AgentInput([]), ScopeOf(executionOptions, projectId, sessionId), isRun: false, cancellationToken).ConfigureAwait(false);
+        return augmentation.Tools ?? executionOptions.Tools ?? [];
+    }
+
     /// <summary>
     /// Returns the execution options of a session that is being created, with what plugins contribute to
     /// every run of its scope: the options its first run has when no before-run hook adds anything, so that

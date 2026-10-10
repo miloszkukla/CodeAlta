@@ -8,11 +8,16 @@ using CodeAlta.Codex;
 
 namespace CodeAlta.Agent.Codex;
 
-internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions options, string sessionId, string? ownerId = null) : IAsyncDisposable
+internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions options, string sessionId, string? ownerId = null, CodexSession? root = null) : IAsyncDisposable
 {
+    private readonly CodexSession? _root = root;
     internal string SessionId => sessionId;
+    internal bool NativeTurnSettled(string turnId) => _terminalObserved == turnId && !_readingTurn;
+    internal bool NativeTurnFailed => _turnCompleted?.Task.IsCompletedSuccessfully == true && _turnCompleted.Task.Result.Status == TurnStatus.Failed;
+    internal bool IsConnected => _client is { IsClosed: false } && !_ownerLifetime.IsCancellationRequested && _nativeProjectionFailure is null;
     internal string OwnerId { get; } = ownerId ?? Guid.CreateVersion7().ToString();
-    internal CodexOwnerLeases Leases { get; } = new();
+    private readonly CodexOwnerLeases _leases = new();
+    internal CodexOwnerLeases Leases => _root?.Leases ?? _leases;
     internal Task Retirement => _retirementCompleted.Task;
     private readonly TaskCompletionSource _retirementCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool OwnsCall(string callId) => _nativeTools.ContainsKey(callId) || _bridgeCalls.ContainsKey(callId);
@@ -22,7 +27,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
     private AgentProviderSessionContext? _persistence;
     private long _checkpointSequence;
     private CodexOwnerLeases.Lease? _runLease;
-    private readonly CancellationTokenSource _ownerLifetime = new();
+    private readonly CancellationTokenSource _ownerLifetime = root is null ? new() : CancellationTokenSource.CreateLinkedTokenSource(root._ownerLifetime.Token);
     private TaskCompletionSource? _runFinished;
     private readonly SemaphoreSlim _turnGate = new(1, 1);
     private readonly SemaphoreSlim _closeGate = new(1, 1);
@@ -106,6 +111,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             }
             if (!_readingTurn)
             {
+                if (_root is not null) throw new InvalidOperationException("Native views may only project provider-initiated turns.");
                 await BindAsync(request, token).ConfigureAwait(false);
                 if (_binding!.RecoveryBlockedReason is { } blocked) throw new InvalidOperationException(blocked);
                 var users = request.Conversation.Count(static message => message.Role == AgentConversationRole.User);
@@ -164,7 +170,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             await CloseConnectionAsync(preserveRun: true).ConfigureAwait(false);
         }
         if (_client is not null) return;
-        _client = await CodexConnectionFactory.ConnectAsync(options, request.WorkingDirectory, token).ConfigureAwait(false);
+        _client = await CodexConnectionFactory.ConnectAsync(options, request.WorkingDirectory, token, harness: true).ConfigureAwait(false);
         _messages = Channel.CreateBounded<CodexServerMessage>(new BoundedChannelOptions(1024) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
         StartBackgroundProjection();
         _readerLifetime = new();
@@ -186,15 +192,17 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         }
         await CheckpointAsync(request, token).ConfigureAwait(false);
         StartBackgroundMonitor();
+        await RestoreChildrenAsync(token).ConfigureAwait(false);
     }
 
-    private async Task PumpAsync(CodexClient client, Channel<CodexServerMessage> messages, CancellationToken token)
+    private async Task PumpAsync(CodexClient client, Channel<CodexServerMessage> messages, CancellationToken token, ChannelReader<CodexServerMessage>? input = null)
     {
         Exception? failure = null;
         try
         {
-            await foreach (var message in client.Messages.ReadAllAsync(token).ConfigureAwait(false))
+            await foreach (var message in (input ?? client.Messages).ReadAllAsync(token).ConfigureAwait(false))
             {
+                if (RouteChild(message) || RoutePassiveRoot(message) || RouteRecoveredChildNotification(message)) continue;
                 switch (message)
                 {
                     case CodexNotification<TurnStartedNotification> started when Owns(started.Parameters.ThreadId):
@@ -253,6 +261,11 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         catch (Exception ex)
         {
             messages.Writer.TryComplete(ex);
+            if (_root is not null && _client is { IsClosed: false })
+            {
+                QuarantineNativeProjection(ex);
+                return;
+            }
             if (_readerLifetime is not null) await _readerLifetime.CancelAsync().ConfigureAwait(false);
             if (_client is { } client) await client.DisposeAsync().ConfigureAwait(false);
         }
@@ -270,6 +283,16 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
     {
         var parts = new List<AgentMessagePart>();
         var ids = new List<string?>();
+        if (_resumedNativeCalls is { Length: > 0 } resumed)
+        {
+            _resumedNativeCalls = null;
+            foreach (var tool in resumed)
+            {
+                tool.Exposed = true;
+                parts.Add(new AgentMessagePart.ToolCall(tool.CallId, tool.Name, tool.Arguments)); ids.Add(tool.CallId);
+            }
+            return Response(request, parts, ids, true);
+        }
         await foreach (var message in _messages!.Reader.ReadAllAsync(token).ConfigureAwait(false))
         {
             switch (message)
@@ -436,13 +459,22 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         try
         {
             _turnAcknowledged?.TrySetCanceled();
-            if (_ownerLifetime.IsCancellationRequested) { _readingTurn = false; _turnId = null; return; }
-            if (_client is not null && _binding is not null && _turnId is not null)
+            if (_ownerLifetime.IsCancellationRequested || _client is { IsClosed: true }) { _readingTurn = false; _turnId = null; return; }
+            if (_client is not null && _binding is not null && _turnId is not null && _terminalObserved != _turnId)
             {
                 using var deadline = new CancellationTokenSource(options.ControlTimeout);
                 try
                 {
-                    await _client.TurnInterruptAsync(new() { ThreadId = _binding.ThreadId, TurnId = _turnId }, deadline.Token).ConfigureAwait(false);
+                    if (_root is not null && _run is { } run)
+                    {
+                        if (_viewInterruptRun != run.RunId)
+                        {
+                            _viewInterruptRun = run.RunId;
+                            _viewInterruptTask = _client.TurnInterruptAsync(new() { ThreadId = _binding.ThreadId, TurnId = _turnId }, deadline.Token);
+                        }
+                        await _viewInterruptTask!.ConfigureAwait(false);
+                    }
+                    else await _client.TurnInterruptAsync(new() { ThreadId = _binding.ThreadId, TurnId = _turnId }, deadline.Token).ConfigureAwait(false);
                     if (Leases.HasRetainedWork && _turnCompleted is { } completed)
                         await completed.Task.WaitAsync(options.ControlTimeout).ConfigureAwait(false);
                 }
@@ -451,7 +483,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                     if (Leases.HasRetainedWork) throw new AgentDependencyRetentionException(sessionId, "native interruption", [ex], this);
                 }
             }
-            if (!Leases.HasRetainedWork) await CloseConnectionAsync().ConfigureAwait(false);
+            if (_root is null && !Leases.HasRetainedWork) await CloseConnectionAsync().ConfigureAwait(false);
             _readingTurn = false;
             _turnId = null;
         }
@@ -476,10 +508,25 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             if (_backgroundLifetime is not null) await _backgroundLifetime.CancelAsync().ConfigureAwait(false);
             if (!preserveRun && _interactionLifetime is not null) await _interactionLifetime.CancelAsync().ConfigureAwait(false);
             if (_readerLifetime is not null) await _readerLifetime.CancelAsync().ConfigureAwait(false);
-            if (_client is not null) await JoinOwnedAsync(_client.DisposeAsync().AsTask(), "protocol cleanup").ConfigureAwait(false);
             var failures = new List<Exception>();
+            if (_root is null)
+            {
+                foreach (var route in _children.Values) route.Input.Writer.TryComplete();
+                foreach (var route in _children.Values)
+                {
+                    if (route.View is { } view) await JoinWorkerAsync(view.ShutdownAsync(), "native child projection cleanup").ConfigureAwait(false);
+                    if (route.Work is { } work) await JoinWorkerAsync(work, "native child routing cleanup").ConfigureAwait(false);
+                    if (route.View is { } owned) await JoinWorkerAsync(owned.CloseEngineAsync().AsTask(), "native child engine cleanup").ConfigureAwait(false);
+                    route.Lease.Dispose();
+                }
+                _children.Clear();
+                if (_client is not null) await JoinOwnedAsync(_client.DisposeAsync().AsTask(), "protocol cleanup").ConfigureAwait(false);
+            }
             if (_backgroundMonitor is not null) await JoinWorkerAsync(_backgroundMonitor, "background cleanup").ConfigureAwait(false);
             if (_reader is not null) await JoinWorkerAsync(_reader, "reader cleanup").ConfigureAwait(false);
+            _passiveMessages?.Writer.TryComplete();
+            if (_passiveProjector is not null) await JoinWorkerAsync(_passiveProjector, "retired root projection cleanup").ConfigureAwait(false);
+            lock (_noticeGate) { foreach (var lease in _passiveTurns.Values) lease.Dispose(); _passiveTurns.Clear(); }
             _backgroundProjection?.Writer.TryComplete();
             if (_backgroundProjector is not null) await JoinWorkerAsync(_backgroundProjector, "background projection cleanup").ConfigureAwait(false);
             Task[] replies;
@@ -507,6 +554,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             _readerLifetime?.Dispose();
             _readerLifetime = null; _reader = null; _client = null; _messages = null;
             _backgroundProjection = null; _backgroundProjector = null;
+            _passiveMessages = null; _passiveProjector = null;
             foreach (var tool in _nativeTools.Values) { tool.CommandLease?.Dispose(); tool.CommandLease = null; }
             if (_runLease is null) { _nativeTools.Clear(); _bridgeCalls.Clear(); }
             if (failures.Count != 0) throw new AggregateException("Owned Codex workers failed during cleanup.", failures);

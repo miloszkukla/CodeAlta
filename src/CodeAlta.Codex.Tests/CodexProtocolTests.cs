@@ -63,7 +63,8 @@ public sealed class CodexProtocolTests
             Assert.AreEqual(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "protocol.json")), File.ReadAllText(first));
             using var imported = JsonDocument.Parse(File.ReadAllText(first));
             Assert.IsFalse(imported.RootElement.GetProperty("definitions").TryGetProperty("UnusedDefinition", out _));
-            Assert.AreEqual(50, imported.RootElement.GetProperty("methods").GetArrayLength());
+            Assert.AreEqual(51, imported.RootElement.GetProperty("methods").GetArrayLength());
+            Assert.IsTrue(imported.RootElement.GetProperty("methods").EnumerateArray().Any(method => method.GetProperty("method").GetString() == "thread/list"));
         }
         finally { Directory.Delete(path, recursive: true); }
     }

@@ -27,7 +27,9 @@ internal sealed partial class CodexSession
     private async Task<bool> InteractionAsync<T, R>(CodexServerRequest<T, R> request, string threadId, string? turnId,
         Func<AgentProviderRunContext, CancellationToken, Task<R>> invoke, R canceled, CancellationToken token)
     {
+        if (_attachmentRetired) { await request.ReplyAsync(canceled, token).ConfigureAwait(false); return true; }
         var run = await RequestRunAsync(threadId, turnId, token).ConfigureAwait(false);
+        if (_attachmentRetired) { await request.ReplyAsync(canceled, token).ConfigureAwait(false); return true; }
         var lifetime = _interactionLifetime;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime?.Token ?? CancellationToken.None, run?.ExecutionToken ?? CancellationToken.None);
         var response = canceled;

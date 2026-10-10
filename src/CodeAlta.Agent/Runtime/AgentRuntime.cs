@@ -235,6 +235,7 @@ public sealed class AgentRuntime : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         cancellationToken.ThrowIfCancellationRequested();
         var snapshot = await Store.ReadTransferSnapshotAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (snapshot.Summary.NativeBinding is not null) throw new NotSupportedException("Native child views cannot change providers.");
         var provider = ResolveResumeProvider(options, snapshot.Summary);
         if (MatchesProvider(snapshot.Summary, provider.Provider))
             throw new InvalidOperationException("Provider transfer requires a different target provider.");
@@ -261,6 +262,18 @@ public sealed class AgentRuntime : IAsyncDisposable
         if (summary is null)
         {
             throw new KeyNotFoundException($"The session '{sessionId}' was not found for runtime '{ProviderId.Value}'.");
+        }
+
+        if (summary.NativeBinding is { } native)
+        {
+            if (options.ProviderKey is { } requested && requested != native.ProviderKey)
+                throw new NotSupportedException("Native child views cannot change providers.");
+            var nativeState = await Store.GetStateAsync(sessionId, cancellationToken).ConfigureAwait(false)
+                ?? new AgentSessionState { SessionId = sessionId, ProtocolFamily = summary.ProtocolFamily, ProviderKey = native.ProviderKey, UpdatedAt = DateTimeOffset.UtcNow };
+            var nativeHistory = await Store.ReadEventsAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            if (_providersByKey.TryGetValue(native.ProviderKey, out var original) && original.TurnExecutor is IAgentProviderNativeSessions children)
+                return await children.ResumeNativeAsync(new(ProviderId, original.Provider, summary, nativeState, nativeHistory, Store, options), native, cancellationToken).ConfigureAwait(false);
+            return new JournalNativeSessionView(ProviderId, native, Store);
         }
 
         var provider = ResolveResumeProvider(options, summary);
@@ -320,6 +333,9 @@ public sealed class AgentRuntime : IAsyncDisposable
             }
         }
     }
+
+    internal bool HasNativeOwner(string ownerId) => _options.Providers.Any(provider => provider.TurnExecutor is IAgentProviderNativeSessions native && native.OwnsOwner(ownerId));
+    internal bool HasNativeStateOwner(AgentSessionState state) => _options.Providers.Any(provider => provider.Provider.ProviderKey == state.ProviderKey && provider.TurnExecutor is IAgentProviderNativeSessions native && native.OwnsStateOwner(state));
 
     private AgentRuntimeProviderRegistration ResolveProvider(string? providerKey)
     {

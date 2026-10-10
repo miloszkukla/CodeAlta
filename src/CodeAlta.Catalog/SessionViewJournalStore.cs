@@ -687,6 +687,10 @@ public sealed class SessionViewJournalHeader
     [JsonPropertyName("project_ref")]
     public string? ProjectRef { get; set; }
 
+    /// <summary>The original owner binding of a native child view.</summary>
+    [JsonPropertyName("native_binding")]
+    public CodeAlta.Agent.AgentNativeSessionBinding? NativeBinding { get; set; }
+
     [JsonPropertyName("parent_session_id")]
     public string? ParentSessionId { get; set; }
 
@@ -713,6 +717,7 @@ public sealed class SessionViewJournalHeader
             ProviderKey = descriptor.ProviderKey,
             ProjectRef = descriptor.ProjectRef,
             ParentSessionId = descriptor.ParentSessionId,
+            NativeBinding = descriptor.NativeBinding,
             CreatedBy = descriptor.CreatedBy,
             WorkingDirectory = descriptor.WorkingDirectory,
             Title = string.IsNullOrWhiteSpace(descriptor.Title) ? null : descriptor.Title,
@@ -729,6 +734,7 @@ public sealed class SessionViewJournalHeader
             ProviderKey = ProviderKey,
             ProjectRef = ProjectRef,
             ParentSessionId = ParentSessionId,
+            NativeBinding = NativeBinding,
             CreatedBy = CreatedBy,
             WorkingDirectory = WorkingDirectory,
             Title = string.IsNullOrWhiteSpace(Title) ? SessionId : Title,

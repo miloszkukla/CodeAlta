@@ -33,6 +33,7 @@ internal sealed class CodexConnection : IAsyncDisposable
         _reader = ReadAsync();
     }
     internal ChannelReader<CodexServerMessage> Messages => _messages.Reader;
+    internal bool IsClosed => Volatile.Read(ref _failure) is not null;
     internal int PendingCount => _pending.Count;
     internal T Deserialize<T>(JsonElement element) => element.Deserialize(TypeInfo<T>()) ?? throw new JsonException("A required app-server value is null.");
     private static JsonTypeInfo<T> TypeInfo<T>() => (JsonTypeInfo<T>)(CodexJsonSerializerContext.Default.GetTypeInfo(typeof(T)) ?? throw new InvalidOperationException("Missing generated JSON metadata."));

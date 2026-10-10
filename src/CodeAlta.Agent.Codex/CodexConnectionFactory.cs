@@ -4,9 +4,9 @@ namespace CodeAlta.Agent.Codex;
 
 internal static class CodexConnectionFactory
 {
-    internal static Task<CodexClient> ConnectAsync(CodexModelProviderRuntimeOptions options, string? directory, CancellationToken token)
+    internal static Task<CodexClient> ConnectAsync(CodexModelProviderRuntimeOptions options, string? directory, CancellationToken token, bool harness = false)
     {
-        var process = new CodexProcessOptions { ExecutablePath = ResolveExecutable(options.Command), CodexHome = options.CodexHome, WorkingDirectory = directory };
+        var process = new CodexProcessOptions { ExecutablePath = ResolveExecutable(options.Command), CodexHome = options.CodexHome, WorkingDirectory = directory, EnableMultiAgentV2 = harness };
         return options.Connect is { } connect ? connect(process, token) : CodexClient.ConnectAsync(process,
             new() { RequestTimeout = options.ControlTimeout },
             new() { ClientInfo = new() { Name = "codealta", Title = "CodeAlta", Version = "1.0" }, Capabilities = new() { ExperimentalApi = true } }, token);

@@ -8,6 +8,7 @@ internal sealed record CodexBinding
 {
     public string OwnerId { get; init; } = Guid.CreateVersion7().ToString();
     public required string ThreadId { get; init; }
+    public IReadOnlyList<AgentNativeSessionBinding> Children { get; init; } = [];
     public required string InstructionsHash { get; init; }
     public string? DeveloperInstructions { get; init; }
     public string? PendingInstructions { get; init; }
@@ -57,6 +58,7 @@ internal sealed record CodexInvocation
 }
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(CodexRetiredProjection))]
 [JsonSerializable(typeof(CodexBinding))]
 [JsonSerializable(typeof(AgentToolSpec[]))]
 [JsonSerializable(typeof(CodexOwnerCheckpoint))]

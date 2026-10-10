@@ -16,11 +16,11 @@ internal sealed partial class CodexSession
         try
         {
             _persistence = context;
-            foreach (var raw in context.History.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == "codex.ownerCheckpoint"))
+            foreach (var raw in context.History.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == (_root is null ? "codex.ownerCheckpoint" : "codex.childCheckpoint")))
             {
                 var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
                 if (checkpoint?.OwnerId != OwnerId) continue;
-                if (checkpoint.RootSessionId != sessionId || checkpoint.ProviderKey != context.Provider.ProviderKey || checkpoint.Command != options.Command || checkpoint.CodexHome != options.CodexHome)
+                if (checkpoint.RootSessionId != (_root?.SessionId ?? sessionId) || checkpoint.ProviderKey != context.Provider.ProviderKey || checkpoint.Command != options.Command || checkpoint.CodexHome != options.CodexHome)
                     throw new IOException("The durable Codex owner does not match this session or profile.");
                 if (checkpoint.Sequence <= _checkpointSequence) continue;
                 binding = checkpoint.Binding;
@@ -38,18 +38,26 @@ internal sealed partial class CodexSession
             }
             if (_client is null)
             {
-                _client = await CodexConnectionFactory.ConnectAsync(options, context.Summary.ExecutionDirectory, token).ConfigureAwait(false);
+                _client = await CodexConnectionFactory.ConnectAsync(options, context.Summary.ExecutionDirectory, token, harness: true).ConfigureAwait(false);
                 _messages = ChannelForRecovery();
                 StartBackgroundProjection();
                 _readerLifetime = new();
                 _reader = PumpAsync(_client, _messages, _readerLifetime.Token);
                 var resumed = await _client.ThreadResumeAsync(new() { ThreadId = binding.ThreadId, DeveloperInstructions = binding.DeveloperInstructions,
                     Cwd = context.Summary.ExecutionDirectory }, token).ConfigureAwait(false);
-                if (resumed.Thread.Id != binding.ThreadId || resumed.Thread.CanAcceptDirectInput == false)
+                if (resumed.Thread.Id != binding.ThreadId || _root is null && resumed.Thread.CanAcceptDirectInput == false)
                     throw new IOException("The durable Codex binding is not an owned root thread.");
             }
             var turns = await ReadTurnsAsync(token).ConfigureAwait(false);
+            if (_root is not null) _resumedTurn = turns.SingleOrDefault(turn => turn.Status == TurnStatus.InProgress);
             var items = await ReadItemsAsync(token).ConfigureAwait(false);
+            if (_root is not null)
+                lock (_noticeGate)
+                {
+                    foreach (var turn in turns.Where(turn => turn.Status != TurnStatus.InProgress)) _recoveredChildTurns.Add(turn.Id);
+                    foreach (var item in items.Where(item => item.CompletedAtMs is not null))
+                        if (ItemIdentity(item.Item) is { } id) _recoveredChildItems.Add(item.TurnId + ":" + id);
+                }
             var history = context.History.ToList();
             var additions = new List<AgentEvent>();
             var canonical = AgentSession.ReplayConversation(history, context.State, normalizeMissingResults: false);
@@ -181,6 +189,7 @@ internal sealed partial class CodexSession
             foreach (var call in canonical.SelectMany(message => message.Parts).OfType<AgentMessagePart.ToolCall>().ToArray())
             {
                 if (call.Name != "codex_native" || !call.CallId.StartsWith($"codex:{binding.ThreadId}:", StringComparison.Ordinal) || observedNativeResults.Contains(call.CallId)) continue;
+                if (_resumedTurn is { } active && call.CallId.StartsWith($"codex:{binding.ThreadId}:{active.Id}:", StringComparison.Ordinal)) continue;
                 blocked = "A native action has an uncertain outcome. Recovery did not repeat its effect; inspect its native transcript before continuing.";
                 AppendRecoveredMessage(new(AgentConversationRole.Tool, [new AgentMessagePart.ToolResult(call.CallId,
                     new(false, [new AgentToolResultItem.Text(blocked)], blocked) { Origin = AgentToolResultOrigin.SyntheticRecovery })]), call.CallId + ":uncertain", AgentContentKind.ToolOutput, blocked);
@@ -210,6 +219,7 @@ internal sealed partial class CodexSession
             await context.Store.UpsertStateAsync(state, token).ConfigureAwait(false);
             await RefreshBackgroundTasksAsync(token).ConfigureAwait(false);
             StartBackgroundMonitor();
+            await RestoreChildrenAsync(token).ConfigureAwait(false);
             return new(state, history);
 
             void AppendRecoveredMessage(AgentConversationMessage message, string contentId, AgentContentKind kind, string text)

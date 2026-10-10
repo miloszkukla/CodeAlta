@@ -397,14 +397,14 @@ internal sealed class CodexReviewCoreFixture : IAsyncDisposable
     internal AgentSession Session { get; private set; } = null!;
     internal ScriptedCodexServer Server => Factory.Connections.Last();
     internal AgentProviderSessionContext Context { get; private set; } = null!;
-    internal async Task CreateAsync(Func<IReadOnlyList<AgentEvent>, Task>? before = null, Func<IReadOnlyList<AgentEvent>, bool>? fail = null, AgentPermissionRequestHandler? permission = null, Func<AgentSessionState, Task>? beforeState = null)
+    internal async Task CreateAsync(Func<IReadOnlyList<AgentEvent>, Task>? before = null, Func<IReadOnlyList<AgentEvent>, bool>? fail = null, AgentPermissionRequestHandler? permission = null, Func<AgentSessionState, Task>? beforeState = null, AgentNativeChildHost? nativeChildren = null, IReadOnlyList<AgentToolDefinition>? tools = null, TimeSpan? controlTimeout = null)
     {
         Directory.CreateDirectory(Path);
-        Executor = new(Factory.CreateOptions(controlTimeout: TimeSpan.FromSeconds(5)));
+        Executor = new(Factory.CreateOptions(controlTimeout: controlTimeout ?? TimeSpan.FromSeconds(5)));
         var provider = CodexTurnExecutorTests.Request([]).Provider;
         var summary = new AgentSessionSummary { SessionId = "session", ProviderId = new("codex-server"), ProtocolFamily = provider.ProtocolFamily, ProviderKey = provider.ProviderKey, ModelId = "test-model", WorkingDirectory = Path, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
         var state = new AgentSessionState { SessionId = "session", ProtocolFamily = provider.ProtocolFamily, ProviderKey = provider.ProviderKey, UpdatedAt = DateTimeOffset.UtcNow };
-        var options = new AgentSessionCreateOptions { ProviderKey = provider.ProviderKey, Model = "test-model", WorkingDirectory = Path, OnPermissionRequest = permission ?? (static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce))) };
+        var options = new AgentSessionCreateOptions { ProviderKey = provider.ProviderKey, Model = "test-model", WorkingDirectory = Path, OnPermissionRequest = permission ?? (static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce))), NativeChildren = nativeChildren, Tools = tools };
         var store = new FaultingCodexJournalStore(Store) { BeforeAppend = before, FailAppend = fail, BeforeState = beforeState };
         await Store.UpsertSessionAsync(summary);
         await Store.UpsertStateAsync(state);

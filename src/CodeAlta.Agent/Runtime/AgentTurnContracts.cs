@@ -60,6 +60,14 @@ internal interface IAgentProviderAttachments
     ValueTask DetachSessionAsync(object attachment);
 }
 
+// Native children are resumed through their original owner, before any generic loop or replay repair.
+internal interface IAgentProviderNativeSessions
+{
+    bool OwnsOwner(string ownerId);
+    bool OwnsStateOwner(AgentSessionState state);
+    Task<IAgentSession> ResumeNativeAsync(AgentProviderSessionContext context, AgentNativeSessionBinding binding, CancellationToken cancellationToken);
+}
+
 // Releasing a parent attachment is different from shutting down its retained process owners.
 internal interface IAgentProviderRetainedWork
 {

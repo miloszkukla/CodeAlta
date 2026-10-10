@@ -16,6 +16,8 @@ internal sealed partial class CodexSession
     private TaskCompletionSource? _pendingTurnAcknowledged;
     private TaskCompletionSource<Turn>? _pendingTurnCompleted;
     private Action? _onProviderTurn;
+    private AgentRunId? _viewInterruptRun;
+    private Task? _viewInterruptTask;
 
     internal string? PendingProviderTurn { get { lock (_noticeGate) return _pendingProviderTurn; } }
 
@@ -40,6 +42,7 @@ internal sealed partial class CodexSession
         Action? notify;
         lock (_noticeGate)
         {
+            if (_pendingProviderTurn == started.Turn.Id) return;
             if (_pendingProviderTurn is not null && _pendingProviderTurn != started.Turn.Id)
                 throw new IOException("Codex started overlapping unclaimed turns.");
             _pendingProviderTurn = started.Turn.Id;
@@ -63,9 +66,13 @@ internal sealed partial class CodexSession
                 acknowledged = _pendingTurnAcknowledged?.Task;
             }
         }
+        if (_attachmentRetired) return null;
         if (pending is null) return _run;
-        var run = await pending.WaitAsync(options.ControlTimeout, token).ConfigureAwait(false);
-        if (acknowledged is not null) await acknowledged.WaitAsync(options.ControlTimeout, token).ConfigureAwait(false);
+        AgentProviderRunContext run;
+        try { run = await pending.WaitAsync(options.ControlTimeout, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_attachmentRetired) { return null; }
+        try { if (acknowledged is not null) await acknowledged.WaitAsync(options.ControlTimeout, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_attachmentRetired) { return null; }
         return run;
     }
 
@@ -194,6 +201,29 @@ internal sealed partial class CodexSession
         }
         catch { await AbortAsync().ConfigureAwait(false); throw; }
         finally { _compacting = false; _turnId = null; _request = null; _turnGate.Release(); }
+    }
+
+    internal async Task<AgentTargetedAbortOutcome> InterruptNativeViewAsync(AgentRunId expected, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expected.Value);
+        using var operation = Leases.Acquire(CodexOwnerLeases.Kind.Operation);
+        await _controlGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (_run?.RunId != expected || !_readingTurn || _turnId is not { } turn || _terminalObserved == turn)
+                return AgentTargetedAbortOutcome.TargetNotActive;
+            if (_client is null || _binding is null) throw new InvalidOperationException("The original native owner is unavailable.");
+            // Once admitted, never retarget to a later turn or cancel the shared owner.
+            using var deadline = new CancellationTokenSource(options.ControlTimeout);
+            if (_viewInterruptRun != expected)
+            {
+                _viewInterruptRun = expected;
+                _viewInterruptTask = _client.TurnInterruptAsync(new() { ThreadId = _binding.ThreadId, TurnId = turn }, deadline.Token);
+            }
+            await _viewInterruptTask!.ConfigureAwait(false);
+            return AgentTargetedAbortOutcome.CancellationSignalled;
+        }
+        finally { _controlGate.Release(); }
     }
 
     private void UpdateUsage(AgentTurnRequest request, ThreadTokenUsageUpdatedNotification usage)

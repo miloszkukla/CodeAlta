@@ -11,6 +11,8 @@ public sealed record CodexProcessOptions
     public string? WorkingDirectory { get; init; }
     /// <summary>Optional CODEX_HOME override; the inherited Codex profile is used when omitted.</summary>
     public string? CodexHome { get; init; }
+    /// <summary>Enables the native multi-agent features for an owned harness process.</summary>
+    public bool EnableMultiAgentV2 { get; init; }
 }
 
 internal sealed class CodexProcess : IAsyncDisposable
@@ -25,6 +27,11 @@ internal sealed class CodexProcess : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(options.ExecutablePath) || !Path.IsPathFullyQualified(options.ExecutablePath)) throw new ArgumentException("Supply the absolute path to the Codex executable.", nameof(options));
         if (Path.GetExtension(options.ExecutablePath) is ".cmd" or ".bat") throw new ArgumentException("Supply the native Codex executable rather than a command shim.", nameof(options));
         var start = new ProcessStartInfo(options.ExecutablePath) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        if (options.EnableMultiAgentV2)
+        {
+            start.ArgumentList.Add("-c"); start.ArgumentList.Add("features.multi_agent_v2=true");
+            start.ArgumentList.Add("-c"); start.ArgumentList.Add("features.multi_agent_v2_dynamic_tools=true");
+        }
         start.ArgumentList.Add("app-server");
         if (options.WorkingDirectory is not null) start.WorkingDirectory = options.WorkingDirectory;
         if (options.CodexHome is not null) start.Environment["CODEX_HOME"] = options.CodexHome;

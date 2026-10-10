@@ -4144,6 +4144,87 @@ public sealed record ThreadItemsListResponse
     public string? NextCursor { get; init; }
 }
 
+/// <summary>Generated ThreadListCwdFilter contract.</summary>
+/// <param name="Value">The original untagged JSON value.</param>
+[JsonConverter(typeof(ThreadListCwdFilterJsonConverter))]
+public readonly record struct ThreadListCwdFilter(JsonElement Value)
+{
+}
+
+internal sealed class ThreadListCwdFilterJsonConverter : JsonConverter<ThreadListCwdFilter>
+{
+    public override ThreadListCwdFilter Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        return new(document.RootElement.Clone());
+    }
+    public override void Write(Utf8JsonWriter writer, ThreadListCwdFilter value, JsonSerializerOptions options) => value.Value.WriteTo(writer);
+}
+
+/// <summary>Generated ThreadListParams contract.</summary>
+public sealed record ThreadListParams
+{
+    /// <summary>The ancestorThreadId field.</summary>
+    [JsonPropertyName("ancestorThreadId")]
+    public string? AncestorThreadId { get; init; }
+    /// <summary>The archived field.</summary>
+    [JsonPropertyName("archived")]
+    public bool? Archived { get; init; }
+    /// <summary>The cursor field.</summary>
+    [JsonPropertyName("cursor")]
+    public string? Cursor { get; init; }
+    /// <summary>The cwd field.</summary>
+    [JsonPropertyName("cwd")]
+    public ThreadListCwdFilter? Cwd { get; init; }
+    /// <summary>The limit field.</summary>
+    [JsonPropertyName("limit")]
+    public uint? Limit { get; init; }
+    /// <summary>The modelProviders field.</summary>
+    [JsonPropertyName("modelProviders")]
+    public string[]? ModelProviders { get; init; }
+    /// <summary>The originators field.</summary>
+    [JsonPropertyName("originators")]
+    public string[]? Originators { get; init; }
+    /// <summary>The parentThreadId field.</summary>
+    [JsonPropertyName("parentThreadId")]
+    public string? ParentThreadId { get; init; }
+    /// <summary>The projectId field.</summary>
+    [JsonPropertyName("projectId")]
+    public string? ProjectId { get; init; }
+    /// <summary>The searchTerm field.</summary>
+    [JsonPropertyName("searchTerm")]
+    public string? SearchTerm { get; init; }
+    /// <summary>The sectionId field.</summary>
+    [JsonPropertyName("sectionId")]
+    public string? SectionId { get; init; }
+    /// <summary>The sortDirection field.</summary>
+    [JsonPropertyName("sortDirection")]
+    public SortDirection? SortDirection { get; init; }
+    /// <summary>The sortKey field.</summary>
+    [JsonPropertyName("sortKey")]
+    public ThreadSortKey? SortKey { get; init; }
+    /// <summary>The sourceKinds field.</summary>
+    [JsonPropertyName("sourceKinds")]
+    public ThreadSourceKind[]? SourceKinds { get; init; }
+    /// <summary>The useStateDbOnly field.</summary>
+    [JsonPropertyName("useStateDbOnly")]
+    public bool? UseStateDbOnly { get; init; }
+}
+
+/// <summary>Generated ThreadListResponse contract.</summary>
+public sealed record ThreadListResponse
+{
+    /// <summary>The backwardsCursor field.</summary>
+    [JsonPropertyName("backwardsCursor")]
+    public string? BackwardsCursor { get; init; }
+    /// <summary>The data field.</summary>
+    [JsonPropertyName("data")]
+    public required Thread[] Data { get; init; }
+    /// <summary>The nextCursor field.</summary>
+    [JsonPropertyName("nextCursor")]
+    public string? NextCursor { get; init; }
+}
+
 /// <summary>Generated ThreadReadParams contract.</summary>
 public sealed record ThreadReadParams
 {
@@ -4319,6 +4400,60 @@ public sealed record ThreadSectionAppearance
     /// <summary>The icon field.</summary>
     [JsonPropertyName("icon")]
     public string? Icon { get; init; }
+}
+
+/// <summary>Generated ThreadSortKey contract.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ThreadSortKey>))]
+public enum ThreadSortKey
+{
+    /// <summary>The created_at value.</summary>
+    [JsonStringEnumMemberName("created_at")]
+    CreatedAt,
+    /// <summary>The updated_at value.</summary>
+    [JsonStringEnumMemberName("updated_at")]
+    UpdatedAt,
+    /// <summary>The recency_at value.</summary>
+    [JsonStringEnumMemberName("recency_at")]
+    RecencyAt,
+    /// <summary>The section_position value.</summary>
+    [JsonStringEnumMemberName("section_position")]
+    SectionPosition,
+}
+
+/// <summary>Generated ThreadSourceKind contract.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ThreadSourceKind>))]
+public enum ThreadSourceKind
+{
+    /// <summary>The cli value.</summary>
+    [JsonStringEnumMemberName("cli")]
+    Cli,
+    /// <summary>The vscode value.</summary>
+    [JsonStringEnumMemberName("vscode")]
+    Vscode,
+    /// <summary>The exec value.</summary>
+    [JsonStringEnumMemberName("exec")]
+    Exec,
+    /// <summary>The appServer value.</summary>
+    [JsonStringEnumMemberName("appServer")]
+    AppServer,
+    /// <summary>The subAgent value.</summary>
+    [JsonStringEnumMemberName("subAgent")]
+    SubAgent,
+    /// <summary>The subAgentReview value.</summary>
+    [JsonStringEnumMemberName("subAgentReview")]
+    SubAgentReview,
+    /// <summary>The subAgentCompact value.</summary>
+    [JsonStringEnumMemberName("subAgentCompact")]
+    SubAgentCompact,
+    /// <summary>The subAgentThreadSpawn value.</summary>
+    [JsonStringEnumMemberName("subAgentThreadSpawn")]
+    SubAgentThreadSpawn,
+    /// <summary>The subAgentOther value.</summary>
+    [JsonStringEnumMemberName("subAgentOther")]
+    SubAgentOther,
+    /// <summary>The unknown value.</summary>
+    [JsonStringEnumMemberName("unknown")]
+    Unknown,
 }
 
 /// <summary>Generated ThreadStartParams contract.</summary>

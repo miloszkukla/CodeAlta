@@ -39,7 +39,11 @@ public sealed record AgentSessionMetadata(
     string? CreatedBySessionId = null,
     AgentRunId? CreatedByRunId = null,
     AgentSessionViewStateMetadata? ViewState = null,
-    string? WorktreePath = null);
+    string? WorktreePath = null)
+{
+    /// <summary>Gets the original ownership of a passive native child.</summary>
+    public AgentNativeSessionBinding? NativeBinding { get; init; }
+}
 
 /// <summary>
 /// Describes cached CodeAlta-local session view state associated with a persisted agent session.

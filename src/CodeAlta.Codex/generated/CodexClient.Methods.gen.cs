@@ -56,6 +56,13 @@ public sealed partial class CodexClient
     /// <exception cref="TimeoutException">The request deadline expires.</exception>
     public Task<ThreadReadResponse> ThreadReadAsync(ThreadReadParams parameters, CancellationToken cancellationToken = default) => _connection.RequestAsync<ThreadReadParams, ThreadReadResponse>("thread/read", parameters, cancellationToken);
 
+    /// <summary>Sends thread/list to the app-server.</summary>
+    /// <exception cref="CodexRpcException">The server rejects the call.</exception>
+    /// <exception cref="IOException">The connection fails.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancels the wait.</exception>
+    /// <exception cref="TimeoutException">The request deadline expires.</exception>
+    public Task<ThreadListResponse> ThreadListAsync(ThreadListParams parameters, CancellationToken cancellationToken = default) => _connection.RequestAsync<ThreadListParams, ThreadListResponse>("thread/list", parameters, cancellationToken);
+
     /// <summary>Sends thread/inject_items to the app-server.</summary>
     /// <exception cref="CodexRpcException">The server rejects the call.</exception>
     /// <exception cref="IOException">The connection fails.</exception>

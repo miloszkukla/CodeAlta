@@ -12,6 +12,103 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class SessionRuntimeServiceTests
 {
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task NativeChildWithDifferentWorkspace_ObservesItsOriginalCatalogScopeWithoutCreatingAProviderAndResolvesHistory(bool projectScope)
+    {
+        using var temp = new TempDirectory();
+        var catalogOptions = new CatalogOptions { GlobalRoot = temp.Path };
+        var root = projectScope ? Path.Combine(temp.Path, "project") : temp.Path;
+        Directory.CreateDirectory(root);
+        var project = projectScope ? await new ProjectCatalog(catalogOptions).UpsertFromPathAsync(root) : null;
+        var creations = 0;
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(new(new("replacement"), "Replacement", "openai-responses"), () => { creations++; throw new AssertFailedException("Native history must not create an unrelated provider."); });
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var journal = new SessionViewCatalog(catalogOptions).JournalStore;
+        var store = journal.CreateSessionStore();
+        var binding = new AgentNativeSessionBinding
+        {
+            SessionId = "native-scoped-child", RootOwnerId = "owner", RootSessionId = "root-session", RootThreadId = "root-thread", NativeSessionId = "native-session",
+            ParentSessionId = "root-session", ParentThreadId = "root-thread", ParentTurnId = "spawning-turn", ThreadId = "child-thread", ProviderKey = "missing-codex",
+            WorkingDirectory = Path.Combine(temp.Path, "different-child-workspace"), RootWorkingDirectory = root,
+        };
+        var session = CreateSession(binding.SessionId, new(binding.ProviderKey), binding.WorkingDirectory);
+        session.NativeBinding = binding;
+        session.Kind = projectScope ? SessionViewKind.ProjectSession : SessionViewKind.GlobalSession;
+        session.ProjectRef = project?.Id;
+        await journal.EnsureHeaderAsync(session);
+        await store.UpsertSessionAsync(new() { SessionId = binding.SessionId, ProviderId = new(binding.ProviderKey), ProviderKey = binding.ProviderKey, ProtocolFamily = "codex-app-server",
+            NativeBinding = binding, ParentSessionId = binding.ParentSessionId, WorkingDirectory = binding.WorkingDirectory, CreatedAt = session.CreatedAt, UpdatedAt = session.UpdatedAt });
+        await store.UpsertStateAsync(new() { SessionId = binding.SessionId, ProviderKey = binding.ProviderKey, ProtocolFamily = "codex-app-server", ProviderSessionId = binding.ThreadId, UpdatedAt = session.UpdatedAt });
+        await store.AppendEventsAsync("codex-app-server", binding.ProviderKey, binding.SessionId, [new AgentContentCompletedEvent(new(binding.ProviderKey), binding.SessionId,
+            session.UpdatedAt, new("codex:child-thread:child-turn"), AgentContentKind.Assistant, "codex:child-thread:child-turn:answer", null, "saved child answer")]);
+        var path = Directory.EnumerateFiles(temp.Path, "*.jsonl", SearchOption.AllDirectories).Single();
+        var before = await File.ReadAllBytesAsync(path);
+        var scope = projectScope ? "project" : "global";
+
+        var observed = await runtime.ObserveOwnedStateAsync(binding.SessionId, session.CreatedAt, scope, project?.Id, projectScope ? root : null);
+
+        Assert.AreEqual("ok", observed.Status);
+        Assert.IsNotNull(observed.State);
+        Assert.IsNull(observed.State.Entry);
+        Assert.AreEqual(0, creations);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(path));
+        var history = await runtime.GetOrResumeHistoryAsync(session, CreateOptions(new(binding.ProviderKey), binding.WorkingDirectory));
+        Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.ContentId == "codex:child-thread:child-turn:answer" && item.Content == "saved child answer"));
+        observed = await runtime.ObserveOwnedStateAsync(binding.SessionId, session.CreatedAt, scope, project?.Id, projectScope ? root : null);
+        Assert.AreEqual("ok", observed.Status);
+        Assert.IsNotNull(observed.State!.Entry);
+        Assert.AreEqual(binding.ProviderKey, observed.State.Entry.ProviderKey);
+        Assert.AreEqual("scope_mismatch", (await runtime.ObserveOwnedStateAsync(binding.SessionId, session.CreatedAt, projectScope ? "global" : "project",
+            projectScope ? null : "foreign-project", projectScope ? null : root)).Status);
+        Assert.AreEqual(0, creations);
+        Assert.AreEqual(binding, (await store.GetSessionSummaryAsync(binding.SessionId))!.NativeBinding);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [TestMethod]
+    public async Task NativeChildInputAndProviderSelection_RejectBeforeCreatingAnyProviderRuntime()
+    {
+        using var temp = new TempDirectory();
+        var creations = 0;
+        var registry = new ModelProviderRegistry();
+        foreach (var key in new[] { "codex-server", "target" })
+            registry.RegisterOrReplace(new(new(key), key, "codex-app-server"), () => { creations++; throw new AssertFailedException("Native child input must not create a runtime."); });
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var journal = new SessionViewCatalog(new CatalogOptions { GlobalRoot = temp.Path }).JournalStore;
+        var store = journal.CreateSessionStore();
+        var now = DateTimeOffset.UtcNow;
+        var binding = new AgentNativeSessionBinding
+        {
+            SessionId = "native-child", RootOwnerId = "original-owner", RootSessionId = "root-session", RootThreadId = "root-thread", NativeSessionId = "native-session",
+            ParentSessionId = "root-session", ParentThreadId = "root-thread", ParentTurnId = "spawning-turn", ThreadId = "child-thread", ProviderKey = "codex-server", WorkingDirectory = temp.Path,
+        };
+        var session = CreateSession(binding.SessionId, new("codex-server"), temp.Path);
+        session.NativeBinding = binding;
+        await journal.EnsureHeaderAsync(session);
+        await store.UpsertSessionAsync(new() { SessionId = binding.SessionId, ProviderId = new("codex-server"), ProtocolFamily = "codex-app-server", ProviderKey = "codex-server",
+            NativeBinding = binding, WorkingDirectory = temp.Path, ParentSessionId = binding.ParentSessionId, CreatedAt = session.CreatedAt, UpdatedAt = now });
+        await store.UpsertStateAsync(new() { SessionId = binding.SessionId, ProtocolFamily = "codex-app-server", ProviderKey = "codex-server", ProviderSessionId = binding.ThreadId, UpdatedAt = now });
+        var path = Directory.EnumerateFiles(temp.Path, "*.jsonl", SearchOption.AllDirectories).Single();
+        var before = await File.ReadAllBytesAsync(path);
+
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.SendAsync(session, CreateOptions(new("codex-server"), temp.Path), new() { Input = AgentInput.Text("forbidden child prompt") }));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.QueuePromptAsync(session, "forbidden child queue", "prompt", null));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.EnsureOwnedCoordinatorSessionAsync(session, CreateOptions(new("codex-server"), temp.Path)));
+        Assert.IsNull(await runtime.ReadProviderSelectionAsync(binding.SessionId));
+        var current = await runtime.GetCurrentStateAsync(binding.SessionId);
+        Assert.AreEqual("native_view", await runtime.SelectOwnedProviderAsync(new(binding.SessionId, current.RuntimeInstanceId, null, "codex-server", "unused", registry.ListProviders()), "target"));
+
+        Assert.AreEqual(0, creations);
+        Assert.IsNull((await runtime.GetCurrentStateAsync(binding.SessionId)).Entry);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(path));
+        Assert.AreEqual(binding, (await store.GetSessionSummaryAsync(binding.SessionId))!.NativeBinding);
+    }
+
+    [TestMethod]
     public async Task IdleProviderSelection_PersistsCoherentStateWithoutExecutingProviders_AndRejectsStaleRequests()
     {
         using var temp = new TempDirectory();

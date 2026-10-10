@@ -110,6 +110,7 @@ internal sealed class CodexAgentHubFixture : IAsyncDisposable
     internal FileSystemAgentSessionStore Store => new(new(Path));
     internal ScriptedCodexServer Server => Factory.Connections.Last();
     internal int HostExecutions { get; private set; }
+    internal int ProviderRuntimeCount => _providers.Count;
     internal bool ExpectedShutdownFailure { get; set; }
 
     internal CodexAgentHubFixture()
@@ -132,12 +133,13 @@ internal sealed class CodexAgentHubFixture : IAsyncDisposable
             await fake.TextTurnAsync(turn, "background command remains running");
         };
     }
-    internal async Task<AgentSessionHandle> StartBackgroundSessionAsync(string sessionId = "hub-session")
+    internal async Task<AgentSessionHandle> StartBackgroundSessionAsync(string sessionId = "hub-session", AgentPermissionRequestHandler? permission = null, AgentNativeChildHost? nativeChildren = null)
     {
         var handle = await Hub.StartSessionAsync(new()
         {
             SessionId = sessionId, ProviderKey = "codex-server", Model = "test-model", WorkingDirectory = Path,
-            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            OnPermissionRequest = permission ?? (static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce))),
+            NativeChildren = nativeChildren,
             Tools = [CodexBridgeTests.Tool("codex_native", (_, _) => { HostExecutions++; return Task.FromResult(CodexBridgeTests.Result("must not execute")); })],
         });
         await Hub.RunAsync(handle.HandleId, new() { Input = AgentInput.Text("start owned background command") }).WaitAsync(TimeSpan.FromSeconds(3));

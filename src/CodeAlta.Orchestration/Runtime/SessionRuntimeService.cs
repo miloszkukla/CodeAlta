@@ -1155,6 +1155,18 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ReserveSessionIdentity(session);
         ArgumentNullException.ThrowIfNull(options);
+        if (session.NativeBinding is not null && !history) RejectNativeInput(session);
+        if (session.NativeBinding is not null && history)
+        {
+            if (_entries.TryGetValue(session.SessionId, out var nativeEntry) && !nativeEntry.Attachment.IsRetiring) return nativeEntry;
+            var handle = await _agentHub.ResumeSessionAsync(session.SessionId, new AgentSessionResumeOptions
+            {
+                ProviderKey = session.NativeBinding.ProviderKey, NativeChildren = CreateNativeChildHost(),
+                OnPermissionRequest = Permissions.OwnedDefaultPermissionHandler, OnUserInputRequest = Permissions.OwnedDefaultUserInputHandler,
+            }, CancellationToken.None).ConfigureAwait(false);
+            if (_entries.TryGetValue(session.SessionId, out nativeEntry) && !nativeEntry.Attachment.IsRetiring) return nativeEntry;
+            return await AttachJournalNativeChildAsync(session, handle).ConfigureAwait(false);
+        }
         string? preparedPrompt = null;
         while (true)
         {
@@ -1378,6 +1390,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             AgentPromptId = NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName,
             AgentPromptUsage = agentPromptUsage,
             Tools = tools,
+            NativeChildren = CreateNativeChildHost(),
             OnPermissionRequest = options.OnPermissionRequest,
             OnUserInputRequest = options.OnUserInputRequest,
         };
@@ -1475,6 +1488,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             attachment)
         {
             WorktreeDirectory = worktree,
+            NativeBinding = session.NativeBinding,
             ProviderRegistrationVersion = providerVersion,
             PermissionMode = permissionMode,
         };
@@ -1568,6 +1582,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         OwnedSessionAskExecution? askExecution = null, OwnedAskSubmission? askSubmission = null)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sendOptions);
 
@@ -1816,6 +1831,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task<SessionViewQueuedPrompt> QueuePromptOwnedBodyAsync(SessionViewDescriptor session, string prompt, string kind,
         AltaActorProvenance? submittedBy, CancellationToken cancellationToken)
     {
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(session);
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
@@ -1961,6 +1977,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         AgentSteerOptions steerOptions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(steerOptions);
 
@@ -2604,6 +2621,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task CompactOwnedBodyAsync(SessionViewDescriptor session, SessionExecutionOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
 
         ReserveSessionIdentity(session);
@@ -3064,7 +3082,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     if (ownedTrigger is not null && (!_entries.TryGetValue(sessionId, out var target)
                         || !ReferenceEquals(target.OwnedQueue, ownedTrigger) || !CanUseOwnedQueue(target, ownedTrigger))) return null;
                     if (_transitions.TryGetValue(sessionId, out transition)) return null;
-                    if (!_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated || entry.HasActiveRun || entry.QueueDrainInProgress)
+                    if (!_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated || entry.NativeBinding is not null || entry.HasActiveRun || entry.QueueDrainInProgress)
                     {
                         return null;
                     }
@@ -3368,6 +3386,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ProviderKey = entry.ProviderKey,
                 ProjectRef = entry.ProjectId,
                 ParentSessionId = entry.ParentSessionId,
+                NativeBinding = entry.NativeBinding,
                 WorkingDirectory = entry.WorkingDirectory,
                 WorktreeDirectory = entry.WorktreeDirectory,
                 Title = sessionId,
@@ -3472,6 +3491,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     Title = title,
                     Summary = session.LatestSummary,
                     ParentSessionId = NormalizeOptionalText(session.ParentSessionId),
+                    NativeBinding = session.NativeBinding,
                     CreatedBySessionId = NormalizeOptionalText(session.CreatedBy?.SourceSessionId ?? session.ParentSessionId),
                     CreatedAt = session.CreatedAt,
                     UpdatedAt = DateTimeOffset.UtcNow,
@@ -3682,6 +3702,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ProviderKey = session.ProviderKey,
             ProjectRef = session.ProjectRef,
             ParentSessionId = session.ParentSessionId,
+            NativeBinding = session.NativeBinding,
             CreatedBy = session.CreatedBy,
             WorkingDirectory = session.WorkingDirectory,
             WorktreeDirectory = session.WorktreeDirectory,
@@ -3718,8 +3739,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         var normalizedCwd = NormalizePath(cwd);
+        var catalogCwd = NormalizePath(session.NativeBinding?.RootWorkingDirectory ?? cwd);
         var parentSessionId = ResolveParentSessionId(session.ParentSessionId, session.CreatedBySessionId);
-        if (string.Equals(normalizedCwd, NormalizePath(_catalogOptions.GlobalRoot), StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(catalogCwd, NormalizePath(_catalogOptions.GlobalRoot), StringComparison.OrdinalIgnoreCase))
         {
             return new SessionViewDescriptor
             {
@@ -3731,6 +3753,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 Title = BuildSessionTitle(session, UnnamedGlobalSessionTitle),
                 Status = SessionViewStatus.Active,
                 ParentSessionId = parentSessionId,
+                NativeBinding = session.NativeBinding,
                 CreatedAt = session.CreatedAt,
                 UpdatedAt = session.UpdatedAt,
                 LastActiveAt = session.UpdatedAt,
@@ -3743,7 +3766,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         var project = projects.FirstOrDefault(candidate =>
-            string.Equals(NormalizePath(candidate.ProjectPath), normalizedCwd, StringComparison.OrdinalIgnoreCase));
+            string.Equals(NormalizePath(candidate.ProjectPath), catalogCwd, StringComparison.OrdinalIgnoreCase));
         if (project is null)
         {
             return null;
@@ -3762,6 +3785,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             Title = BuildSessionTitle(session, project.DisplayName),
             Status = SessionViewStatus.Active,
             ParentSessionId = parentSessionId,
+            NativeBinding = session.NativeBinding,
             CreatedAt = session.CreatedAt,
             UpdatedAt = session.UpdatedAt,
             LastActiveAt = session.UpdatedAt,
@@ -4077,6 +4101,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             Attachment = attachment;
         }
 
+        public AgentNativeSessionBinding? NativeBinding { get; init; }
         public string SessionId { get; }
 
         public AgentSessionHandleId SessionHandleId { get; }
@@ -4187,6 +4212,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             => new()
             {
                 SessionId = SessionId,
+                NativeBinding = NativeBinding,
                 Kind = Kind,
                 ProviderId = ProviderId.Value,
                 ProviderKey = ProviderKey,
@@ -4295,7 +4321,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         public IReadOnlyList<ParentNotificationWork> TakeParentNotifications(AgentEvent? @event)
         {
-            if (string.IsNullOrWhiteSpace(ParentSessionId) || @event is null)
+            if (NativeBinding is not null || string.IsNullOrWhiteSpace(ParentSessionId) || @event is null)
             {
                 return [];
             }

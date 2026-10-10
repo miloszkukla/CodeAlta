@@ -8,12 +8,13 @@ internal sealed partial class CodexSession
     internal void SetAttachment(CodexAttachment attachment)
     {
         if (_attachment is not null && _attachment.Context is not null) throw new InvalidOperationException("Codex already has an active attachment.");
+        if (_passiveAdvanced) throw new InvalidOperationException("The retired native transcript advanced; keep its owner passive until a fresh reconciliation.");
+        if (attachment.Context is { } candidate && (candidate.Summary.SessionId != sessionId || _persistence is { } prior && prior.Provider.ProviderKey != candidate.Provider.ProviderKey))
+            throw new InvalidOperationException("The attachment does not match the original Codex owner.");
         _attachment = attachment;
         _attachmentRetired = false;
         if (attachment.Context is { } context)
         {
-            if (context.Summary.SessionId != sessionId || _persistence is { } prior && prior.Provider.ProviderKey != context.Provider.ProviderKey)
-                throw new InvalidOperationException("The attachment does not match the original Codex owner.");
             _persistence = context;
         }
     }
@@ -28,6 +29,12 @@ internal sealed partial class CodexSession
             {
                 _attachment = null;
                 _attachmentRetired = true;
+                lock (_noticeGate)
+                {
+                    _pendingRunReady?.TrySetCanceled();
+                    _pendingTurnAcknowledged?.TrySetCanceled();
+                    _pendingProviderTurn = null;
+                }
                 if (_request is { } request) _request = request with { CommitProviderCheckpoint = null };
             }
             attachment.Lease.Dispose();
@@ -51,14 +58,14 @@ internal sealed partial class CodexSession
     {
         if (_persistence is { } context)
         {
-            var checkpoint = new CodexOwnerCheckpoint { OwnerId = OwnerId, RootSessionId = sessionId, ProviderKey = context.Provider.ProviderKey,
+            var checkpoint = new CodexOwnerCheckpoint { OwnerId = OwnerId, RootSessionId = _root?.SessionId ?? sessionId, ProviderKey = context.Provider.ProviderKey,
                 Sequence = _checkpointSequence + 1, WorkingDirectory = context.Summary.ExecutionDirectory, CodexHome = options.CodexHome, Command = options.Command, Binding = binding };
             await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, sessionId,
-                [new AgentRawEvent(context.ProviderId, sessionId, DateTimeOffset.UtcNow, "codex.ownerCheckpoint",
+                [new AgentRawEvent(context.ProviderId, sessionId, DateTimeOffset.UtcNow, _root is null ? "codex.ownerCheckpoint" : "codex.childCheckpoint",
                     JsonSerializer.SerializeToElement(checkpoint, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint), _run?.RunId)], token).ConfigureAwait(false);
             _checkpointSequence = checkpoint.Sequence;
         }
-        if (_attachment is not null && request?.CommitProviderCheckpoint is { } commit)
+        if ((_attachment is not null || _root is not null) && request?.CommitProviderCheckpoint is { } commit)
             await commit(binding.ThreadId, JsonSerializer.SerializeToElement(binding, CodexRuntimeJsonContext.Default.CodexBinding), token).ConfigureAwait(false);
     }
 
