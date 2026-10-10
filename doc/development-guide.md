@@ -76,6 +76,7 @@ Add a rule here when it is important enough that contributors and agents should 
 
 The current provider/session split is intentional and should be preserved:
 
+- Codex app-server wire contracts belong in `CodeAlta.Codex`; regenerate typed methods, incoming dispatch and JSON metadata together with `CodeAlta.Codex.Generator`. Pin the exported schema version/hash, keep response reading independent of callbacks and write backpressure, fail on queue overflow, and never log raw payloads. Provider/session adaptation belongs above this protocol client; see [Codex app-server](codex-app-server.md).
 - `AgentHub` is the in-process active-session facade. It owns active session handles, per-session run coordination, abort/steer/compact flow, and provider resolution for start/resume/run. It must not own persisted session discovery or model-provider probing.
 - `SessionRuntimeService` is the headless orchestration service that maps UI/live-tool session actions to runtime requests, prompt queues, skill activation, session history, and `SessionRuntimeEvent` projections.
 - A tool that makes other tools available (an activated MCP server) registers them in the running turn through `AgentToolInvocation.RunTools` (`PluginAltaCommandContext.RunTools` for an `alta` command): the agent session offers them with its next model request. Do not end the turn, queue a follow-up run or ask the user for another message to get new tools.

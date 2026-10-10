@@ -106,6 +106,7 @@ The `altatui` executable is the interactive terminal host, packaged as `CodeAlta
 | `src/CodeAlta.Plugins` | Trusted plugin discovery, source builds, loading, activation, contribution registry, adapters, and plugin resource roots. |
 | `src/CodeAlta.Plugin.Git`, `src/CodeAlta.Plugin.Statistics`, `src/CodeAlta.Plugin.Mcp` | Built-in plugins implemented through the same plugin model used by source plugins. MCP-specific contracts are in [MCP support](mcp.md). |
 | `src/CodeAlta.Acp` | ACP JSON-RPC, protocol models, and generated protocol helpers kept for future server exposure. |
+| `src/CodeAlta.Codex`, `src/CodeAlta.Codex.Generator` | [Codex app-server protocol client](codex-app-server.md), pinned schema, typed calls/events and deterministic generation; not yet a registered harness provider. |
 | `src/CodeAlta.Tests`, `src/CodeAlta.*.Tests` | MSTest suites, including architecture guardrails for frontend/runtime boundaries and concurrency decisions. |
 
 `src/CodeAlta.Hosting` is not an active project in the solution. Shared host composition is `CodeAlta.Orchestration.Hosting.CodeAltaHost`.
