@@ -2,8 +2,9 @@
 
 `CodeAlta.Codex` is the low-level app-server client. `CodeAlta.Codex.Generator`
 produces its checked-in contracts from a pruned JSON Schema snapshot. These
-projects have no runtime JSON-RPC dependency. They are not registered as a model
-provider: the existing `codex` provider still uses CodeAlta's own agent loop.
+projects have no runtime JSON-RPC dependency. `CodeAlta.Agent.Codex` is the native
+harness adapter; hosting registration follows in a separate phase. The existing
+`codex` provider still uses CodeAlta's own agent loop.
 
 The snapshot was exported from Codex CLI **0.162.1**, including experimental
 contracts. `CodexProtocol.Version` and `SchemaSha256` identify the compiled
@@ -12,9 +13,10 @@ snapshot. Dynamic tool registration requires the caller to set
 
 ## Generated surface
 
-- Twelve client requests: initialize, account/read, account/rateLimits/read,
+- Fifteen client requests: initialize, account/read, account/rateLimits/read,
   model/list, thread/start, thread/resume, thread/read, thread/unsubscribe,
-  thread/compact/start, turn/start, turn/steer and turn/interrupt.
+  thread/inject_items, thread/turns/list, thread/items/list, thread/compact/start,
+  turn/start, turn/steer and turn/interrupt.
 - The initialized client notification.
 - Six server request contracts: command/file approval, user input, MCP elicitation,
   additional permissions and dynamic tool calls.
@@ -28,10 +30,12 @@ Requests expose typed `ReplyAsync` and `RejectAsync`; a reply can be attempted
 only once, including when delivery fails.
 
 Tagged unions such as `UserInput` and `ThreadItem` use generated derived records.
-String enums use their original wire values. Eleven explicitly approved untagged
+String enums use their original wire values. Twelve explicitly approved untagged
 unions retain a `JsonElement` through generated converters: approval policies and
 command decisions, Codex error details, function-call output, MCP enum/primitive
-schemas, multi-agent mode and session/subagent source. Simple string variants
+schemas, multi-agent mode, session/subagent source and the history item cursor.
+The cursor can be an opaque string or an anchor object; callers preserve either
+wire shape through its generated converter. Simple string variants
 have named members such as `AskForApproval.Never` and
 `CommandExecutionApprovalDecision.Accept`. Open/schema-valued fields also retain
 JSON. The generator is specific to this selected protocol surface, not a general
@@ -78,9 +82,38 @@ can stop admission or the response wait; after a write starts its complete
 JSONL frame is sent or the connection closes. Cancellation of a client wait
 does not interrupt a Codex turn; use `TurnInterruptAsync` for that operation.
 
-The protocol client does not map CodeAlta sessions to Codex threads, execute
-CodeAlta tools, handle permissions, project events to the UI or register a
-provider. Those responsibilities belong to a subsequent harness adapter.
+## Native runtime adapter
+
+`CodeAlta.Agent.Codex` starts one owned app-server connection per CodeAlta session.
+The native reader drains independently of the CodeAlta segment consumer. Native
+coding tool calls are projected as owned wait-only definitions; they cannot fall
+back to a registered CodeAlta tool. Text, reasoning, plans, diffs, command output,
+usage and terminal outcomes retain native thread/turn/item identities.
+
+A new native binding gives prior CodeAlta history as quoted context once, without
+executing historical calls. Subsequent turns send incremental user input. A
+changed history prefix creates a new binding. Input attempts are checkpointed
+before turn/start; an ambiguous acknowledgement prevents automatic repetition.
+Binding fingerprints use canonical history, so ordinary image pruning in the
+provider view does not discard a valid thread. Cancellation or failure during a
+native tool wait joins interruption and connection cleanup before the run ends.
+
+CodeAlta's system and developer context is passed as native developerInstructions,
+without replacing Codex baseInstructions. Changed instruction generations require
+a process restart and cold thread/resume; an idle loaded thread cannot apply them.
+Native configuration therefore restores canonical instructions during compaction.
+Injected developer messages are not used as durable instruction updates.
+
+The adapter exposes an acknowledged checkpoint hook in AgentSession. Provider
+state is persisted before native effects are allowed to proceed. Its replay policy
+preserves pending external calls for later reconciliation rather than synthesizing
+an observed failure. Other providers retain their existing replay behavior.
+Native window usage remains authoritative when compaction reduces the context;
+the previous larger local estimate cannot overwrite that reduced snapshot.
+
+This phase does not register the provider or enable the CodeAlta tool/interaction
+bridge. Native requests that need that bridge fail closed. Controls, recovery,
+native child attachments and Desktop registration follow in later phases.
 
 ## Regeneration
 

@@ -32,6 +32,7 @@
     <Project Path="CodeAlta.Codex/CodeAlta.Codex.csproj" />
     <Project Path="CodeAlta.Agent.Anthropic/CodeAlta.Agent.Anthropic.csproj" />
     <Project Path="CodeAlta.Agent.Claude/CodeAlta.Agent.Claude.csproj" />
+    <Project Path="CodeAlta.Agent.Codex/CodeAlta.Agent.Codex.csproj" />
     <Project Path="CodeAlta.Agent.Copilot/CodeAlta.Agent.Copilot.csproj" />
     <Project Path="CodeAlta.Agent.Xai/CodeAlta.Agent.Xai.csproj" />
     <Project Path="CodeAlta.Agent.GoogleGenAI/CodeAlta.Agent.GoogleGenAI.csproj" />
@@ -56,6 +57,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="CodeAlta.Codex.Tests/CodeAlta.Codex.Tests.csproj" />
+    <Project Path="CodeAlta.Agent.Codex.Tests/CodeAlta.Agent.Codex.Tests.csproj" />
     <Project Path="CodeAlta.Desktop.Tests/CodeAlta.Desktop.Tests.csproj" />
     <Project Path="CodeAlta.Catalog.Tests/CodeAlta.Catalog.Tests.csproj" />
     <Project Path="CodeAlta.Hosting.Tests/CodeAlta.Hosting.Tests.csproj" />

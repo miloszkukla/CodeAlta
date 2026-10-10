@@ -3599,6 +3599,25 @@ public enum ThreadHistoryMode
     Paginated,
 }
 
+/// <summary>Generated ThreadInjectItemsParams contract.</summary>
+public sealed record ThreadInjectItemsParams
+{
+    /// <summary>The items field.</summary>
+    [JsonPropertyName("items")]
+    public required JsonElement[] Items { get; init; }
+    /// <summary>The threadId field.</summary>
+    [JsonPropertyName("threadId")]
+    public required string ThreadId { get; init; }
+}
+
+/// <summary>Generated ThreadInjectItemsResponse contract.</summary>
+public sealed record ThreadInjectItemsResponse
+{
+    /// <summary>Open object fields retained without interpretation.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+}
+
 /// <summary>Generated ThreadItem contract.</summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(ThreadItem.UserMessageThreadItem), "userMessage")]
@@ -3971,6 +3990,88 @@ public abstract record ThreadItem
         [JsonPropertyName("id")]
         public required string Id { get; init; }
     }
+}
+
+/// <summary>Generated ThreadItemEntry contract.</summary>
+public sealed record ThreadItemEntry
+{
+    /// <summary>The completedAtMs field.</summary>
+    [JsonPropertyName("completedAtMs")]
+    public long? CompletedAtMs { get; init; }
+    /// <summary>The item field.</summary>
+    [JsonPropertyName("item")]
+    public required ThreadItem Item { get; init; }
+    /// <summary>The startedAtMs field.</summary>
+    [JsonPropertyName("startedAtMs")]
+    public long? StartedAtMs { get; init; }
+    /// <summary>The turnId field.</summary>
+    [JsonPropertyName("turnId")]
+    public required string TurnId { get; init; }
+}
+
+/// <summary>Generated ThreadItemsListAnchor contract.</summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(ThreadItemsListAnchor.ItemThreadItemsListAnchor), "item")]
+public abstract record ThreadItemsListAnchor
+{
+    /// <summary>The ItemThreadItemsListAnchor variant.</summary>
+    public sealed record ItemThreadItemsListAnchor : ThreadItemsListAnchor
+    {
+        /// <summary>The itemId field.</summary>
+        [JsonPropertyName("itemId")]
+        public required string ItemId { get; init; }
+    }
+}
+
+/// <summary>Generated ThreadItemsListCursor contract.</summary>
+/// <param name="Value">The original untagged JSON value.</param>
+[JsonConverter(typeof(ThreadItemsListCursorJsonConverter))]
+public readonly record struct ThreadItemsListCursor(JsonElement Value)
+{
+}
+
+internal sealed class ThreadItemsListCursorJsonConverter : JsonConverter<ThreadItemsListCursor>
+{
+    public override ThreadItemsListCursor Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        return new(document.RootElement.Clone());
+    }
+    public override void Write(Utf8JsonWriter writer, ThreadItemsListCursor value, JsonSerializerOptions options) => value.Value.WriteTo(writer);
+}
+
+/// <summary>Generated ThreadItemsListParams contract.</summary>
+public sealed record ThreadItemsListParams
+{
+    /// <summary>The cursor field.</summary>
+    [JsonPropertyName("cursor")]
+    public ThreadItemsListCursor? Cursor { get; init; }
+    /// <summary>The limit field.</summary>
+    [JsonPropertyName("limit")]
+    public uint? Limit { get; init; }
+    /// <summary>The sortDirection field.</summary>
+    [JsonPropertyName("sortDirection")]
+    public SortDirection? SortDirection { get; init; }
+    /// <summary>The threadId field.</summary>
+    [JsonPropertyName("threadId")]
+    public required string ThreadId { get; init; }
+    /// <summary>The turnId field.</summary>
+    [JsonPropertyName("turnId")]
+    public string? TurnId { get; init; }
+}
+
+/// <summary>Generated ThreadItemsListResponse contract.</summary>
+public sealed record ThreadItemsListResponse
+{
+    /// <summary>The backwardsCursor field.</summary>
+    [JsonPropertyName("backwardsCursor")]
+    public string? BackwardsCursor { get; init; }
+    /// <summary>The data field.</summary>
+    [JsonPropertyName("data")]
+    public required ThreadItemEntry[] Data { get; init; }
+    /// <summary>The nextCursor field.</summary>
+    [JsonPropertyName("nextCursor")]
+    public string? NextCursor { get; init; }
 }
 
 /// <summary>Generated ThreadReadParams contract.</summary>
@@ -4370,6 +4471,40 @@ public sealed record ThreadTokenUsageUpdatedNotification
     /// <summary>The turnId field.</summary>
     [JsonPropertyName("turnId")]
     public required string TurnId { get; init; }
+}
+
+/// <summary>Generated ThreadTurnsListParams contract.</summary>
+public sealed record ThreadTurnsListParams
+{
+    /// <summary>The cursor field.</summary>
+    [JsonPropertyName("cursor")]
+    public string? Cursor { get; init; }
+    /// <summary>The itemsView field.</summary>
+    [JsonPropertyName("itemsView")]
+    public TurnItemsView? ItemsView { get; init; }
+    /// <summary>The limit field.</summary>
+    [JsonPropertyName("limit")]
+    public uint? Limit { get; init; }
+    /// <summary>The sortDirection field.</summary>
+    [JsonPropertyName("sortDirection")]
+    public SortDirection? SortDirection { get; init; }
+    /// <summary>The threadId field.</summary>
+    [JsonPropertyName("threadId")]
+    public required string ThreadId { get; init; }
+}
+
+/// <summary>Generated ThreadTurnsListResponse contract.</summary>
+public sealed record ThreadTurnsListResponse
+{
+    /// <summary>The backwardsCursor field.</summary>
+    [JsonPropertyName("backwardsCursor")]
+    public string? BackwardsCursor { get; init; }
+    /// <summary>The data field.</summary>
+    [JsonPropertyName("data")]
+    public required Turn[] Data { get; init; }
+    /// <summary>The nextCursor field.</summary>
+    [JsonPropertyName("nextCursor")]
+    public string? NextCursor { get; init; }
 }
 
 /// <summary>Generated ThreadUnsubscribeParams contract.</summary>

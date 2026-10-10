@@ -1,0 +1,221 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using CodeAlta.Codex;
+
+namespace CodeAlta.Agent.Codex.Tests;
+
+internal sealed class ScriptedCodexFactory : IAsyncDisposable
+{
+    internal List<ScriptedCodexServer> Connections { get; } = [];
+    internal List<CodexProcessOptions> ProcessOptions { get; } = [];
+    internal Action<ScriptedCodexServer>? Configure { get; set; }
+
+    internal CodexModelProviderRuntimeOptions CreateOptions(bool enabled = true, string? include = null, string? single = null, string? codexHome = null) => new()
+    {
+        ProviderKey = "codex-server",
+        Command = Environment.ProcessPath!,
+        DefaultModelId = "test-model",
+        IsEnabled = enabled,
+        ModelsIncludeRegex = include,
+        SingleModelId = single,
+        CodexHome = codexHome,
+        ControlTimeout = TimeSpan.FromSeconds(2),
+        Connect = ConnectAsync,
+    };
+
+    private Task<CodexClient> ConnectAsync(CodexProcessOptions options, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var server = new ScriptedCodexServer($"thread-{Connections.Count + 1}");
+        Configure?.Invoke(server);
+        Connections.Add(server);
+        ProcessOptions.Add(options);
+        return Task.FromResult(server.Client);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var connection in Connections) await connection.DisposeAsync();
+    }
+}
+
+internal sealed class ScriptedCodexServer : IAsyncDisposable
+{
+    private readonly FrameStream _serverOutput = new();
+    private readonly FrameStream _serverInput = new();
+    private readonly StreamReader _requests;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Task _reader;
+    private int _turn;
+    internal ConcurrentQueue<JsonElement> Frames { get; } = new();
+    internal CodexClient Client { get; }
+    internal string ThreadId { get; set; }
+    internal bool CanAcceptDirectInput { get; set; } = true;
+    internal bool RequiresOpenaiAuth { get; set; }
+    internal bool HasAccount { get; set; }
+    internal Func<ScriptedCodexServer, JsonElement, string, Task>? OnTurn { get; set; }
+    internal Func<ScriptedCodexServer, JsonElement, Task<bool>>? OnRequest { get; set; }
+    internal TaskCompletionSource TurnStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource Interrupted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal ScriptedCodexServer(string threadId)
+    {
+        ThreadId = threadId;
+        Client = new(_serverOutput, _serverInput, new() { LeaveOpen = true, RequestTimeout = TimeSpan.FromSeconds(2) });
+        _requests = new(_serverInput, Encoding.UTF8, leaveOpen: true);
+        _reader = ReadAsync();
+    }
+
+    internal JsonElement[] Requests(string method) => Frames.Where(frame => frame.TryGetProperty("method", out var value) && value.GetString() == method).ToArray();
+
+    private async Task ReadAsync()
+    {
+        try
+        {
+            while (await _requests.ReadLineAsync(_lifetime.Token) is { } line)
+            {
+                using var document = JsonDocument.Parse(line);
+                var frame = document.RootElement.Clone();
+                Frames.Enqueue(frame);
+                if (!frame.TryGetProperty("method", out var methodValue)) continue;
+                if (OnRequest is { } handler && await handler(this, frame)) continue;
+                switch (methodValue.GetString())
+                {
+                    case "thread/start":
+                    case "thread/resume":
+                        if (methodValue.GetString() == "thread/resume") ThreadId = frame.GetProperty("params").GetProperty("threadId").GetString()!;
+                        await ReplyAsync(frame, ThreadResponse());
+                        break;
+                    case "turn/start":
+                        var turnId = $"turn-{++_turn}";
+                        await ReplyAsync(frame, new JsonObject { ["turn"] = new JsonObject { ["id"] = turnId, ["status"] = "inProgress", ["items"] = new JsonArray() } });
+                        TurnStarted.TrySetResult();
+                        if (OnTurn is { } turn) await turn(this, frame, turnId);
+                        else await TextTurnAsync(turnId, "answer");
+                        break;
+                    case "turn/interrupt":
+                        await ReplyAsync(frame, new JsonObject());
+                        Interrupted.TrySetResult();
+                        break;
+                    case "account/read":
+                        await ReplyAsync(frame, new JsonObject
+                        {
+                            ["requiresOpenaiAuth"] = RequiresOpenaiAuth,
+                            ["account"] = HasAccount ? new JsonObject { ["type"] = "apiKey" } : null,
+                        });
+                        break;
+                    case "model/list":
+                        await ReplyAsync(frame, new JsonObject { ["data"] = new JsonArray(Model("test-model")), ["nextCursor"] = null });
+                        break;
+                    default:
+                        await ErrorAsync(frame, -32601, "Unscripted method");
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (_lifetime.IsCancellationRequested) { }
+    }
+
+    private JsonObject ThreadResponse()
+    {
+        var response = JsonNode.Parse("""
+            {"model":"test-model","modelProvider":"openai","cwd":"/workspace","approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"thread":{"id":"thread","sessionId":"session","cliVersion":"0.162.1","modelProvider":"openai","cwd":"/workspace","createdAt":100,"updatedAt":101,"ephemeral":false,"preview":"","projectId":null,"source":"appServer","status":{"type":"idle"},"turns":[]}}
+            """)!.AsObject();
+        response["thread"]!["id"] = ThreadId;
+        response["thread"]!["canAcceptDirectInput"] = CanAcceptDirectInput;
+        return response;
+    }
+
+    internal static JsonObject Model(string id, bool hidden = false) => new()
+    {
+        ["id"] = id,
+        ["model"] = id,
+        ["displayName"] = "Display " + id,
+        ["description"] = "Scripted model",
+        ["defaultReasoningEffort"] = "high",
+        ["hidden"] = hidden,
+        ["isDefault"] = false,
+        ["supportedReasoningEfforts"] = new JsonArray(new JsonObject { ["reasoningEffort"] = "high", ["description"] = "More reasoning" }),
+    };
+
+    internal Task ReplyAsync(JsonElement request, JsonNode result) => SendAsync(new JsonObject { ["id"] = JsonNode.Parse(request.GetProperty("id").GetRawText()), ["result"] = result });
+    internal Task ErrorAsync(JsonElement request, long code, string message) => SendAsync(new JsonObject
+    {
+        ["id"] = JsonNode.Parse(request.GetProperty("id").GetRawText()),
+        ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
+    });
+    internal Task NotifyAsync(string method, JsonObject parameters) => SendAsync(new JsonObject { ["method"] = method, ["params"] = parameters });
+    internal Task SendAsync(JsonObject frame) => _serverOutput.WriteAsync(Encoding.UTF8.GetBytes(frame.ToJsonString() + "\n")).AsTask();
+
+    internal async Task TextTurnAsync(string turnId, string text)
+    {
+        await ItemAsync("item/completed", turnId, new JsonObject { ["type"] = "agentMessage", ["id"] = "answer-" + turnId, ["text"] = text, ["phase"] = "final_answer" });
+        await CompleteAsync(turnId);
+    }
+
+    internal Task ItemAsync(string method, string turnId, JsonObject item, string? threadId = null) => NotifyAsync(method, new JsonObject
+    {
+        ["threadId"] = threadId ?? ThreadId, ["turnId"] = turnId, ["item"] = item,
+        [method == "item/started" ? "startedAtMs" : "completedAtMs"] = 100L,
+    });
+    internal static JsonObject Command(string id, string status, string output = "") => new()
+    {
+        ["type"] = "commandExecution", ["id"] = id, ["command"] = "synthetic-command " + id,
+        ["cwd"] = "/workspace", ["commandActions"] = new JsonArray(), ["status"] = status, ["aggregatedOutput"] = output,
+    };
+    internal Task CompleteAsync(string turnId, string status = "completed", string? error = null, string? threadId = null) => NotifyAsync("turn/completed", new JsonObject
+    {
+        ["threadId"] = threadId ?? ThreadId,
+        ["turn"] = new JsonObject { ["id"] = turnId, ["status"] = status, ["items"] = new JsonArray(),
+            ["error"] = error is null ? null : new JsonObject { ["message"] = error, ["codexErrorInfo"] = null, ["additionalDetails"] = null } },
+    });
+    internal void Disconnect() => _serverOutput.Complete();
+    public async ValueTask DisposeAsync()
+    {
+        await Client.DisposeAsync();
+        await _lifetime.CancelAsync();
+        _serverOutput.Complete();
+        _serverInput.Complete();
+        await _reader;
+        _requests.Dispose();
+        _lifetime.Dispose();
+    }
+
+    private sealed class FrameStream : Stream
+    {
+        private readonly Channel<byte[]> _buffers = Channel.CreateUnbounded<byte[]>();
+        private byte[]? _current;
+        private int _offset;
+        internal void Complete() => _buffers.Writer.TryComplete();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (buffer.Length == 0) return 0;
+            while (_current is null || _offset == _current.Length)
+            {
+                if (!await _buffers.Reader.WaitToReadAsync(cancellationToken)) return 0;
+                if (!_buffers.Reader.TryRead(out _current)) continue;
+                _offset = 0;
+            }
+            var count = Math.Min(buffer.Length, _current.Length - _offset);
+            _current.AsMemory(_offset, count).CopyTo(buffer);
+            _offset += count;
+            return count;
+        }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => _buffers.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
+        public override bool CanRead => true;
+        public override bool CanWrite => true;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+        public override void Write(byte[] buffer, int offset, int count) => WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}

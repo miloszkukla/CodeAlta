@@ -63,7 +63,7 @@ public sealed class CodexProtocolTests
             Assert.AreEqual(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "protocol.json")), File.ReadAllText(first));
             using var imported = JsonDocument.Parse(File.ReadAllText(first));
             Assert.IsFalse(imported.RootElement.GetProperty("definitions").TryGetProperty("UnusedDefinition", out _));
-            Assert.AreEqual(45, imported.RootElement.GetProperty("methods").GetArrayLength());
+            Assert.AreEqual(48, imported.RootElement.GetProperty("methods").GetArrayLength());
         }
         finally { Directory.Delete(path, recursive: true); }
     }
@@ -265,6 +265,17 @@ public sealed class CodexProtocolTests
         Assert.ThrowsExactly<JsonException>(() => Deserialize<CodexRequestId>("null"));
         Assert.ThrowsExactly<JsonException>(() => Deserialize<CodexRequestId>("1.5"));
         Assert.ThrowsExactly<JsonException>(() => Deserialize<CodexRequestId>("9223372036854775808"));
+    }
+
+    [TestMethod]
+    [DataRow("\"opaque-cursor\"")]
+    [DataRow("{\"type\":\"item\",\"itemId\":\"item-1\"}")]
+    public void HistoryItemCursors_PreserveOpaqueAndAnchorWireShapes(string json)
+    {
+        var cursor = Deserialize<ThreadItemsListCursor>(json);
+        Assert.IsTrue(JsonElement.DeepEquals(JsonDocument.Parse(json).RootElement, JsonDocument.Parse(Serialize(cursor)).RootElement));
+        var request = new ThreadItemsListParams { ThreadId = "thread", TurnId = "turn", Cursor = cursor };
+        Assert.IsTrue(JsonElement.DeepEquals(JsonDocument.Parse(json).RootElement, JsonDocument.Parse(Serialize(request)).RootElement.GetProperty("cursor")));
     }
 
     private static T Deserialize<T>(string json) => JsonSerializer.Deserialize(json, Info<T>())!;

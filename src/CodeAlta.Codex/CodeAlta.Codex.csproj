@@ -7,5 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Codex.Tests" />
+    <InternalsVisibleTo Include="CodeAlta.Agent.Codex" />
+    <InternalsVisibleTo Include="CodeAlta.Agent.Codex.Tests" />
   </ItemGroup>
 </Project>

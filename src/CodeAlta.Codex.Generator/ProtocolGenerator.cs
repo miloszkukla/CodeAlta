@@ -8,7 +8,7 @@ namespace CodeAlta.Codex.Generator;
 
 internal sealed class ProtocolGenerator
 {
-    private static readonly FrozenSet<string> RawUnions = new[] { "AskForApproval", "CodexErrorInfo", "CommandExecutionApprovalDecision", "FunctionCallOutputBody", "McpElicitationEnumSchema", "McpElicitationMultiSelectEnumSchema", "McpElicitationPrimitiveSchema", "McpElicitationSingleSelectEnumSchema", "MultiAgentMode", "SessionSource", "SubAgentSource" }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> RawUnions = new[] { "AskForApproval", "CodexErrorInfo", "CommandExecutionApprovalDecision", "FunctionCallOutputBody", "McpElicitationEnumSchema", "McpElicitationMultiSelectEnumSchema", "McpElicitationPrimitiveSchema", "McpElicitationSingleSelectEnumSchema", "MultiAgentMode", "SessionSource", "SubAgentSource", "ThreadItemsListCursor" }.ToFrozenSet(StringComparer.Ordinal);
     private readonly JsonObject _schema;
     private readonly JsonObject _definitions;
     private readonly StringBuilder _types = new();
@@ -30,6 +30,9 @@ internal sealed class ProtocolGenerator
         ("ClientRequest", "thread/start", "ThreadStartResponse"),
         ("ClientRequest", "thread/resume", "ThreadResumeResponse"),
         ("ClientRequest", "thread/read", "ThreadReadResponse"),
+        ("ClientRequest", "thread/inject_items", "ThreadInjectItemsResponse"),
+        ("ClientRequest", "thread/turns/list", "ThreadTurnsListResponse"),
+        ("ClientRequest", "thread/items/list", "ThreadItemsListResponse"),
         ("ClientRequest", "thread/unsubscribe", "ThreadUnsubscribeResponse"),
         ("ClientRequest", "thread/compact/start", "ThreadCompactStartResponse"),
         ("ClientRequest", "turn/start", "TurnStartResponse"),

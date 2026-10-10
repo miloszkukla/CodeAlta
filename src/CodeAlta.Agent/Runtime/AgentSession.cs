@@ -127,7 +127,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         _summary = summary;
         _state = RebuildLoadedSkillsState(state, history);
         _history = [.. history];
-        _conversation = ReplayConversation(history, _state);
+        _conversation = ReplayConversation(history, _state, turnExecutor is not IAgentProviderReplayPolicy { PreservePendingToolCalls: true });
         _eventChannel = Channel.CreateUnbounded<AgentEvent>(new UnboundedChannelOptions
         {
             SingleReader = false,
@@ -1105,7 +1105,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         run.Release = new RunReleaseDecision(run);
         await run.Release.FinishAsync(
-            () => admitted && lifecycle is not null ? lifecycle.ClosingAsync(run.Id) : Task.CompletedTask,
+            async () =>
+            {
+                if (admitted && _turnExecutor is IAgentProviderRunLifetime providerLifetime)
+                    await providerLifetime.EndRunAsync(SessionId, run.Id).ConfigureAwait(false);
+                if (admitted && lifecycle is not null) await lifecycle.ClosingAsync(run.Id).ConfigureAwait(false);
+            },
             callerRegistration.DisposeAsync,
             async retain =>
             {
@@ -1390,6 +1395,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             // A run keeps the mode it started with; what runs outside one takes the current mode.
             PermissionMode = _activeRun is { } active && active.Id == runId ? active.PermissionMode : PermissionMode,
             Conversation = _toolImages.Resolve(conversation ?? CreateProviderConversation().Messages, modelInfo).ToArray(),
+            CanonicalConversation = conversation ?? _conversation.ToArray(),
             Tools = tools,
             CanUseProviderContinuation = _allowProviderContinuation,
             State = _state,
@@ -1399,6 +1405,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentInlineMediaPruneResult CreateProviderConversation()
     {
         var pruned = AgentMediaCompaction.PruneInlineImages(_conversation, ShouldPreserveInlineMediaForActiveRun);
+        if (_turnExecutor is IAgentProviderReplayPolicy { PreservePendingToolCalls: true }) return pruned;
         var recoverMissingToolResultsBeforeIndex = _activeRunConversationStartIndex ?? pruned.Messages.Count;
         var normalized = AgentConversationToolCallRecovery.NormalizeForReplay(
             pruned.Messages,
@@ -1411,7 +1418,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     // The usage of the last request says nothing of a conversation images were just taken out of, unless the
     // provider keeps the context: it still has them, and its count holds a prompt this session knows nothing of.
     private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
-        => providerConversation.PrunedImageCount > 0 && _turnExecutor is not IAgentProviderCompaction ? null : _state.Usage;
+        => providerConversation.PrunedImageCount > 0 && _turnExecutor is not IAgentProviderCompaction && _turnExecutor is not IAgentProviderNativeContext ? null : _state.Usage;
 
     private static AgentSessionUsage? CreateConversationUsageSnapshot(
         string? systemMessage,
@@ -1680,7 +1687,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _conversation.Add(response.AssistantMessage);
         }
         var providerConversation = CreateProviderConversation();
-        var effectiveUsage = CreateConversationUsageSnapshot(
+        var effectiveUsage = _turnExecutor is IAgentProviderNativeContext && response.Usage?.Window is { CurrentTokens: >= 0 } nativeWindow
+            ? AgentUsageFactory.AttachMessageCount(response.Usage with { Window = nativeWindow with { Label = "Active context window" } }, providerConversation.Messages.Count)
+            : CreateConversationUsageSnapshot(
             systemMessage,
             developerInstructions,
             modelInfo,
@@ -1790,6 +1799,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
         await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
         await _store.UpsertSessionAsync(_summary, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask CommitProviderCheckpointAsync(string nativeSessionId, JsonElement checkpoint, CancellationToken cancellationToken)
+    {
+        var candidate = _state with { ProviderSessionId = nativeSessionId, ProviderState = checkpoint, UpdatedAt = DateTimeOffset.UtcNow };
+        await _store.UpsertStateAsync(candidate, cancellationToken).ConfigureAwait(false);
+        _state = candidate;
     }
 
     private async ValueTask OnStreamingDeltaAsync(
@@ -2207,7 +2223,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         try
         {
             return await _turnExecutor.ExecuteTurnAsync(
-                    request,
+                    request with { CommitProviderCheckpoint = CommitProviderCheckpointAsync },
                     (delta, ct) => OnStreamingDeltaAsync(runId, delta, ct),
                     (update, ct) => OnSessionUpdateAsync(runId, update, ct),
                     cancellationToken)
@@ -2244,6 +2260,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 return await _turnExecutor.ExecuteTurnAsync(
                         request with
                         {
+                            CommitProviderCheckpoint = CommitProviderCheckpointAsync,
                             Conversation = _toolImages.Resolve(_conversation, request.ModelInfo).ToArray(),
                             State = _state,
                         },
@@ -3989,7 +4006,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
     private static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
-        AgentSessionState state)
+        AgentSessionState state, bool normalizeMissingResults = true)
     {
         var conversation = new List<AgentConversationMessage>();
         AgentCompactionCheckpoint? latestCheckpoint = null;
@@ -4088,7 +4105,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             }
         }
 
-        var normalized = AgentConversationToolCallRecovery.NormalizeForReplay(conversation);
+        var normalized = normalizeMissingResults ? AgentConversationToolCallRecovery.NormalizeForReplay(conversation) : conversation;
         return ReferenceEquals(normalized, conversation) ? conversation : [.. normalized];
     }
 

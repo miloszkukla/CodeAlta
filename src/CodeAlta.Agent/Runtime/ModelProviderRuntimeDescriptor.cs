@@ -93,6 +93,9 @@ public enum AgentTransportKind
     /// The Claude Code CLI, driven over its stream-json input and output.
     /// </summary>
     ClaudeCodeCli,
+
+    /// <summary>The Codex app-server, driven over its typed JSONL protocol.</summary>
+    CodexAppServer,
 }
 
 /// <summary>

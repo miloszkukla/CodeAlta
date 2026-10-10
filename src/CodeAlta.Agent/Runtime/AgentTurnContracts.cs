@@ -18,6 +18,21 @@ public interface IModelProviderModelCatalog
         CancellationToken cancellationToken = default);
 }
 
+// A provider with durable external outcomes must reconcile before missing results are synthesized.
+internal interface IAgentProviderReplayPolicy
+{
+    bool PreservePendingToolCalls { get; }
+}
+
+// The provider reports its authoritative context window, including native compaction.
+internal interface IAgentProviderNativeContext;
+
+// Native work remains owned across response segments and tool waits until the run is joined.
+internal interface IAgentProviderRunLifetime
+{
+    ValueTask EndRunAsync(string sessionId, AgentRunId runId);
+}
+
 internal interface IAgentProviderSessionCleanup
 {
     ValueTask DisposeProviderSessionAsync(string sessionId);
@@ -151,6 +166,12 @@ internal sealed class AgentTurnExecutionException : Exception
 /// </summary>
 public sealed record AgentTurnRequest
 {
+    // Acknowledged canonical state persistence, independent of best-effort streaming updates.
+    internal Func<string, JsonElement, CancellationToken, ValueTask>? CommitProviderCheckpoint { get; init; }
+
+    // Durable history identity must not depend on media pruning or provider-specific transformations.
+    internal IReadOnlyList<AgentConversationMessage>? CanonicalConversation { get; init; }
+
     /// <summary>
     /// Gets or initializes the configured provider descriptor.
     /// </summary>
