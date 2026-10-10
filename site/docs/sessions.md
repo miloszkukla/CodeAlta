@@ -58,9 +58,11 @@ If no provider run is active, CodeAlta falls back to a normal send. If the provi
 
 Press `Ctrl+F11`, use `/compact`, or click the compact button beside the provider/model/reasoning selectors to compact an idle started session. Manual compaction uses the session's current provider/model/reasoning configuration and emits visible start/completion notices in the timeline.
 
+With Codex App Server, this control requests native compaction and waits for observed completion. CodeAlta does not generate a local summary. Native developer instructions survive compaction and cold resume.
+
 Local compaction targets a smaller post-compaction context by default so long sessions can continue without immediately hitting the context limit.
 
-A compaction asks the model for a summary, and the provider bills that request like any other. CodeAlta counts it with the requests of the session: the details of the completion notice give what the summary used (input, cached input, output and, for Copilot, the cost in AI credits), and the [context usage](workspace.md#context-usage-popup) shows it as the last operation until the next request.
+A local compaction asks the model for a summary, and the provider bills that request like any other. CodeAlta counts it with the requests of the session: the details of the completion notice give what the summary used (input, cached input, output and, for Copilot, the cost in AI credits), and the [context usage](workspace.md#context-usage-popup) shows it as the last operation until the next request.
 
 ## Long instructions
 
@@ -112,13 +114,23 @@ In CodeAlta Desktop:
 - The sub-agents of a session are listed under it in the sidebar, and the session shows how many it started.
 - Click the arrow of a session to hide its sub-agents, and again to show them. CodeAlta keeps them hidden at the next start.
 - A session lists its 4 most recent sub-agents, and **Show more…** under them lists the others. **Settings > Appearance** sets that number.
-- A sub-agent is an ordinary session: open it to follow its work, or to write to it.
+- An ordinary CodeAlta sub-agent is editable: open it to follow its work, or to write to it. [Codex native child views](#codex-native-child-views) expose history and targeted controls.
 - What agents send each other is shown as an **Agent message**, in its own color: the prompt a sub-agent receives, and the answer it gives back. The message names the session it comes from. Click the name to open that session.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-sub-agents.webp" alt="A session with five sub-agents: four listed under it in the sidebar, Show more for the fifth, and the answers of two of them in its timeline" loading="lazy">
   <figcaption class="small text-secondary mt-2">The sub-agents of a session under it in the sidebar, <strong>Show more…</strong> for the fifth, and their answers as agent messages.</figcaption>
 </figure>
+
+## Codex native child views
+
+A Codex App Server root can use both Codex's native delegation and ordinary CodeAlta delegation through `alta`. A native descendant shares its original owner's app-server process and has a durable CodeAlta view with its own history, status, questions, usage, background output and targeted stop. It stays in the original catalog project even when its native working directory differs.
+
+Native child views have no prompt composer, steering, compaction or provider switching. Their parent controls native input. Ordinary CodeAlta delegates remain editable sessions and own separate runtimes, including when they also select Codex App Server.
+
+Reopening native work restores the parent before its children. A child whose original owner cannot be restored remains a journal view with unavailable live controls. Retiring or changing a parent attachment does not move its descendants or background commands to a replacement provider. Explicit owner shutdown cancels and joins retained work.
+
+A new native binding after provider transfer or history replacement receives prior conversation context once. Historical tools are not executed. A valid resumed binding sends only newly accepted input. If an input, tool effect or result delivery cannot be reconciled, history exposes the uncertain attempt and continuation is blocked instead of silently repeating it.
 
 ## Prompting for delegated work
 

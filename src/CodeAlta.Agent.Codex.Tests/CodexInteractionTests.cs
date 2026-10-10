@@ -56,6 +56,161 @@ public sealed class CodexInteractionTests
     }
 
     [TestMethod]
+    [DataRow("exec", AgentPermissionDecisionKind.AllowOnce, "accept")]
+    [DataRow("exec", AgentPermissionDecisionKind.AllowForSession, "acceptForSession")]
+    [DataRow("exec", AgentPermissionDecisionKind.Deny, "decline")]
+    [DataRow("exec", AgentPermissionDecisionKind.Cancel, "cancel")]
+    [DataRow("network", AgentPermissionDecisionKind.AllowOnce, "accept")]
+    [DataRow("network", AgentPermissionDecisionKind.AllowForSession, "acceptForSession")]
+    [DataRow("network", AgentPermissionDecisionKind.Deny, "decline")]
+    [DataRow("network", AgentPermissionDecisionKind.Cancel, "cancel")]
+    [DataRow("both", AgentPermissionDecisionKind.AllowOnce, "accept")]
+    public async Task OptionalPolicyProposals_PreserveOwnedPlainDecisionsWithoutApplyingAmendments(string proposal, AgentPermissionDecisionKind decision, string expected)
+    {
+        var callbacks = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (request, _) =>
+        {
+            Interlocked.Increment(ref callbacks);
+            Assert.IsInstanceOfType<AgentCommandPermissionRequest>(request);
+            Assert.AreEqual(fixture.Session!.SessionId, request.SessionId);
+            Assert.IsNotNull(request.RunId);
+            Assert.AreEqual("echo test", ((AgentCommandPermissionRequest)request).Command);
+            return Task.FromResult(new AgentPermissionDecision(decision));
+        };
+
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            AddPolicyProposals(request, proposal);
+            request["availableDecisions"] = new JsonArray("accept", "acceptForSession", "decline", "cancel", ExecAmendmentDecision(), NetworkAmendmentDecision());
+            return request;
+        });
+
+        Assert.AreEqual(1, callbacks, "An optional persistence proposal cannot suppress an available plain command decision.");
+        var result = reply.GetProperty("result");
+        Assert.AreEqual(1, result.EnumerateObject().Count());
+        Assert.AreEqual(JsonValueKind.String, result.GetProperty("decision").ValueKind, "A plain host decision must never authorize a native policy amendment.");
+        Assert.AreEqual(expected, result.GetProperty("decision").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("exec")]
+    [DataRow("network")]
+    public async Task ProposalOnlyCommandDecisions_CancelBeforeHostPrompting(string proposal)
+    {
+        var callbacks = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (_, _) => { Interlocked.Increment(ref callbacks); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); };
+
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            AddPolicyProposals(request, proposal);
+            request["availableDecisions"] = new JsonArray(proposal == "exec" ? ExecAmendmentDecision() : NetworkAmendmentDecision(), JsonValue.Create("cancel"));
+            return request;
+        });
+
+        Assert.AreEqual(0, callbacks);
+        Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("decision").GetString());
+    }
+
+    [TestMethod]
+    public async Task OptionalPolicyProposal_UnavailableHostDecisionStillCancelsWithoutAnAmendment()
+    {
+        var callbacks = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (_, _) => { Interlocked.Increment(ref callbacks); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowForSession)); };
+
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            AddPolicyProposals(request, "exec");
+            request["availableDecisions"] = new JsonArray("accept", "decline", "cancel", ExecAmendmentDecision());
+            return request;
+        });
+
+        Assert.AreEqual(1, callbacks);
+        Assert.AreEqual(JsonValueKind.String, reply.GetProperty("result").GetProperty("decision").ValueKind);
+        Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("decision").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("command", null)]
+    [DataRow("command", "")]
+    [DataRow("command", " ")]
+    [DataRow("cwd", null)]
+    [DataRow("cwd", "")]
+    [DataRow("cwd", " ")]
+    public async Task MissingCommandApprovalDetails_CancelBeforeHostPrompting(string field, string? value)
+    {
+        var callbacks = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (_, _) => { Interlocked.Increment(ref callbacks); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); };
+
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            if (value is null) request.Remove(field);
+            else request[field] = value;
+            request["availableDecisions"] = new JsonArray("accept", "decline", "cancel");
+            return request;
+        });
+
+        Assert.AreEqual(0, callbacks, "Incomplete native command approval details must not borrow the session workspace or prompt the host.");
+        Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("decision").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("additionalPermissions")]
+    [DataRow("networkApprovalContext")]
+    public async Task UnsupportedCommandApprovalContexts_CancelBeforeHostPrompting(string field)
+    {
+        var callbacks = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (_, _) => { Interlocked.Increment(ref callbacks); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); };
+
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            request[field] = JsonNode.Parse(field == "additionalPermissions"
+                ? """{"network":{"enabled":true}}"""
+                : """{"host":"example.invalid","protocol":"https"}""");
+            request["availableDecisions"] = new JsonArray("accept", "decline", "cancel");
+            return request;
+        });
+
+        Assert.AreEqual(0, callbacks);
+        Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("decision").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("empty")]
+    [DataRow("unknown")]
+    [DataRow("decline-only")]
+    public async Task CommandApprovalWithoutPlainAcceptance_CancelsBeforeHostPrompting(string choices)
+    {
+        var callbacks = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (_, _) => { Interlocked.Increment(ref callbacks); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); };
+
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            request["availableDecisions"] = choices switch
+            {
+                "empty" => new JsonArray(),
+                "unknown" => new JsonArray("unknown", "cancel"),
+                _ => new JsonArray("decline", "cancel"),
+            };
+            return request;
+        });
+
+        Assert.AreEqual(0, callbacks);
+        Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("decision").GetString());
+    }
+
+    [TestMethod]
     [DataRow("foreign-thread", "turn-1")]
     [DataRow("thread-1", "foreign-turn")]
     public async Task UnownedInteraction_DoesNotInvokeTheHost(string thread, string turn)
@@ -308,6 +463,13 @@ public sealed class CodexInteractionTests
         ["threadId"] = thread, ["turnId"] = turn, ["itemId"] = "item", ["startedAtMs"] = 100L,
         ["command"] = "echo test", ["cwd"] = "/workspace", ["grantRoot"] = "/workspace/grant", ["reason"] = "Test approval",
     };
+    private static void AddPolicyProposals(JsonObject request, string proposal)
+    {
+        if (proposal is "exec" or "both") request["proposedExecpolicyAmendment"] = new JsonArray("echo");
+        if (proposal is "network" or "both") request["proposedNetworkPolicyAmendments"] = new JsonArray(new JsonObject { ["host"] = "example.invalid", ["action"] = "allow" });
+    }
+    private static JsonObject ExecAmendmentDecision() => new() { ["acceptWithExecpolicyAmendment"] = new JsonObject { ["execpolicy_amendment"] = new JsonArray("echo") } };
+    private static JsonObject NetworkAmendmentDecision() => new() { ["applyNetworkPolicyAmendment"] = new JsonObject { ["network_policy_amendment"] = new JsonObject { ["host"] = "example.invalid", ["action"] = "allow" } } };
     private static JsonObject Questions(string thread, string turn, string questions) => new()
     {
         ["threadId"] = thread, ["turnId"] = turn, ["itemId"] = "question-item", ["isBlocking"] = true, ["questions"] = JsonNode.Parse(questions),

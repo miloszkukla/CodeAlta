@@ -121,7 +121,7 @@ public sealed class CodexPhase3AcknowledgementAndPollingTests
         Assert.AreEqual("owner shutdown", retained.Stage);
         Assert.IsInstanceOfType<CodexTurnExecutor>(retained.Dependencies);
         var owner = retained.InnerExceptions.OfType<AgentDependencyRetentionException>().Single();
-        Assert.AreEqual("background cleanup", owner.Stage);
+        Assert.AreEqual("native terminal shutdown", owner.Stage);
         Assert.AreSame(fixture.Attachment.Owner, owner.Dependencies);
         Assert.IsInstanceOfType<TimeoutException>(owner.InnerExceptions.Single());
         await fixture.Executor.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(3));

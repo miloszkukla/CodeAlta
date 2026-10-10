@@ -7,6 +7,8 @@ public sealed partial class CodexClient : IAsyncDisposable
 {
     private readonly CodexConnection _connection;
     private readonly CodexProcess? _process;
+    private readonly object _disposeGate = new();
+    private Task? _disposeTask;
 
     /// <summary>Connects supplied server-output and server-input streams; call InitializeAsync then NotifyInitializedAsync before other calls.</summary>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
@@ -28,6 +30,8 @@ public sealed partial class CodexClient : IAsyncDisposable
     /// <summary>Whether the protocol connection failed or was disposed; this does not acknowledge process termination.</summary>
     public bool IsClosed => _connection.IsClosed;
     internal int PendingCount => _connection.PendingCount;
+    internal int? OwnedProcessId => _process?.Id;
+    internal void CaptureOwnedDescendants() => _process?.CaptureOwnedDescendants();
 
     /// <summary>Starts an owned app-server process and completes initialize/initialized without starting a coding turn.</summary>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
@@ -36,6 +40,7 @@ public sealed partial class CodexClient : IAsyncDisposable
     /// <exception cref="CodexRpcException">Initialization is rejected.</exception>
     /// <exception cref="TimeoutException">Initialization exceeds its deadline.</exception>
     /// <exception cref="OperationCanceledException">Initialization is canceled.</exception>
+    /// <exception cref="AggregateException">Initialization fails and owned cleanup also fails.</exception>
     public static async Task<CodexClient> ConnectAsync(CodexProcessOptions processOptions, CodexClientOptions clientOptions, InitializeParams initialization, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(processOptions);
@@ -51,13 +56,30 @@ public sealed partial class CodexClient : IAsyncDisposable
             await client.NotifyInitializedAsync(cancellationToken).ConfigureAwait(false);
             return client;
         }
-        catch { await client.DisposeAsync().ConfigureAwait(false); throw; }
+        catch (Exception failure)
+        {
+            try { await client.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception cleanup) { throw new AggregateException("Codex initialization and owned cleanup failed.", failure, cleanup); }
+            throw;
+        }
     }
 
-    /// <summary>Closes the connection and terminates only the owned process, if any.</summary>
-    public async ValueTask DisposeAsync()
+    /// <summary>Terminates the owned process tree, if any, before closing its connection. Concurrent callers join the same cleanup.</summary>
+    /// <remarks>A failed owned process join retains its handles and connection; a later explicit disposal retries cleanup.</remarks>
+    /// <exception cref="IOException">Owned process cleanup cannot complete within its bounded joins.</exception>
+    public ValueTask DisposeAsync()
     {
-        try { await _connection.DisposeAsync().ConfigureAwait(false); }
-        finally { if (_process is not null) await _process.DisposeAsync().ConfigureAwait(false); }
+        lock (_disposeGate)
+        {
+            if (_disposeTask is null || _disposeTask.IsFaulted || _disposeTask.IsCanceled) _disposeTask = DisposeOwnedAsync();
+            return new(_disposeTask);
+        }
+    }
+    private async Task DisposeOwnedAsync()
+    {
+        // Closing stdin first lets the CLI exit and reparent native commands before the tree kill.
+        // A failed process join retains its handles and connection for an explicit cleanup retry.
+        if (_process is not null) await _process.DisposeAsync().ConfigureAwait(false);
+        await _connection.DisposeAsync().ConfigureAwait(false);
     }
 }

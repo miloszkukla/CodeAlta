@@ -102,12 +102,13 @@ public sealed class CodexAgentHubRetirementTests
 internal sealed class CodexAgentHubFixture : IAsyncDisposable
 {
     private readonly List<CodexModelProviderRuntime> _providers = [];
+    private FileSystemAgentSessionStore? _store;
     internal string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "codealta-codex-hub-" + Guid.NewGuid().ToString("N"));
     internal ScriptedCodexFactory Factory { get; } = new();
     internal CodexModelProviderRuntime Provider { get; }
     internal ModelProviderRegistry Registry { get; } = new();
     internal AgentHub Hub { get; }
-    internal FileSystemAgentSessionStore Store => new(new(Path));
+    internal FileSystemAgentSessionStore Store => _store ?? throw new InvalidOperationException("No native attachment has supplied its journal yet.");
     internal ScriptedCodexServer Server => Factory.Connections.Last();
     internal int HostExecutions { get; private set; }
     internal int ProviderRuntimeCount => _providers.Count;
@@ -142,6 +143,7 @@ internal sealed class CodexAgentHubFixture : IAsyncDisposable
             NativeChildren = nativeChildren,
             Tools = [CodexBridgeTests.Tool("codex_native", (_, _) => { HostExecutions++; return Task.FromResult(CodexBridgeTests.Result("must not execute")); })],
         });
+        _store ??= (FileSystemAgentSessionStore)((CodexTurnExecutor)_providers[^1].CreateTurnExecutor()).GetJournalStore(handle.SessionId);
         await Hub.RunAsync(handle.HandleId, new() { Input = AgentInput.Text("start owned background command") }).WaitAsync(TimeSpan.FromSeconds(3));
         return handle;
     }

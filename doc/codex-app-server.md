@@ -91,6 +91,11 @@ coding tool calls are projected as owned wait-only definitions; they cannot fall
 back to a registered CodeAlta tool. Text, reasoning, plans, diffs, command output,
 usage and terminal outcomes retain native thread/turn/item identities.
 
+During a fresh thread start, early native events are staged in a bounded FIFO.
+Routing, tools and interactions begin only after the root identity and its durable
+checkpoint are acknowledged. The gate wakes without requiring another native
+event; failed startup or overflow closes the connection before a coding turn.
+
 A new native binding gives prior CodeAlta history as quoted context once, without
 executing historical calls. Subsequent turns send incremental user input. A
 changed history prefix creates a new binding. Input attempts are checkpointed
@@ -132,8 +137,12 @@ Approvals, path/network grants and questions use the current owned run handlers.
 Their asynchronous waits do not block the native reader. Replies are checked
 against the current thread, turn and run before delivery. MCP scalar forms
 support strings, string enums, booleans and numbers with required-field and
-bound validation. URL forms, specialized schemas and richer command amendments
-that cannot be represented fully are explicitly canceled. Scalar numeric values
+bound validation. URL forms, specialized schemas and command requests requiring
+unsupported grants are explicitly canceled. Optional policy proposals do not block
+plain command approval when a supported choice is available; CodeAlta never applies
+the proposed amendment. Incomplete commands and proposal-only choices are canceled
+before prompting. Cancellation remains the safe fallback for malformed choices.
+Scalar numeric values
 retain their exact JSON representation; integer checks and bounds do not round
 through floating point. Numeric tokens over 256 characters or a scale outside
 plus/minus 1024 are unsupported. Stale, malformed and unsupported requests never
@@ -191,6 +200,25 @@ projection cannot advance an owner checkpoint's history revision. Instruction
 changes remain pending while retained work prevents a cold rebind. Explicit
 runtime shutdown cancels and joins owned work with bounded cleanup; a failure to
 join retains the dependencies and reports the failure.
+Before explicit owner shutdown cancels readers, the adapter verifies native
+descendant ancestry and drains each loaded thread's paginated terminal list.
+Failure to obtain or confirm that native cleanup retains the connection for an
+explicit retry. A native empty list acknowledges manager state, not OS exit.
+The owned client terminates processes before closing stdin, and concurrent
+disposal callers join the same cleanup.
+
+On Linux x64/arm64, ownership uses instance-held pidfds (Linux 5.3 or newer with
+accessible procfs and pidfd syscalls). Descendant censuses run while background
+terminals are observed, immediately before each native termination and before process disposal.
+They retain identities through wrapper exit and reparenting. Signals use the
+retained descriptors, never a recycled numeric PID. Captured descendants are
+terminated before their wrappers and CLI,
+and one bounded deadline observes their exit. Children that spawn and reparent
+between censuses cannot be established by this mechanism; it is not OS sandbox
+containment. Other platforms retain the existing process-tree termination path.
+Unsupported Linux ownership support fails visibly rather than signaling an
+unverified process.
+
 Transient background-list failures preserve observed tasks and leases and retry
 the read. Completed worker failures are reported after joined resources are
 released; only an unfinished worker deadline retains its dependencies.
@@ -302,6 +330,11 @@ and approvals, runtime status, background tasks and targeted stop controls.
 They have no direct composer, provider selector, steering or compaction control.
 Ordinary CodeAlta delegates retain their editable session controls. New UI
 behavior is confined to Desktop; the TUI uses the shared registered adapter.
+
+## Validation
+
+See [deterministic, live and Desktop evidence](codex-app-server-validation.md) for
+opt-in execution, profile ownership and environment limitations.
 
 ## Regeneration
 

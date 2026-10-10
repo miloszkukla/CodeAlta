@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -174,33 +175,43 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         _messages = Channel.CreateBounded<CodexServerMessage>(new BoundedChannelOptions(1024) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
         StartBackgroundProjection();
         _readerLifetime = new();
-        _reader = PumpAsync(_client, _messages, _readerLifetime.Token);
-        if (_binding is not null)
+        var startup = _binding is null ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        _reader = PumpAsync(_client, _messages, _readerLifetime.Token, startup: startup);
+        try
         {
-            var resumed = await _client.ThreadResumeAsync(new() { ThreadId = _binding.ThreadId, DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId }, token).ConfigureAwait(false);
-            if (resumed.Thread.CanAcceptDirectInput == false) throw new InvalidOperationException("A native child cannot be resumed as an independent CodeAlta session.");
-            if (resumed.Thread.Id != _binding.ThreadId) throw new IOException("Codex resumed another native thread.");
-            _binding = _binding with { InstructionsHash = hash, DeveloperInstructions = instructions, PendingInstructions = null };
+            if (_binding is not null)
+            {
+                var resumed = await _client.ThreadResumeAsync(new() { ThreadId = _binding.ThreadId, DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId }, token).ConfigureAwait(false);
+                if (resumed.Thread.CanAcceptDirectInput == false) throw new InvalidOperationException("A native child cannot be resumed as an independent CodeAlta session.");
+                if (resumed.Thread.Id != _binding.ThreadId) throw new IOException("Codex resumed another native thread.");
+                _binding = _binding with { InstructionsHash = hash, DeveloperInstructions = instructions, PendingInstructions = null };
+            }
+            else
+            {
+                var started = await _client.ThreadStartAsync(new() { DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId, DynamicTools = BridgeTools() }, token).ConfigureAwait(false);
+                var trailingUsers = request.Conversation.Reverse().TakeWhile(static message => message.Role == AgentConversationRole.User).Count();
+                var prior = canonical.Take(canonical.Count - trailingUsers).ToArray();
+                _binding = new() { OwnerId = OwnerId, ThreadId = started.Thread.Id, InstructionsHash = hash, DeveloperInstructions = instructions, HistoryHash = HistoryHash(prior), HistoryMessages = prior.Length,
+                    Users = request.Conversation.Count(static message => message.Role == AgentConversationRole.User) - trailingUsers };
+            }
+            await CheckpointAsync(request, token).ConfigureAwait(false);
+            if (startup is not null && !startup.TrySetResult()) await startup.Task.ConfigureAwait(false);
+            StartBackgroundMonitor();
+            await RestoreChildrenAsync(token).ConfigureAwait(false);
         }
-        else
+        finally
         {
-            var started = await _client.ThreadStartAsync(new() { DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId, DynamicTools = BridgeTools() }, token).ConfigureAwait(false);
-            var trailingUsers = request.Conversation.Reverse().TakeWhile(static message => message.Role == AgentConversationRole.User).Count();
-            var prior = canonical.Take(canonical.Count - trailingUsers).ToArray();
-            _binding = new() { OwnerId = OwnerId, ThreadId = started.Thread.Id, InstructionsHash = hash, DeveloperInstructions = instructions, HistoryHash = HistoryHash(prior), HistoryMessages = prior.Length,
-                Users = request.Conversation.Count(static message => message.Role == AgentConversationRole.User) - trailingUsers };
+            startup?.TrySetCanceled(token);
+            if (startup?.Task.IsFaulted == true) _ = startup.Task.Exception;
         }
-        await CheckpointAsync(request, token).ConfigureAwait(false);
-        StartBackgroundMonitor();
-        await RestoreChildrenAsync(token).ConfigureAwait(false);
     }
 
-    private async Task PumpAsync(CodexClient client, Channel<CodexServerMessage> messages, CancellationToken token, ChannelReader<CodexServerMessage>? input = null)
+    private async Task PumpAsync(CodexClient client, Channel<CodexServerMessage> messages, CancellationToken token, ChannelReader<CodexServerMessage>? input = null, TaskCompletionSource? startup = null)
     {
         Exception? failure = null;
         try
         {
-            await foreach (var message in (input ?? client.Messages).ReadAllAsync(token).ConfigureAwait(false))
+            await foreach (var message in ReadPumpMessagesAsync(input ?? client.Messages, startup?.Task, token).ConfigureAwait(false))
             {
                 if (RouteChild(message) || RoutePassiveRoot(message) || RouteRecoveredChildNotification(message)) continue;
                 switch (message)
@@ -246,9 +257,38 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         finally
         {
             failure ??= new OperationCanceledException("Codex session closed.");
+            startup?.TrySetException(failure);
             foreach (var tool in _nativeTools.Values) { tool.Completion.TrySetException(failure); tool.Output.Writer.TryComplete(failure); }
             messages.Writer.TryComplete(failure);
+            if (startup?.Task.IsCompletedSuccessfully == false) await client.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private static async IAsyncEnumerable<CodexServerMessage> ReadPumpMessagesAsync(ChannelReader<CodexServerMessage> reader, Task? startup, [EnumeratorCancellation] CancellationToken token)
+    {
+        if (startup is not null)
+        {
+            var staged = new Queue<CodexServerMessage>();
+            Task<bool>? available = null;
+            while (!startup.IsCompleted)
+            {
+                while (!startup.IsCompleted && reader.TryRead(out var message))
+                {
+                    if (staged.Count == 1024) throw new IOException("The Codex startup message buffer overflowed; execution stopped before binding.");
+                    staged.Enqueue(message);
+                }
+                if (startup.IsCompleted) break;
+                available ??= reader.WaitToReadAsync(token).AsTask();
+                if (await Task.WhenAny(startup, available).WaitAsync(token).ConfigureAwait(false) == startup) break;
+                if (!await available.ConfigureAwait(false)) throw new IOException("The Codex app-server disconnected before binding.");
+                available = null;
+            }
+            await startup.WaitAsync(token).ConfigureAwait(false);
+            while (staged.TryDequeue(out var message)) yield return message;
+            // Reuse the pending single-reader wait when the binding gate won the race.
+            if (available is not null && !await available.WaitAsync(token).ConfigureAwait(false)) yield break;
+        }
+        await foreach (var message in reader.ReadAllAsync(token).ConfigureAwait(false)) yield return message;
     }
 
     private async Task ObserveReplyAsync(Task<bool> reply, CodexServerMessage message, Channel<CodexServerMessage> messages)
@@ -505,6 +545,11 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         await _closeGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_root is null && Volatile.Read(ref _disposed) != 0)
+            {
+                if (_client?.IsClosed == false && Leases.HasRetainedWork) await StopOwnedTerminalsOnShutdownAsync().ConfigureAwait(false);
+                await _ownerLifetime.CancelAsync().ConfigureAwait(false);
+            }
             if (_backgroundLifetime is not null) await _backgroundLifetime.CancelAsync().ConfigureAwait(false);
             if (!preserveRun && _interactionLifetime is not null) await _interactionLifetime.CancelAsync().ConfigureAwait(false);
             if (_readerLifetime is not null) await _readerLifetime.CancelAsync().ConfigureAwait(false);
@@ -573,7 +618,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         Interlocked.Exchange(ref _disposed, 1);
         try
         {
-            await _ownerLifetime.CancelAsync().ConfigureAwait(false);
+            if (_root is not null) await _ownerLifetime.CancelAsync().ConfigureAwait(false);
             await CloseConnectionAsync().ConfigureAwait(false);
             if (_runFinished is { } finished) await JoinOwnedAsync(finished.Task, "run cleanup").ConfigureAwait(false);
             await JoinGateAsync(_turnGate, "turn cleanup").ConfigureAwait(false);

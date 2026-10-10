@@ -72,6 +72,7 @@ internal sealed partial class CodexSession
                 cursor = page.NextCursor;
                 if (cursor is not null && !cursors.Add(cursor)) throw new IOException("Codex repeated a background terminal cursor.");
             } while (cursor is not null);
+            if (terminals.Count != 0) client.CaptureOwnedDescendants();
             Action<IReadOnlyList<AgentBackgroundTask>, IReadOnlyList<AgentBackgroundTaskEnd>>? notify;
             AgentBackgroundTask[] tasks;
             AgentBackgroundTaskEnd[] ended;
@@ -125,6 +126,79 @@ internal sealed partial class CodexSession
         return new(task.TaskId, task.ToolCallId, outcome, summary);
     }
 
+    private async Task StopOwnedTerminalsOnShutdownAsync()
+    {
+        if (_root is not null || _client is not { } client || _binding is not { } binding) return;
+        using var deadline = new CancellationTokenSource(options.ControlTimeout);
+        var token = deadline.Token;
+        try
+        {
+            // Native termination can remove wrappers and reparent their children before CLI disposal.
+            client.CaptureOwnedDescendants();
+            await _backgroundQueryGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var root = (await client.ThreadReadAsync(new() { ThreadId = binding.ThreadId }, token).ConfigureAwait(false)).Thread;
+                if (root.Id != binding.ThreadId || root.CanAcceptDirectInput == false) throw new IOException("The shutdown root no longer matches its native owner.");
+                var threads = new Dictionary<string, CodeAlta.Codex.Thread>(StringComparer.Ordinal) { [root.Id] = root };
+                string? cursor = null;
+                var cursors = new HashSet<string>(StringComparer.Ordinal);
+                do
+                {
+                    var page = await client.ThreadListAsync(new() { AncestorThreadId = root.Id, Cursor = cursor, Limit = 100 }, token).ConfigureAwait(false);
+                    foreach (var child in page.Data)
+                    {
+                        if (child.CanAcceptDirectInput != false || child.SessionId != root.SessionId) continue;
+                        await VerifyAncestryAsync(child, root, token).ConfigureAwait(false);
+                        threads[child.Id] = child;
+                        if (threads.Count > 129) throw new IOException("Too many owned native descendants during shutdown.");
+                    }
+                    cursor = page.NextCursor;
+                    if (cursor is not null && !cursors.Add(cursor)) throw new IOException("Codex repeated a shutdown descendant cursor.");
+                } while (cursor is not null);
+                foreach (var id in binding.Children.Select(child => child.ThreadId).Concat(_children.Values.Where(route => route.Verified).Select(route => route.ThreadId)).Distinct(StringComparer.Ordinal))
+                {
+                    if (threads.ContainsKey(id)) continue;
+                    var child = (await client.ThreadReadAsync(new() { ThreadId = id }, token).ConfigureAwait(false)).Thread;
+                    if (child.Id != id) throw new IOException("Codex read another native shutdown descendant.");
+                    await VerifyAncestryAsync(child, root, token).ConfigureAwait(false);
+                    threads.Add(id, child);
+                }
+                foreach (var thread in threads.Values)
+                {
+                    if (thread.Status is ThreadStatus.NotLoadedThreadStatus) continue;
+                    while (true)
+                    {
+                        var processes = new HashSet<string>(StringComparer.Ordinal);
+                        cursor = null;
+                        cursors.Clear();
+                        do
+                        {
+                            var page = await client.ThreadBackgroundTerminalsListAsync(new() { ThreadId = thread.Id, Cursor = cursor, Limit = 100 }, token).ConfigureAwait(false);
+                            foreach (var terminal in page.Data) processes.Add(terminal.ProcessId);
+                            cursor = page.NextCursor;
+                            if (cursor is not null && !cursors.Add(cursor)) throw new IOException("Codex repeated a shutdown terminal cursor.");
+                        } while (cursor is not null);
+                        if (processes.Count == 0) break;
+                        foreach (var process in processes)
+                        {
+                            client.CaptureOwnedDescendants();
+                            await client.ThreadBackgroundTerminalsTerminateAsync(new() { ThreadId = thread.Id, ProcessId = process }, token).ConfigureAwait(false);
+                        }
+                        // A false termination response can race a normal exit; the fresh list is authoritative.
+                        await Task.Delay(25, token).ConfigureAwait(false);
+                    }
+                }
+            }
+            finally { _backgroundQueryGate.Release(); }
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
+        {
+            throw new AgentDependencyRetentionException(sessionId, "native terminal shutdown", [new TimeoutException("Owned native terminal cleanup exceeded its deadline.", ex)], this);
+        }
+        catch (Exception ex) { throw new AgentDependencyRetentionException(sessionId, "native terminal shutdown", [ex], this); }
+    }
+
     internal async Task<bool> StopBackgroundTaskAsync(string taskId, CancellationToken token)
     {
         using var operation = Leases.Acquire(CodexOwnerLeases.Kind.Operation);
@@ -139,6 +213,7 @@ internal sealed partial class CodexSession
         try
         {
             if (!BackgroundTasks.Any(task => task.TaskId == taskId)) return false;
+            client.CaptureOwnedDescendants();
             var response = await client.ThreadBackgroundTerminalsTerminateAsync(new() { ThreadId = binding.ThreadId, ProcessId = taskId[prefix.Length..] }, token).ConfigureAwait(false);
             terminated = response.Terminated;
             if (terminated) { lock (_backgroundGate) _stoppedBackground.Add(taskId); }

@@ -18,9 +18,11 @@ public sealed record CodexProcessOptions
 internal sealed class CodexProcess : IAsyncDisposable
 {
     private readonly Process _process;
+    private readonly CodexLinuxProcessTree? _linuxTree;
     private readonly CancellationTokenSource _drainLifetime = new();
     private readonly Task _drain;
-    private int _disposed;
+    private readonly object _disposeGate = new();
+    private Task? _disposeTask;
 
     internal CodexProcess(CodexProcessOptions options)
     {
@@ -36,33 +38,61 @@ internal sealed class CodexProcess : IAsyncDisposable
         if (options.WorkingDirectory is not null) start.WorkingDirectory = options.WorkingDirectory;
         if (options.CodexHome is not null) start.Environment["CODEX_HOME"] = options.CodexHome;
         _process = new Process { StartInfo = start };
-        try { if (!_process.Start()) throw new IOException("The Codex app-server could not be started."); }
-        catch (Exception ex) { _process.Dispose(); _drainLifetime.Dispose(); throw new IOException("The Codex app-server could not be started.", ex); }
+        try
+        {
+            if (OperatingSystem.IsLinux()) CodexLinuxProcessTree.ValidateSupport();
+            if (!_process.Start()) throw new IOException("The Codex app-server could not be started.");
+            if (OperatingSystem.IsLinux()) _linuxTree = new(_process.Id);
+        }
+        catch (Exception ex)
+        {
+            try { if (_process.Id != 0 && !_process.HasExited) _process.Kill(entireProcessTree: true); }
+            catch (Exception cleanup) when (cleanup is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            _process.Dispose(); _drainLifetime.Dispose(); throw new IOException("The Codex app-server could not be started.", ex);
+        }
         _drain = DrainAsync();
     }
     internal Stream Output => _process.StandardOutput.BaseStream;
     internal Stream Input => _process.StandardInput.BaseStream;
+    internal int Id => _process.Id;
+    internal void CaptureOwnedDescendants() => _linuxTree?.CaptureDescendants();
     private async Task DrainAsync()
     {
         var buffer = new char[2048];
         try { while (await _process.StandardError.ReadAsync(buffer, _drainLifetime.Token).ConfigureAwait(false) != 0) { } }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException) { }
     }
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        lock (_disposeGate)
+        {
+            if (_disposeTask is null || _disposeTask.IsFaulted || _disposeTask.IsCanceled) _disposeTask = DisposeOwnedAsync();
+            return new(_disposeTask);
+        }
+    }
+    private async Task DisposeOwnedAsync()
+    {
+        var failures = new List<Exception>();
         try
         {
-            if (!_process.HasExited) _process.Kill(entireProcessTree: true);
-            await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            if (_linuxTree is not null)
+            {
+                try { _linuxTree.CaptureDescendants(); }
+                catch (IOException ex) { failures.Add(ex); }
+                await _linuxTree.TerminateAsync().ConfigureAwait(false);
+            }
+            else if (!_process.HasExited) _process.Kill(entireProcessTree: true);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException) { }
-        finally
-        {
-            await _drainLifetime.CancelAsync().ConfigureAwait(false);
-            await _drain.ConfigureAwait(false);
-            _process.Dispose();
-            _drainLifetime.Dispose();
-        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException or AggregateException or IOException) { failures.Add(ex); }
+        // Join the root independently even when a descendant signal or observation failed.
+        try { await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch (Exception ex) { failures.Add(ex); }
+        if (failures.Count != 0) throw new IOException("The owned Codex process cleanup did not complete successfully.", new AggregateException(failures));
+        await _drainLifetime.CancelAsync().ConfigureAwait(false);
+        try { await _drain.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch (Exception ex) { throw new IOException("The owned Codex stderr reader did not join.", ex); }
+        _process.Dispose();
+        _linuxTree?.Dispose();
+        _drainLifetime.Dispose();
     }
 }

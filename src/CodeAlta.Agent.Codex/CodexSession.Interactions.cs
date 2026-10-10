@@ -53,7 +53,8 @@ internal sealed partial class CodexSession
         var p = request.Parameters;
         return InteractionAsync(request, p.ThreadId, p.TurnId, async (run, ct) =>
         {
-            if (p.AdditionalPermissions is not null || p.NetworkApprovalContext is not null || p.ProposedExecpolicyAmendment is { Length: > 0 } || p.ProposedNetworkPolicyAmendments is { Length: > 0 })
+            if (p.AdditionalPermissions is not null || p.NetworkApprovalContext is not null || string.IsNullOrWhiteSpace(p.Command) || string.IsNullOrWhiteSpace(p.Cwd) ||
+                p.AvailableDecisions is { } offered && !offered.Any(static value => value.Value.ValueKind == JsonValueKind.String && value.Value.GetString() is "accept" or "acceptForSession"))
                 return new() { Decision = CommandExecutionApprovalDecision.Cancel };
             var decision = await run.OnPermissionRequest(new AgentCommandPermissionRequest(_request!.ProviderId, sessionId, DateTimeOffset.UtcNow, run.RunId,
                 CallId(p.TurnId, p.ItemId) + ":approval:" + (p.ApprovalId ?? request.Id.ToString()), null, p.Command, p.Cwd ?? _request.WorkingDirectory, null, p.Reason, null, null, null), ct).ConfigureAwait(false);

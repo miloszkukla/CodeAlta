@@ -15,6 +15,9 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
     private int _disposed;
     public bool PreservePendingToolCalls => true;
     public bool HasRetainedWork => _owners.Values.Any(owner => owner.Leases.HasRetainedWork);
+    internal IAgentSessionJournalStore GetJournalStore(string sessionId)
+        => _attachments.TryGetValue(sessionId, out var attachment) && attachment.Context is { } context ? context.Store
+            : throw new InvalidOperationException("The CodeAlta session has no attached Codex journal.");
     public Task WaitForRetirementAsync() => Task.WhenAll(_owners.Values.Select(owner => owner.Retirement));
     Task IAgentProviderRetainedWork.ShutdownAsync() => ShutdownAsync();
 

@@ -35,6 +35,87 @@ public sealed class CodexProcessTests
     }
 
     [TestMethod]
+    public async Task ConcurrentDisposal_TerminatesNativeDescendantsBeforeClosingStdin()
+    {
+        if (OperatingSystem.IsWindows()) { Assert.Inconclusive("The fake executable uses a Unix shebang."); return; }
+        using var executable = new FakeCodex(spawnChild: true);
+        var client = await CodexClient.ConnectAsync(executable.Options, new(), Initialization());
+        using var parent = Process.GetProcessById(executable.Pid);
+        using var child = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(executable.Directory, "child-pid")), System.Globalization.CultureInfo.InvariantCulture));
+        try
+        {
+            await Task.WhenAll(client.DisposeAsync().AsTask(), client.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(15));
+            await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(parent.HasExited);
+            Assert.IsTrue(child.HasExited, "Closing stdin must not let the native parent exit before its owned descendants are terminated.");
+        }
+        finally
+        {
+            // A failed regression must not leave either recorded task-owned process running.
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+            if (!parent.HasExited) parent.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await client.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task CapturedNativeDescendant_IsTerminatedAfterItsWrapperExits()
+    {
+        if (!OperatingSystem.IsLinux()) { Assert.Inconclusive("Retained pidfd ownership is Linux-specific."); return; }
+        using var executable = new FakeCodex(spawnNestedChild: true);
+        var client = await CodexClient.ConnectAsync(executable.Options, new(), Initialization());
+        using var wrapper = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(executable.Directory, "wrapper-pid")), System.Globalization.CultureInfo.InvariantCulture));
+        using var leaf = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(executable.Directory, "leaf-pid")), System.Globalization.CultureInfo.InvariantCulture));
+        using var unrelated = Process.Start(new ProcessStartInfo("/usr/bin/sleep", "600") { UseShellExecute = false })!;
+        try
+        {
+            client.CaptureOwnedDescendants();
+            wrapper.Kill();
+            await client.AccountReadAsync(new());
+            await wrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsFalse(leaf.HasExited);
+            await Task.WhenAll(client.DisposeAsync().AsTask(), client.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(15));
+            await leaf.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(leaf.HasExited, "A captured leaf remains owned after its native wrapper reparents it.");
+            Assert.IsFalse(unrelated.HasExited, "Cleanup must leave an unrelated process alive.");
+        }
+        finally
+        {
+            if (!leaf.HasExited) leaf.Kill();
+            if (!wrapper.HasExited) wrapper.Kill();
+            if (!unrelated.HasExited) unrelated.Kill();
+            await leaf.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await unrelated.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await client.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task CompletedNativeDescendant_ReleasesItsRetainedPidfdOnTheNextCensus()
+    {
+        if (!OperatingSystem.IsLinux()) { Assert.Inconclusive("Retained pidfd ownership is Linux-specific."); return; }
+        using var executable = new FakeCodex(spawnChild: true);
+        await using var client = await CodexClient.ConnectAsync(executable.Options, new(), Initialization());
+        var initial = CountPidfds();
+        client.CaptureOwnedDescendants();
+        Assert.AreEqual(initial + 1, CountPidfds(), "The live child must have one retained ownership descriptor.");
+        using (var child = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(executable.Directory, "child-pid")), System.Globalization.CultureInfo.InvariantCulture)))
+        {
+            File.WriteAllText(Path.Combine(executable.Directory, "reap-child"), "");
+            child.Kill();
+            await client.AccountReadAsync(new());
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        client.CaptureOwnedDescendants();
+        Assert.AreEqual(initial, CountPidfds(), "Exited native commands must not accumulate pidfds over a long session.");
+    }
+
+    private static int CountPidfds() => Directory.EnumerateFiles("/proc/self/fd").Count(path => new FileInfo(path).LinkTarget == "anon_inode:[pidfd]");
+
+    [TestMethod]
     public async Task InstalledCli_HandshakesWithoutStartingATurn()
     {
         var executable = Environment.GetEnvironmentVariable("CODEALTA_TEST_CODEX_PATH");
@@ -68,18 +149,27 @@ internal sealed class FakeCodex : IDisposable
     internal string Directory { get; } = Path.Combine(Path.GetTempPath(), "codealta codex fake " + Guid.NewGuid().ToString("N"));
     internal CodexProcessOptions Options { get; }
     internal int Pid => int.Parse(File.ReadAllText(Path.Combine(Directory, "pid")), System.Globalization.CultureInfo.InvariantCulture);
-    internal FakeCodex(bool rejectInitialization = false)
+    internal FakeCodex(bool rejectInitialization = false, bool spawnChild = false, bool spawnNestedChild = false)
     {
         System.IO.Directory.CreateDirectory(Directory);
         var executable = Path.Combine(Directory, "fake-codex");
         File.WriteAllText(executable, """
             #!/usr/bin/env python3
-            import json, os, pathlib, sys
+            import json, os, pathlib, subprocess, sys
             home = pathlib.Path(__file__).parent
             (home / 'pid').write_text(str(os.getpid()))
             assert sys.argv[1:] == ['app-server']
             sys.stderr.write('x' * 100000)
             sys.stderr.flush()
+            if SPAWN_CHILD:
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                (home / 'child-pid').write_text(str(child.pid))
+            if SPAWN_NESTED:
+                script = 'import os, pathlib, subprocess, sys, time; home = pathlib.Path(sys.argv[1]); leaf = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); (home / "leaf-pid").write_text(str(leaf.pid)); time.sleep(600)'
+                wrapper = subprocess.Popen([sys.executable, '-c', script, str(home)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                (home / 'wrapper-pid').write_text(str(wrapper.pid))
+                import time
+                while not (home / 'leaf-pid').exists(): time.sleep(0.01)
             calls = []
             for line in sys.stdin:
                 request = json.loads(line)
@@ -93,8 +183,10 @@ internal sealed class FakeCodex : IDisposable
                         print(json.dumps({'id':request['id'], 'result':{'userAgent':'fake', 'codexHome':str(home), 'platformFamily':'unix', 'platformOs':'linux'}}), flush=True)
                 elif method == 'account/read':
                     assert calls[:2] == ['initialize', 'initialized']
+                    if SPAWN_NESTED: wrapper.wait(timeout=5)
+                    if SPAWN_CHILD and (home / 'reap-child').exists(): child.wait(timeout=5)
                     print(json.dumps({'id':request['id'], 'result':{'requiresOpenaiAuth':False}}), flush=True)
-            """.Replace("REJECT_INITIALIZATION", rejectInitialization ? "True" : "False", StringComparison.Ordinal) + "\n");
+            """.Replace("REJECT_INITIALIZATION", rejectInitialization ? "True" : "False", StringComparison.Ordinal).Replace("SPAWN_CHILD", spawnChild ? "True" : "False", StringComparison.Ordinal).Replace("SPAWN_NESTED", spawnNestedChild ? "True" : "False", StringComparison.Ordinal) + "\n");
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Options = new() { ExecutablePath = executable, CodexHome = Directory, WorkingDirectory = Directory };
     }

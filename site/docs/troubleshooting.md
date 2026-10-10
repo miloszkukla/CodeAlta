@@ -87,6 +87,20 @@ The `claude-code` provider runs the Claude Code CLI you installed; CodeAlta has 
 - **A session says `ANTHROPIC_API_KEY is set`**: the variable is set, and Claude Code has no answer saved for that key. Choose whether Claude Code uses it: **ANTHROPIC_API_KEY** in the provider editor of CodeAlta Desktop, or `anthropic_api_key = "use"` or `"ignore"` in the configuration. With `ignore`, Claude Code signs in with your login. If the key is only meant for other tools, removing it from your user environment also works.
 - **A resumed session starts without its context**: Claude Code keeps its transcript per folder under `~/.claude/projects`. When it is missing, CodeAlta starts a new Claude Code conversation and gives it the recorded conversation as context.
 
+## Codex App Server is unavailable or cannot continue
+
+These checks apply to `codex-app-server`; the existing `codex` provider uses CodeAlta's separate subscription login.
+
+- **CLI not found**: install Codex CLI **0.162.1**, or set the provider's **Command** to its native executable path. A Desktop launched from the application menu may have a different `PATH` from a terminal. Windows requires the native `.exe`.
+- **Linux process ownership unavailable**: use x64 or arm64 with Linux 5.3 or newer and allow procfs access and pidfd syscalls. Startup checks this support before launching the CLI.
+- **Owned cleanup failed**: shutdown retains unfinished dependencies for an explicit retry. A native terminal disappearing from the list does not by itself prove that its OS process exited.
+- **Not signed in**: run `codex login` for the profile selected by `codex_home`, then test the provider again. Signing into CodeAlta's existing Codex provider does not sign into the CLI profile.
+- **Wrong account or models**: check the configured `codex_home` and executable. Usage and model probes use that profile and start no coding turns. The CLI owns credentials; there is no API key or endpoint field for this adapter.
+- **A native operation is denied or a form is canceled**: check the Codex profile's native sandbox and approval settings. CodeAlta host permission preferences do not override them. Forms or grants that CodeAlta cannot represent completely are explicitly canceled. Optional policy proposals allow ordinary command approval, but CodeAlta never applies their amendments.
+- **Instructions remain pending**: an active turn, native descendant, background terminal or in-flight operation may still retain the process. Stop the relevant work before a safe cold resume can apply the new instruction generation.
+- **An uncertain attempt blocks continuation**: inspect the session journal and native history. Do not resend an effect merely because its acknowledgement is missing; a command or bridge tool may already have run. Restore the original profile and transcript for reconciliation.
+- **A child has no prompt field or live controls**: native children are passive views. Use their native parent to send input; targeted stop is available only while their original owner's connection is available. Ordinary CodeAlta delegates remain editable.
+
 ## Codex or Copilot login is pending
 
 In the TUI, the Model Providers dialog keeps browser sign-in and supported device-login instructions visible while authorization is pending. ChatGPT uses **Continue with ChatGPT** (browser only); Copilot and xAI also support device login. The current operation can be canceled from the dialog or with `Ctrl+G Ctrl+C`. Use `Ctrl+G Ctrl+U` / `Ctrl+G Ctrl+D` to copy the current login URL or device code. In the desktop app, use **Sign in with the browser** or **Sign in with a device code** on the provider in **Settings > Providers**.

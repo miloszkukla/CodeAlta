@@ -22,6 +22,7 @@ On first run, CodeAlta creates a default `~/.alta/config.toml` with common provi
 | `azure-openai` | Azure OpenAI | `azure-openai` | Azure deployment name | `CODEALTA_AZURE_OPENAI_API_KEY` |
 | `claude-code` | Claude Code | `claude-code` | chosen by Claude Code | none: the Claude Code CLI signs in by itself |
 | `codex` | Codex | `codex` | `gpt-5.5`, high reasoning | ChatGPT/Codex OAuth state |
+| `codex-app-server` | Codex App Server | `codex-app-server` | chosen from the Codex CLI catalog | none: the Codex CLI signs in by itself |
 | `copilot` | Copilot | `copilot` | `claude-sonnet-4.6`, high reasoning | GitHub device flow by default |
 | `deepseek` | DeepSeek | `openai-chat` | `deepseek-v4-pro` | `CODEALTA_DEEPSEEK_API_KEY` |
 | `gemini` | Gemini | `google-genai` | provider-discovered | `CODEALTA_GEMINI_API_KEY` |
@@ -91,7 +92,7 @@ Each **Default** checkbox indicates that the field inherits its provider default
 
 ## Usage of a subscription
 
-Codex, Copilot and Claude Code are subscriptions with limits. CodeAlta Desktop shows how much of each limit is used and when it starts over:
+Codex, Codex App Server, Copilot and Claude Code can use subscriptions with limits. CodeAlta Desktop shows how much of each limit is used and when it starts over:
 
 - on the **Providers** page of Settings, in the **Usage** section of the provider;
 - in the [context usage](workspace.md#context-usage-popup) of a session, under **Subscription usage**.
@@ -107,18 +108,19 @@ Each limit is a meter. Its fill is what is used; the small mark on it shows how 
 | Provider | What is shown | Where it comes from |
 |---|---|---|
 | Codex | The windows of the ChatGPT plan (5 hours, a week), the limits of a model, the credits | The Codex CLI of OpenAI, which CodeAlta asks (`codex` on the `PATH`, signed in with the same account) |
+| Codex App Server | The windows, model limits and credits reported by the CLI account | The configured Codex executable and `codex_home` profile; no coding turn is started |
 | Copilot | The AI credits or premium requests of the month, chat and completions | GitHub, with the sign-in of the provider |
 | Claude Code | The 5-hour window, the week, the limits of a model, the extra usage | The Claude Code CLI, which CodeAlta asks |
 
 CodeAlta asks when you open the page or the context usage, and when you select **Refresh usage**: never in the background. An answer is kept for a minute.
 
-For Codex and Claude Code, CodeAlta asks the command-line program of the provider and never reads its credentials. When that program is not installed, or when the Codex CLI is signed in with another account, the Usage section says so. To see the usage of a ChatGPT plan, install the Codex CLI of OpenAI and run `codex login`.
+For Codex, Codex App Server and Claude Code, CodeAlta asks the command-line program of the provider and never reads its credentials. When that program is not installed, or when the Codex CLI is signed in with another account, the Usage section says so. To see the usage of a ChatGPT plan, install the Codex CLI of OpenAI and run `codex login`.
 
 In a session, the limits that the last turns reported are shown while they are recent. Otherwise CodeAlta asks the provider when the window opens.
 
 ## Prompt caching and the cost of a request
 
-A session sends its whole conversation with every request. A provider bills the part it has already seen at a small share of the input price, when that part comes from its prompt cache. CodeAlta keeps the start of a request the same from one request to the next and asks for caching the way each protocol wants it:
+When CodeAlta runs the agent loop, it sends the conversation with every request. External harnesses manage their own native transcript and prompt caching. A provider bills the part it has already seen at a small share of the input price, when that part comes from its prompt cache. CodeAlta keeps the start of a request the same from one request to the next and asks for caching the way each protocol wants it:
 
 {.table}
 | Requests | What CodeAlta sends | What the usage reports |
@@ -134,7 +136,7 @@ A cache is kept for a few minutes after the last request (five minutes for Anthr
 
 ## Advanced TOML reference
 
-Global provider entries live under `[providers.<provider-key>]`. Provider keys are normalized to lower case; `codex` and `copilot` also receive their default provider type when `type` is omitted. Supported canonical provider types are `codex`, `copilot`, `xai`, `openai-chat`, `openai-responses`, `azure-openai`, `anthropic`, `google-genai`, and `vertex-ai`.
+Global provider entries live under `[providers.<provider-key>]`. Provider keys are normalized to lower case; `codex` and `copilot` also receive their default provider type when `type` is omitted. Supported canonical provider types are `codex`, `codex-app-server`, `claude-code`, `copilot`, `xai`, `openai-chat`, `openai-responses`, `azure-openai`, `anthropic`, `google-genai`, `vertex-ai`, and `mistral`.
 
 Common provider fields are:
 
@@ -175,9 +177,38 @@ Provider-type-specific fields and restrictions:
 | `codex` | ChatGPT/Codex OAuth state; no `api_key` or `api_key_env`; optional `api_url` | `network_timeout_seconds`, `models_include_regex`, `auth_source`, `account_id`, `max_concurrent_requests`, `text_verbosity`, `service_tier`, `include_encrypted_reasoning`, `model_discovery`, `response_transport`, `send_responses_beta_header`, `send_installation_id`, `installation_id_source`, `experimental`, `profile`, `compaction`, `protocol_trace` |
 | `copilot` | GitHub device flow by default; optional `api_url` | `auth_source`, `github_enterprise_url`, `github_token_env`, `copilot_token_env`, `model_discovery`, `enable_model_policies`, `include_preview_models`, `experimental`, `single_model_id`, `models_include_regex`, `models_dev_provider_id`, `profile`, `compaction`, `model_overrides`, `protocol_trace` |
 | `xai` | xAI Grok OAuth (browser PKCE or device flow); optional `api_url` | `auth_source`, `model_discovery`, `single_model_id`, `models_include_regex`, `models_dev_provider_id`, `request`, `model_request`, `profile`, `compaction`, `model_overrides`, `protocol_trace` |
+| `codex-app-server` | none: API credentials and endpoint overrides are rejected; the CLI owns authentication | `command`, `codex_home`, `permission_mode` (host preferences), `single_model_id`, `models_include_regex`, `model`, `reasoning_effort` |
 | `claude-code` | none: `api_key`, `api_key_env` and `api_url` are rejected | `command`, `args`, `permission_mode`, `anthropic_api_key`, `single_model_id`, `models_include_regex` |
 
 For a recognized reasoning model through `openai-responses` against the official OpenAI endpoint, CodeAlta requests `summary: auto` and encrypted reasoning content even when effort is left to the service's model-specific default. The summary feeds the visible reasoning timeline, while the opaque encrypted item preserves stateless reasoning continuity between locally replayed calls. OpenAI-compatible custom endpoints retain their existing summary and encrypted-content request shape. Local replay preserves the relative order of assistant messages, opaque reasoning items, and tool calls.
+
+### Codex App Server
+
+**Codex App Server** (`codex-app-server`) runs the installed Codex CLI's coding harness. Codex owns its agent loop, native tools, transcript, compaction, authentication and sandbox settings. The existing **Codex** (`codex`) provider continues to call a model through CodeAlta's own loop; its key and configuration keep their meaning.
+
+1. Install Codex CLI **0.162.1** and sign in with `codex login`.
+   Linux requires x64 or arm64, kernel 5.3 or newer, accessible procfs and permission to use pidfd process ownership.
+2. In Desktop **Settings > Providers**, add the disabled built-in **Codex App Server** entry, select **Test selected provider**, then enable it. Model/account/usage probes start no coding turns.
+3. Select a model from that CLI's catalog and start a session. CodeAlta instructions become native developer instructions while Codex keeps its base instructions.
+
+```toml
+[providers.codex-app-server]
+enabled = true
+type = "codex-app-server"
+# command = "/absolute/path/to/codex"
+# codex_home = "/absolute/path/to/a/codex/profile"
+# model = "model-id-from-the-cli-catalog"
+# reasoning_effort = "low"
+# permission_mode = "default"
+```
+
+`command` is an executable name or path, not a shell command. On Windows, use the native `.exe`. Desktop inherits its launcher’s `PATH`; set the executable path when needed. `codex_home` must be absolute and selects that CLI profile. When omitted, the CLI uses its inherited profile. Sign in to the selected profile with `CODEX_HOME=/absolute/profile codex login` (set the equivalent environment variable on Windows). CodeAlta has no browser login or credential import for this adapter.
+
+Keep native approval and sandbox settings in the Codex profile. `permission_mode` selects CodeAlta host preferences (`default`, `acceptEdits` or `bypassPermissions`) for bridge tools and owned interactions; it does not change Codex's sandbox or native approval policy. Arbitrary CLI arguments, API keys and endpoint overrides are rejected.
+
+The stable `codealta` bridge provides `alta`, tool discovery and invocation, including tools activated during the turn. Native tools execute in Codex. Bridge intent and observed results are persisted before replies, so an uncertain effect is shown without automatically repeating it. Unsupported interaction forms are canceled explicitly. Ordinary command approval does not apply an optional Codex policy amendment.
+
+Root sessions support steering, targeted interruption, native compaction and background-terminal inspection/stop. Changed instruction generations apply on a safe restart and cold resume; they remain pending while retained native work prevents rebinding. Native and ordinary CodeAlta delegates can coexist: see [native child views](sessions.md#codex-native-child-views).
 
 ### Claude Code
 
@@ -595,6 +626,8 @@ Reasoning effort is selected per provider/model where supported. When a selected
 ## Context usage and compaction
 
 The footer context indicator uses the provider/model input-token limit. If only a total context window is known, CodeAlta treats it as the practical input limit; if both total context and output limit are known, it derives input limit as `context_window - output_token_limit` unless an explicit input limit is configured.
+
+Codex App Server uses native compaction and its observed context window. CodeAlta does not run local summary compaction for this adapter.
 
 Local raw-API compaction can be tuned with an optional block:
 
