@@ -35,7 +35,7 @@ cd ../../../site
 lunet build
 ```
 
-All .NET tests, the frontend tests (`npm test`) and the Lunet website build must pass, and docs must be updated before submitting. `npm test` runs every `*.test.ts(x)` file under `src` and its feature folders, including the `*.browser.test.ts` files, which mount real components in headless Edge and are skipped where Edge is not installed. A frontend test that no longer matches the app is fixed or removed, never left failing.
+All .NET tests, the frontend tests (`npm test`) and the Lunet website build must pass, and docs must be updated before submitting. `npm test` runs every `*.test.ts(x)` file under `src` and its feature folders, including the `*.browser.test.ts` files, which mount real components in headless Edge or Chrome/Chromium and are skipped where neither is installed. A frontend test that no longer matches the app is fixed or removed, never left failing.
 
 ### Debug or Release
 
@@ -68,7 +68,7 @@ Use that configuration in every command of this file: `-c <Configuration>` for `
 
 The desktop UI (`src/CodeAlta`, React frontend in `src/CodeAlta/frontend`) runs in a native window. Drive the running window through its MCP server instead of guessing from the source: look at it, click in it, read its DOM and console.
 
-**1. Build.** `dotnet build CodeAlta/CodeAlta.csproj` from `src` builds the host and the frontend in `Debug`; add `-c Release` when `Debug` is the configuration to leave alone (see "Debug or Release"). The build restores npm packages and regenerates the typed RPC client `src/CodeAlta/obj/neoastra/neoastra.ts`. The frontend alone is checked from `src/CodeAlta/frontend` with `node node_modules/typescript/bin/tsc --noEmit` and one test file with `node node_modules/tsx/dist/cli.mjs --test src/<name>.test.ts`, or `src/<feature>/<name>.test.ts` for a feature folder (`npm test` runs them all). The `src/*.browser.test.ts` files start their own Edge; do not use them to look at the app.
+**1. Build.** `dotnet build CodeAlta/CodeAlta.csproj` from `src` builds the host and the frontend in `Debug`; add `-c Release` when `Debug` is the configuration to leave alone (see "Debug or Release"). The build restores npm packages and regenerates the typed RPC client `src/CodeAlta/obj/neoastra/neoastra.ts`. The frontend alone is checked from `src/CodeAlta/frontend` with `node node_modules/typescript/bin/tsc --noEmit` and one test file with `node node_modules/tsx/dist/cli.mjs --test src/<name>.test.ts`, or `src/<feature>/<name>.test.ts` for a feature folder (`npm test` runs them all). The `src/*.browser.test.ts` files start their own headless browser; do not use them to look at the app.
 
 **2. Launch the developer instance.** `--dev` starts a second CodeAlta beside the normal one (see "Developer instance" below). What makes an instance the normal or the developer one is `--dev`, not its build: either can be the `Debug` or the `Release` one. From the repository root, with the configuration you built (PowerShell; `src/CodeAlta/bin/Debug/net10.0/alta --dev` on macOS and Linux):
 

@@ -94,9 +94,16 @@ test("mounted timeline follows the final page across later layout growth", { ski
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 999, method: "Browser.close" }));
     socket?.close();
-    if (browser?.pid) {
+    if (process.platform === "win32" && browser?.pid) {
       const killer = spawn("taskkill", ["/F", "/T", "/PID", String(browser.pid)], { stdio: "ignore", windowsHide: true });
       await new Promise(resolve => killer.once("exit", resolve));
+    }
+    else if (browser && browser.exitCode === null && browser.signalCode === null) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { browser!.kill("SIGKILL"); reject(Error("Owned browser did not exit.")); }, 5000);
+        browser!.once("exit", () => { clearTimeout(timer); resolve(); });
+        browser!.kill();
+      });
     }
     await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }

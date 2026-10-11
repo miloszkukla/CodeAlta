@@ -75,7 +75,8 @@ inspected in dark and light themes at 760 pixels. A separately mounted actual
 native child panel exposed information and targeted stop, no editing controls,
 and made zero host mutation calls.
 
-Edge component tests skip where Edge is unavailable. The new native panel fixture
+The initial acceptance run skipped browser component tests because its launcher
+searched only Windows Edge locations. The new native panel fixture
 was additionally bundled and mounted in the actual WebKit surface through MCP;
 this verifies the component, not an end-to-end live child RPC attachment.
 
@@ -243,3 +244,48 @@ Windows shortcut case. These skips establish no live, lock/probe or Windows
 qualification. The accepted live Codex evidence is recorded separately above.
 The final Lunet build passed and processed **185 files**. No coverage or mutation
 score is claimed by these acceptance checks.
+
+## Automated Chrome follow-up
+
+On **2026-10-11**, the shared browser launcher was extended to prefer Edge and
+then discover Chrome/Chromium in standard Windows, macOS and Linux locations.
+The Edge relaunch switch remains specific to Windows Edge. This follow-up used
+the already-installed **Google Chrome 154.0.8037.57 on Linux**, with isolated
+test profiles and the existing DevTools protocol fixtures; no browser automation
+package was added.
+
+The native-child fixture initially failed while deleting a profile before its
+browser had exited. It now requests browser close, joins owned process exit and
+retries transient profile cleanup. The first complete Chrome run passed 970
+cases and failed three: Markdown and timeline fixtures called Windows-only
+`taskkill`, and the project-row fixture required a hover-capable pointer on a
+headless host with no pointing device. Those fixtures now use platform-specific
+cleanup with a bounded owned-process join, and the pointer fixture explicitly
+selects desktop mouse capabilities using the same Blink settings as
+[Playwright's Chromium launcher](https://github.com/microsoft/playwright/blob/main/packages/playwright-core/src/server/chromium/chromium.ts).
+Its existing hover, position, visibility
+and keyboard assertions remain intact. The four affected fixtures pass.
+
+The final `npm test` run passed **973 cases**, failed **0** and skipped **0**,
+including all 21 browser cases that skipped during the initial acceptance.
+`native child panels expose targeted stop and information without editing
+controls or prompt effects` also passed its final focused repeat. This is
+automated component evidence for mounted production controls, their absent
+editing affordances and zero unsolicited host mutations; it does not qualify
+live child creation or targeted cancellation through the native Desktop RPC.
+The added Windows/macOS browser-discovery paths were not executed on this host.
+
+The follow-up Release solution build passed with zero warnings/errors. Its serial
+whole-solution .NET run passed **6,048 cases**, failed **1** and skipped **44**.
+The failure was the unchanged
+`ExactFlatAndLegacySources_UpdateOnlyDisplayName_AndRefuseStaleOrWrongTargets
+(True)` case: a follow-up rename returned `busy` instead of `conflict`. The
+unchanged rename RPC publishes its completion before releasing admission in
+`finally`; the observed response matches that existing settlement race. No
+rename production code or test assertion was changed for browser portability.
+The complete Desktop repeat passed **888 cases**, failed **0** and skipped **1**;
+the other eight suites passed in the whole-solution run. Thus all nine suites
+ultimately passed, with the initial whole-run failure retained separately rather
+than described as a clean single-run result.
+The follow-up Lunet build also passed and processed **185 files**. The browser
+change modifies no provider, runtime, TUI control or production React behavior.

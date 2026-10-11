@@ -1,8 +1,12 @@
 import { existsSync } from "node:fs";
 
-/** The browser the `*.browser.test.ts` files drive, or undefined when there is none and they skip. */
+/** The browser the `*.browser.test.ts` files drive: Edge first, then Chrome/Chromium, or undefined when none is installed. */
 export const browserExecutable: string | undefined =
-  ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
+  ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium", "/usr/bin/chromium-browser", "/opt/google/chrome/chrome"].find(existsSync);
 
 /**
  * What every one of those files starts the browser with, before its own options, its `--user-data-dir` and its
@@ -22,6 +26,6 @@ export const browserBaseArgs: readonly string[] = Object.freeze([
   "--no-first-run",
   "--disable-background-networking",
   "--disable-extensions",
-  "--edge-skip-compat-layer-relaunch",
+  ...(browserExecutable?.endsWith("msedge.exe") ? ["--edge-skip-compat-layer-relaunch"] : []),
   "--guest",
 ]);

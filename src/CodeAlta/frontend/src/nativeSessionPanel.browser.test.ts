@@ -49,5 +49,16 @@ test("native child panels expose targeted stop and information without editing c
     assert.equal(await evaluate("!!document.querySelector('[aria-label=\"Cancel observed run\"]')"), true);
     assert.equal(await evaluate("document.querySelectorAll('textarea,[contenteditable],.composer-queue-strip,.provider-chooser').length"), 0);
     assert.equal(await evaluate("window.nativePanelCalls"), 0);
-  } finally { socket?.close(); browser?.kill(); await rm(root, { recursive: true, force: true }); }
+  } finally {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
+    socket?.close();
+    if (browser && browser.exitCode === null && browser.signalCode === null) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { browser!.kill("SIGKILL"); reject(Error("Owned browser did not exit.")); }, 5000);
+        browser!.once("exit", () => { clearTimeout(timer); resolve(); });
+        browser!.kill();
+      });
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
