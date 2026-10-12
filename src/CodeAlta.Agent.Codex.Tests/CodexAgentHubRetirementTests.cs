@@ -19,6 +19,8 @@ public sealed class CodexAgentHubRetirementTests
         await fixture.Hub.StopSessionAsync(handle.HandleId).WaitAsync(TimeSpan.FromSeconds(3));
 
         await original.Client.AccountReadAsync(new());
+        using (var retirement = fixture.Protection.TryReserveRetirement(handle.SessionId))
+            Assert.IsNull(retirement, "Retired attachment still owns native work that writes the root journal.");
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Hub.RunAsync(handle.HandleId, new() { Input = AgentInput.Text("retired handle") }));
         await original.NotifyAsync("item/commandExecution/outputDelta", new JsonObject { ["threadId"] = "thread-1", ["turnId"] = "turn-1", ["itemId"] = "background-origin", ["delta"] = "retired hub output" });
         var final = ScriptedCodexServer.Command("background-origin", "completed", "retired hub final outcome");
@@ -37,6 +39,9 @@ public sealed class CodexAgentHubRetirementTests
         Assert.AreEqual(0, original.Requests("turn/steer").Length);
         Assert.AreEqual(0, original.Requests("thread/inject_items").Length);
         Assert.AreEqual(1, fixture.Factory.Connections.Count);
+        await fixture.Hub.DisposeAsync();
+        using var finished = fixture.Protection.TryReserveRetirement(handle.SessionId);
+        Assert.IsNotNull(finished, "Physical cleanup releases the original journal claim.");
     }
 
     [TestMethod]
@@ -83,6 +88,8 @@ public sealed class CodexAgentHubRetirementTests
         Assert.IsTrue(AgentDependencyRetentionException.Contains(retained));
         Assert.IsNotNull(retained.Dependencies);
         Assert.IsTrue(ExceptionGraph(retained).OfType<AgentDependencyRetentionException>().Any(error => error.Dependencies is CodexSession), "The failure must retain the actual original native owner.");
+        using (var retirement = fixture.Protection.TryReserveRetirement(handle.SessionId))
+            Assert.IsNull(retirement, "Uncertain cleanup must retain the original journal protection.");
         await fixture.Provider.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<IOException>(() => original.Client.AccountReadAsync(new()));
         Assert.AreEqual(0, fixture.HostExecutions);
@@ -108,6 +115,7 @@ internal sealed class CodexAgentHubFixture : IAsyncDisposable
     internal CodexModelProviderRuntime Provider { get; }
     internal ModelProviderRegistry Registry { get; } = new();
     internal AgentHub Hub { get; }
+    internal SessionRetentionProtection Protection { get; } = new();
     internal FileSystemAgentSessionStore Store => _store ?? throw new InvalidOperationException("No native attachment has supplied its journal yet.");
     internal ScriptedCodexServer Server => Factory.Connections.Last();
     internal int HostExecutions { get; private set; }
@@ -124,7 +132,9 @@ internal sealed class CodexAgentHubFixture : IAsyncDisposable
             _providers.Add(runtime);
             return runtime;
         });
-        Hub = new(Registry, Path);
+        Protection.SealParticipants(["fixture"]);
+        Assert.IsTrue(Protection.Publish("fixture", [], true));
+        Hub = new(Registry, Path, null, Protection);
         Factory.Configure = server => server.OnTurn = async (fake, _, turn) =>
         {
             var command = ScriptedCodexServer.Command("background-origin", "inProgress");

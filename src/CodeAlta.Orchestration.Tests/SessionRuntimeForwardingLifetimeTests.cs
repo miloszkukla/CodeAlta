@@ -13,7 +13,7 @@ namespace CodeAlta.Orchestration.Tests;
 /// Every fixture keeps its explicit root, original work and observers on failure or unconfirmed cleanup.
 /// </summary>
 [TestClass]
-public sealed class SessionRuntimeForwardingLifetimeTests
+public sealed partial class SessionRuntimeForwardingLifetimeTests
 {
     [TestMethod]
     public Task Activity_IsAttachmentLocalAdmissionOrderWithExplicitOmissions() => Fixture.Run(async f =>
@@ -1326,7 +1326,7 @@ public sealed class SessionRuntimeForwardingLifetimeTests
             try { await task.ConfigureAwait(false); }
             catch (Exception ex) { lock (_gate) _observed.Add(ex); }
         }
-        private Task Close()
+        internal Task Close()
         {
             var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Task close;
@@ -1366,6 +1366,7 @@ public sealed class SessionRuntimeForwardingLifetimeTests
         internal bool HoldPreparation { get { lock (_gate) return _holdPreparation; } set { lock (_gate) _holdPreparation = !_cleaning && value; } }
         internal bool HoldAbort { get { lock (_gate) return _holdAbort; } set { lock (_gate) _holdAbort = !_cleaning && value; } }
         internal Action? BeforeSubscriptionReturn { get; set; }
+        internal bool EmitIdleOnSubscribe { get; set; } = true;
         internal TaskCompletionSource PreparationStarted { get; } = NewGate();
         internal TaskCompletionSource ReplacementPreparationStarted { get; } = NewGate();
         internal TaskCompletionSource ReleasePreparation { get; } = NewGate();
@@ -1377,6 +1378,7 @@ public sealed class SessionRuntimeForwardingLifetimeTests
         internal TaskCompletionSource SteerStarted { get; } = NewGate();
         internal TaskCompletionSource SteerCancelled { get; } = NewGate();
         internal TaskCompletionSource ReleaseSteer { get; } = NewGate();
+        internal Exception? SteerFailure { get; set; }
         private int _steers;
         internal int Steers => Volatile.Read(ref _steers);
         internal bool HoldIdleCompact { get; set; }
@@ -1456,7 +1458,7 @@ public sealed class SessionRuntimeForwardingLifetimeTests
             public IDisposable Subscribe(Action<AgentEvent> handler)
             {
                 lock (_gate) _handler = handler;
-                EmitIdle(); // Deliberately synchronous and before the receipt is returned.
+                if (owner.EmitIdleOnSubscribe) EmitIdle(); // Deliberately synchronous and before the receipt is returned.
                 owner.BeforeSubscriptionReturn?.Invoke();
                 return new Subscription(this);
             }
@@ -1510,6 +1512,7 @@ public sealed class SessionRuntimeForwardingLifetimeTests
                     owner.SteerStarted.TrySetResult();
                     await owner.ReleaseSteer.Task.ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (owner.SteerFailure is { } failure) throw failure;
                     return steer.ExpectedRunId ?? new AgentRunId("steered");
                 }
                 finally { Interlocked.Decrement(ref _active); }

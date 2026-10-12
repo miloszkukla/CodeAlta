@@ -40,6 +40,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RuntimeSessionEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly OwnedProviderEventForwarding _forwarding = new();
     private readonly ConcurrentDictionary<string, Task> _transitions = new(StringComparer.OrdinalIgnoreCase);
+    // The sessions whose remote control is wanted, with the name it was last turned on with; written under the
+    // actor of the session. It outlives the attachment it was turned on in: the one that replaces it turns it on
+    // again, unless it was turned off meanwhile.
+    private readonly ConcurrentDictionary<string, RemoteControlRequest> _remoteControlWanted = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _identityGate = new();
     private readonly HashSet<string> _newSessionIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
@@ -234,6 +238,24 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         return policy <= GetPermissionPolicy(senderSessionId);
     }
 
+    /// <summary>
+    /// Gets whether a session may arrange a prompt whose future session does not retain its permission mode,
+    /// such as an automation. With <see cref="InheritPermissionMode"/>, only a known, live session that bypasses
+    /// permissions may do so: the future provider and host defaults can change before the prompt runs.
+    /// </summary>
+    /// <param name="senderSessionId">The session arranging the prompt, or null when no session does.</param>
+    /// <returns>
+    /// False for a reviewed or unknown session when per-session inheritance is enabled. Hosts without that
+    /// policy and callers that belong to no session retain their existing behavior.
+    /// </returns>
+    /// <remarks>This is prompt admission at the time of the call, not command approval or a durable execution grant.</remarks>
+    public bool AcceptsDeferredPromptFrom(string? senderSessionId)
+    {
+        if (!_sessionPermissionModes || InheritPermissionMode?.Invoke() != true || string.IsNullOrWhiteSpace(senderSessionId)) return true;
+        return _entries.TryGetValue(senderSessionId, out var entry) && !entry.IsTerminated && !entry.Attachment.IsRetiring
+            && Runtime.SessionPermissionModes.Policy(entry.PermissionMode ?? ConfiguredPermissionMode(entry.ProviderKey), !_autoApproveOwnedPermissions()) == SessionPermissionPolicy.Approve;
+    }
+
     private string? ConfiguredPermissionMode(string? providerKey)
     {
         if (string.IsNullOrWhiteSpace(providerKey)) return null;
@@ -308,6 +330,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(@event);
+        using var retentionWork = ClaimRetentionWork(sessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         cancellationToken.ThrowIfCancellationRequested();
         if (!string.Equals(sessionId, @event.SessionId, StringComparison.OrdinalIgnoreCase))
         {
@@ -410,6 +433,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(markdown);
         ArgumentNullException.ThrowIfNull(committed);
+        using var retentionWork = ClaimRetentionWork(sessionId);
         if (kind is not (AgentNotesUpdateKind.Set or AgentNotesUpdateKind.Cleared) ||
             (kind == AgentNotesUpdateKind.Cleared && markdown.Length != 0))
         {
@@ -807,6 +831,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task PersistSessionLocalStateOwnedBodyAsync(SessionViewDescriptor session, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
+        using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         if (!string.IsNullOrWhiteSpace(session.SessionId))
         {
             await _agentSessionCatalog.NotifySessionUpdatedAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
@@ -930,6 +955,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task<SessionViewDescriptor> CreateGlobalSessionOwnedBodyAsync(SessionExecutionOptions options, string? title,
         string? parentSessionId, AltaActorProvenance? createdBy, CancellationToken cancellationToken)
     {
+        using var lineage = ClaimRetentionWork(parentSessionId, createdBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(options);
         ValidateDiscoveryPaths(null, options);
 
@@ -1031,6 +1057,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task<SessionViewDescriptor> CreateProjectSessionOwnedBodyAsync(ProjectDescriptor project, SessionExecutionOptions options,
         string? title, string? parentSessionId, AltaActorProvenance? createdBy, string? worktreeDirectory, CancellationToken cancellationToken)
     {
+        using var lineage = ClaimRetentionWork(parentSessionId, createdBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(options);
 
@@ -1154,6 +1181,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task<RuntimeSessionEntry> ResolveCoordinatorEntryAsync(SessionViewDescriptor session, SessionExecutionOptions options, bool history = false, bool ownedCommand = false, RuntimeFailureCapture? failureCapture = null, bool useExplicitPrompt = false)
     {
         ReserveSessionIdentity(session);
+        using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(options);
         if (session.NativeBinding is not null && !history) RejectNativeInput(session);
         if (session.NativeBinding is not null && history)
@@ -1233,6 +1261,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             return new CoordinatorPreparation(existing, null);
         }
         var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Remote Control ends with the attachment it runs in (its bridge with the process of the provider): the
+        // attachment that replaces it turns it on again, under the same name, when it is still wanted then.
+        var carriesRemoteControl = existing is not null;
         var retirement = existing is null ? Task.CompletedTask : _forwarding.RetireAsync(existing.Attachment);
         Task? ticket = null;
         transition = _forwarding.RunAsync(async () =>
@@ -1271,6 +1302,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     throw new AggregateException(bodyFailure, cleanupFailure);
                 }
             }
+
+            // Once the new attachment is published, and without holding back the send that waits for it: the
+            // provider connects a process that a turn starts meanwhile.
+            if (carriesRemoteControl && _remoteControlWanted.ContainsKey(session.SessionId))
+                _ = _forwarding.RunAsync(() => CarryRemoteControlAsync(session.SessionId), external: false);
         }, external: false);
         _transitions[session.SessionId] = transition;
         ticket = transition;
@@ -1279,6 +1315,23 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     private sealed record CoordinatorPreparation(RuntimeSessionEntry? Entry, Task? Transition, string? SelectedPrompt = null);
+
+    // The remote control an attachment was asked for, with the name the session is shown under remotely.
+    private sealed record RemoteControlRequest(string? Name);
+
+    // Turns the remote control of a replaced attachment on again in the one that replaced it. Nobody waits for it:
+    // a session that is gone again, or a runtime that closes, has nothing to turn on, and the state of the
+    // session says whether it connected.
+    private async Task CarryRemoteControlAsync(string sessionId)
+    {
+        try
+        {
+            await AdmitAsync(() => SetRemoteControlBodyAsync(sessionId, true, null, carried: true, CancellationToken.None), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is ObjectDisposedException or OperationCanceledException or InvalidOperationException or NotSupportedException)
+        {
+        }
+    }
 
     private async ValueTask<AgentSessionHandleId> CreateCoordinatorSessionAsync(
         SessionViewDescriptor session,
@@ -1309,6 +1362,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var effectiveAgentPromptId = selectedPrompt;
         session.AgentPromptId = effectiveAgentPromptId;
         var instructions = _instructionTemplateProvider.BuildCoordinatorInstructions(session, project, options.Model, session.AgentPromptId);
+        foreach (var diagnostic in instructions.PromptBundle?.Diagnostics ?? [])
+        {
+            if (diagnostic.Code == "unreadable_project_context_file")
+            {
+                _events.TryPublish(new SessionHostEvent(session.SessionId, DateTimeOffset.UtcNow, AgentSessionUpdateKind.Warning, diagnostic.Message));
+            }
+        }
         var agentPromptUsage = ResolveAgentPromptUsage(instructions.PromptBundle, project?.ProjectPath);
         var providerProviderId = new ModelProviderId(options.ProviderId.Value);
         var developerInstructions = instructions.DeveloperInstructions;
@@ -1586,6 +1646,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sendOptions);
 
+        using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         RuntimeSessionEntry? capturedEntry = null;
         OwnedProviderEventForwarding.Use? handleUse = null;
         CancellationTokenSource? execution = null;
@@ -1836,10 +1897,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
 
+        using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         var actor = GetActorForWork(session.SessionId);
         return await actor.QueryAsync(
                 async actorCancellationToken =>
                 {
+                    var current = await _sessionViewCatalog.JournalStore.CreateSessionStore().GetSessionAsync(session.SessionId, actorCancellationToken).ConfigureAwait(false);
+                    if (current is null || current.CreatedAt != session.CreatedAt)
+                        throw new InvalidOperationException("The queued prompt's session generation no longer exists.");
                     var timestamp = DateTimeOffset.UtcNow;
                     var item = new SessionViewQueuedPrompt
                     {
@@ -1894,6 +1959,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="skillName"/> is empty or a supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
     /// <exception cref="KeyNotFoundException">Thrown when the requested skill cannot be resolved.</exception>
+    /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired.</exception>
     public async Task<AgentRunId> ActivateSkillAsync(
         SessionViewDescriptor session,
         SessionExecutionOptions options,
@@ -1908,26 +1974,35 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(skillName);
 
-        var activation = await CreateSkillActivationAsync(session, options, skillName, cancellationToken).ConfigureAwait(false);
+        return await WithRetentionWorkAsync(async () =>
+        {
+            // Join the preparation and send originals, never their public cancelable observers.
+            // The activation admission covers both phases, including their cancellation unwind.
+            var activation = await AwaitRetentionAwareAsync(
+                CreateSkillActivationOwnedBodyAsync(session, options, skillName, cancellationToken)).ConfigureAwait(false);
 
-        var input = new AgentInput(
-        [
-            new AgentInputItem.Skill(activation.Descriptor.Name, activation.Descriptor.SkillFilePath),
-            new AgentInputItem.Text(
-                $"""
-                The user activated the CodeAlta skill '{activation.Descriptor.Name}' for this session.
-                Treat the following host-provided skill content as active session context.
+            var input = new AgentInput(
+            [
+                new AgentInputItem.Skill(activation.Descriptor.Name, activation.Descriptor.SkillFilePath),
+                new AgentInputItem.Text(
+                    $"""
+                    The user activated the CodeAlta skill '{activation.Descriptor.Name}' for this session.
+                    Treat the following host-provided skill content as active session context.
 
-                {activation.Payload}
-                """),
-        ]);
+                    {activation.Payload}
+                    """),
+            ]);
 
-        return await SendAsync(
-                session,
-                options,
-                new AgentSendOptions { Input = input },
-                cancellationToken)
-            .ConfigureAwait(false);
+            // Preserve SendAsync's pre-admission cancellation check without using its waiter.
+            cancellationToken.ThrowIfCancellationRequested();
+            return await AwaitRetentionAwareAsync(SendOwnedBodyAsync(
+                    session,
+                    options,
+                    new AgentSendOptions { Input = input },
+                    cancellationToken,
+                    CancellationToken.None))
+                .ConfigureAwait(false);
+        }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1941,6 +2016,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="skillName"/> is empty or a supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
     /// <exception cref="KeyNotFoundException">Thrown when the requested skill cannot be resolved.</exception>
+    /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired.</exception>
     public async Task<SkillActivation> CreateSkillActivationAsync(
         SessionViewDescriptor session,
         SessionExecutionOptions options,
@@ -1955,16 +2031,20 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(skillName);
 
-        ValidateDiscoveryPaths(session, options);
-        var project = await ResolveProjectAsync(session, cancellationToken).ConfigureAwait(false);
-        var query = BuildSkillCatalogQuery(project, options.ProjectRoots);
-        return await _skillCatalog.ActivateAsync(query, skillName, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException($"Skill '{skillName}' was not found or is not activatable for this session.");
+        return await WithRetentionWorkAsync(async () =>
+        {
+            ValidateDiscoveryPaths(session, options);
+            var project = await AwaitRetentionAwareAsync(ResolveProjectAsync(session, cancellationToken)).ConfigureAwait(false);
+            var query = BuildSkillCatalogQuery(project, options.ProjectRoots);
+            return await AwaitRetentionAwareAsync(_skillCatalog.ActivateAsync(query, skillName, cancellationToken)).ConfigureAwait(false)
+                ?? throw new KeyNotFoundException($"Skill '{skillName}' was not found or is not activatable for this session.");
+        }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Steers the current coordinator run for a session.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The target or its lineage is being retired, has been retired, or has no matching active run.</exception>
     public async Task<AgentRunId> SteerAsync(
         SessionViewDescriptor session,
         SessionExecutionOptions options,
@@ -1981,6 +2061,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(steerOptions);
 
+        return await WithRetentionWorkAsync(async () =>
+        {
         OwnedProviderEventForwarding.Use? handleUse = null;
         try
         {
@@ -1999,12 +2081,56 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         using var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, handleUse!.Attachment.Cancellation.Token);
         return await SteerCapturedAsync(sessionHandleId, steerOptions, execution.Token).ConfigureAwait(false);
         }
+        catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(failure))
+        {
+            handleUse?.Retain(failure);
+            throw;
+        }
         finally { handleUse?.Dispose(); }
+        }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);
     }
 
-    private async Task<AgentRunId> SteerCapturedAsync(AgentSessionHandleId sessionHandleId, AgentSteerOptions steerOptions, CancellationToken cancellationToken)
+    // Own the original body, including options/provider preparation, not a caller's cancelable wait.
+    // Unconfirmed dependency failure keeps admission with the same owner as the orphaned operation.
+    private async Task<T> WithRetentionWorkAsync<T>(Func<Task<T>> body, params string?[] sessionIds)
     {
-        return await _agentHub.SteerAsync(sessionHandleId, steerOptions, cancellationToken).ConfigureAwait(false);
+        var claim = ClaimRetentionWork(sessionIds);
+        var retained = false;
+        Task<T>? original = null;
+        try
+        {
+            original = body();
+            return await original.ConfigureAwait(false);
+        }
+        catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(original?.Exception ?? failure))
+        {
+            retained = true;
+            var failureGraph = original?.Exception ?? failure;
+            _forwarding.RetainDependencies(failureGraph, new { Runtime = this, Claim = claim, Original = original });
+            if (!ReferenceEquals(failureGraph, failure)) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failureGraph);
+            throw;
+        }
+        finally
+        {
+            if (!retained) claim.Dispose();
+        }
+    }
+
+    // Await alone selects one sibling from a faulted original. Preserve retention evidence before
+    // callers release a handle/history use or interpret the failure as permission to queue instead.
+    private static async Task<T> AwaitRetentionAwareAsync<T>(Task<T> original)
+    {
+        try { return await original.ConfigureAwait(false); }
+        catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(original.Exception ?? failure))
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(original.Exception ?? failure);
+            throw;
+        }
+    }
+
+    private Task<AgentRunId> SteerCapturedAsync(AgentSessionHandleId sessionHandleId, AgentSteerOptions steerOptions, CancellationToken cancellationToken)
+    {
+        return AwaitRetentionAwareAsync(_agentHub.SteerAsync(sessionHandleId, steerOptions, cancellationToken));
     }
 
     // Only the command owner supplies execution cancellation; transport cancellation never reaches
@@ -2138,6 +2264,69 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         finally { handleUse?.Dispose(); }
     }
 
+    /// <summary>
+    /// Turns the remote control of an attached session on or off (Claude Code's Remote Control). Neither a run nor
+    /// a queue that drains holds it back: it acts on the provider at once.
+    /// </summary>
+    /// <param name="sessionId">The session, which must be attached in this runtime.</param>
+    /// <param name="enabled">Whether the session is to be controlled remotely.</param>
+    /// <param name="name">The name the session is shown under remotely, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The remote control after the request; null when the session is not attached or its provider has none.</returns>
+    /// <exception cref="ArgumentException">The session identity is blank.</exception>
+    /// <exception cref="OperationCanceledException">The request was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The runtime is closing.</exception>
+    public Task<AgentRemoteControl?> SetRemoteControlAsync(string sessionId, bool enabled, string? name, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        return AdmitAsync(() => SetRemoteControlBodyAsync(sessionId, enabled, name, carried: false, cancellationToken), cancellationToken);
+    }
+
+    private void ForgetRemoteControl(string sessionId) => _remoteControlWanted.TryRemove(sessionId, out _);
+
+    // Carried, it is turned on again only while it is still wanted, under the name it was wanted with.
+    private async Task<AgentRemoteControl?> SetRemoteControlBodyAsync(string sessionId, bool enabled, string? name, bool carried, CancellationToken cancellationToken)
+    {
+        if (!_sessionActors.TryGet(sessionId, out var actor))
+        {
+            if (!enabled) ForgetRemoteControl(sessionId);
+            return null;
+        }
+
+        OwnedProviderEventForwarding.Use? handleUse = null;
+        try
+        {
+            var handle = await actor.QueryAsync(_ =>
+            {
+                // Turned off, it is no longer wanted, whatever the attachment: one being replaced does not turn it on again.
+                if (!enabled) ForgetRemoteControl(sessionId);
+                if (carried)
+                {
+                    if (!_remoteControlWanted.TryGetValue(sessionId, out var wanted)) return ValueTask.FromResult<AgentSessionHandleId?>(null);
+                    name = wanted.Name;
+                }
+
+                if (_transitions.ContainsKey(sessionId) || !_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated)
+                    return ValueTask.FromResult<AgentSessionHandleId?>(null);
+                handleUse = entry.Attachment.TryAcquireHandleUse();
+                if (handleUse is null) return ValueTask.FromResult<AgentSessionHandleId?>(null);
+                if (enabled) _remoteControlWanted[sessionId] = new RemoteControlRequest(name);
+                return ValueTask.FromResult<AgentSessionHandleId?>(entry.SessionHandleId);
+            }, CancellationToken.None).ConfigureAwait(false);
+            if (handle is null) return null;
+            var lifetime = new RuntimeCommandLifetime(new { Runtime = this, Use = handleUse });
+            return await lifetime.RunAsync(token => _agentHub.SetRemoteControlAsync(handle.Value, enabled, name, token),
+                cancellationToken, handleUse!.Attachment.Cancellation.Token).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(failure))
+        {
+            handleUse?.Retain(failure);
+            _forwarding.RetainDependencies(failure, this);
+            throw;
+        }
+        finally { handleUse?.Dispose(); }
+    }
+
     internal Task<AgentTargetedAbortOutcome?> AbortRunOwnedCommandAsync(OwnedAbortRunRequest request, CancellationToken executionCancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -2219,7 +2408,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             snapshot = new(entry.Attachment.Ordinal, entry.IsTerminated, entry.Attachment.IsRetiring,
                 entry.ActiveRunId?.Value, entry.QueueDrainInProgress, entry.ProviderId.Value, entry.ProviderKey,
                 entry.Model, entry.ReasoningEffort, entry.AgentPromptId, entry.PendingAgentPromptId)
-            { Activity = new(entry.ActivityTimestamp, entry.ActivityEvents, entry.OmittedActivityEvents), BackgroundTasks = WithJobTasks(entry.BackgroundTasks, sessionId) };
+            { Activity = new(entry.ActivityTimestamp, entry.ActivityEvents, entry.OmittedActivityEvents), BackgroundTasks = WithJobTasks(entry.BackgroundTasks, sessionId),
+              RemoteControl = entry.RemoteControl };
         return new(_runtimeInstanceId, sessionId, _transitions.ContainsKey(sessionId), snapshot);
     }
 
@@ -2611,6 +2801,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <summary>
     /// Triggers a manual compaction for a session coordinator session.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired, or compaction admission failed.</exception>
     public async Task CompactAsync(
         SessionViewDescriptor session,
         SessionExecutionOptions options,
@@ -2624,6 +2815,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
 
+        await WithRetentionWorkAsync(async () =>
+        {
         ReserveSessionIdentity(session);
         GetActorForWork(session.SessionId);
         var result = await _sessionActors.GetOrCreate(session.SessionId).ExecuteAsync(
@@ -2663,7 +2856,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 }, CancellationToken.None).ConfigureAwait(false);
                 if (handleUse is null) continue;
                 using var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entry.Attachment.Cancellation.Token);
-                var outcome = await _agentHub.CompactAsync(entry.SessionHandleId, execution.Token).ConfigureAwait(false);
+                var outcome = await AwaitRetentionAwareAsync(_agentHub.CompactAsync(entry.SessionHandleId, execution.Token)).ConfigureAwait(false);
                 if (outcome is not null && ShouldPublishHostCompactionOutcome(outcome))
                 {
                     _events.TryPublish(new SessionHostEvent(
@@ -2674,7 +2867,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 }
             }
         }
+        catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(failure))
+        {
+            handleUse?.Retain(failure);
+            throw;
+        }
         finally { handleUse?.Dispose(); }
+        return true;
+        }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);
     }
 
     private static bool ShouldPublishHostCompactionOutcome(AgentCompactionOutcome outcome)
@@ -2694,6 +2894,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The sanitized session event history.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="session" /> or <paramref name="options" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired.</exception>
     /// <remarks>
     /// History loading is a read operation. When a coordinator session is already attached, this method intentionally
     /// does not compare or apply <paramref name="options" /> because replacing a live attachment can cancel in-flight work.
@@ -2710,6 +2911,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(options);
+        return await WithRetentionWorkAsync(async () =>
+        {
         while (true)
         {
             var entry = await ResolveCoordinatorEntryAsync(session, options, history: true).ConfigureAwait(false);
@@ -2719,8 +2922,19 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             if (use is null) continue;
             using (use)
             using (var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entry.Attachment.Cancellation.Token))
-                return await GetProjectedHistoryAsync(entry, execution.Token).ConfigureAwait(false);
+            {
+                try
+                {
+                    return await GetProjectedHistoryAsync(entry, execution.Token).ConfigureAwait(false);
+                }
+                catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(failure))
+                {
+                    use.Retain(failure);
+                    throw;
+                }
+            }
         }
+        }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2754,7 +2968,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(entry);
 
-        var history = await _agentHub.GetSessionHistoryAsync(entry.SessionHandleId, cancellationToken).ConfigureAwait(false);
+        var history = await AwaitRetentionAwareAsync(_agentHub.GetSessionHistoryAsync(entry.SessionHandleId, cancellationToken)).ConfigureAwait(false);
         return await GetActorForWork(entry.SessionId).QueryAsync(async _ =>
         {
             await Task.CompletedTask.ConfigureAwait(false);
@@ -2928,11 +3142,23 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var workingDirectory = projector.Entry.WorkingDirectory;
         AgentEvent? published = null;
         IReadOnlyList<ParentNotificationWork> notifications = [];
+        IDisposable? parentNotificationClaim = null;
+        var retainParentNotificationClaim = false;
         var actorChoresCompleted = false;
         var publication = new LiveEventPublication(new { Runtime = this, Projector = projector, Use = projectionUse });
         try
         {
-            await publication.CompleteAsync(mark => actor.QueryAsync(_ =>
+            await publication.CompleteAsync(mark =>
+            {
+                // Capture admission before the mailbox handoff, Project publication, or final-answer
+                // candidate update. Entry lineage is immutable. The original forwarding operation owns
+                // this claim, not an observer's wait or the use released before independent delivery.
+                if (!string.IsNullOrWhiteSpace(projector.Entry!.ParentSessionId)
+                    && @event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant }
+                        or AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle })
+                    parentNotificationClaim = ClaimRetentionWork(sessionId, projector.Entry.ParentSessionId,
+                        projector.Entry.CreatedBy?.SourceSessionId);
+                return actor.QueryAsync(_ =>
                 {
                     if (arrivedOnOpenActivity) ObserveAdmittedActivity(sessionId, projector.Entry!, @event);
                     var sanitized = projector.Project(@event);
@@ -2944,7 +3170,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     notifications = projector.Entry!.TakeParentNotifications(sanitized);
                     actorChoresCompleted = true;
                     return ValueTask.FromResult(true);
-                }).AsTask(), projectionUse.Dispose, ObserveLivePluginEventAsync, () =>
+                }).AsTask();
+            }, projectionUse.Dispose, ObserveLivePluginEventAsync, () =>
             {
                 var effects = new List<Func<Task>>();
                 if (published is not null)
@@ -2961,6 +3188,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 _forwarding.RetainDependencies(failure, dependencies);
             }).ConfigureAwait(false);
         }
+        catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(failure))
+        {
+            // An orphaned dependency is not a conclusively finished notification. Keep the original
+            // lineage admission with the forwarding owner's retained work, including at shutdown.
+            retainParentNotificationClaim = true;
+            _forwarding.RetainDependencies(failure, new { Runtime = this, Claim = parentNotificationClaim, Publication = publication });
+            throw;
+        }
         catch (ObjectDisposedException) when (publication.CanToleratePrepublicationFailure)
         {
         }
@@ -2975,6 +3210,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
         catch (UnauthorizedAccessException) when (publication.CanToleratePrepublicationFailure)
         {
+        }
+        finally
+        {
+            if (!retainParentNotificationClaim) parentNotificationClaim?.Dispose();
         }
     }
 
@@ -3349,7 +3588,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     await PersistPromptProvenanceAsync(parent, runId.Value, queued: false, "parent-notify", prompt, submittedBy, CancellationToken.None).ConfigureAwait(false);
                     return;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!OwnedProviderEventForwarding.HasRetention(ex))
                 {
                     PublishParentNotificationWarning(notification.SourceSessionId, $"Parent session '{notification.ParentSessionId}' could not be steered; queued the child-session notification instead. {ex.Message}");
                 }
@@ -3358,7 +3597,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             await QueuePromptOwnedBodyAsync(parent, prompt, "parent-notify", submittedBy, CancellationToken.None).ConfigureAwait(false);
             await TryDrainNextQueuedPromptAsync(parent.SessionId).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || _disposed)
+        catch (Exception ex) when (!OwnedProviderEventForwarding.HasRetention(ex)
+            && (ex is not OperationCanceledException || _disposed))
         {
             PublishParentNotificationWarning(notification.SourceSessionId, $"Automatic parent notification failed without affecting the child session: {ex.Message}");
         }
@@ -3371,7 +3611,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         {
             session = await ResolveParentFromCachedStoreAsync(sessionId, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!OwnedProviderEventForwarding.HasRetention(ex)
+            && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
         {
         }
 
@@ -3387,6 +3628,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ProjectRef = entry.ProjectId,
                 ParentSessionId = entry.ParentSessionId,
                 NativeBinding = entry.NativeBinding,
+                CreatedBy = entry.CreatedBy,
                 WorkingDirectory = entry.WorkingDirectory,
                 WorktreeDirectory = entry.WorktreeDirectory,
                 Title = sessionId,
@@ -4032,6 +4274,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // mode as it is: only the owner of the session changes it.
     private async Task UpdateSessionLocalStateAsync(SessionViewDescriptor session, CancellationToken cancellationToken, string? createdPermissionMode)
     {
+        using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false) ?? new SessionViewLocalState();
         if (createdPermissionMode is not null) localState.PermissionMode = createdPermissionMode;
         localState.ProviderKey = session.ResolvedProviderKey;
@@ -4281,6 +4524,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ObserveBackgroundTasks(tasks);
             }
 
+            if (@event is AgentRemoteControlEvent remote)
+            {
+                RemoteControl = remote.RemoteControl;
+            }
+
             if (@event is AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle or AgentSessionUpdateKind.Shutdown })
             {
                 ActiveRunId = null;
@@ -4291,11 +4539,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             {
                 IsTerminated = true;
                 BackgroundTasks = [];
+                RemoteControl = AgentRemoteControl.Off;
             }
         }
 
         /// <summary>The background tasks of the provider: those that go on, then the last that failed or were stopped.</summary>
         public IReadOnlyList<SessionRuntimeBackgroundTask> BackgroundTasks { get; private set; } = [];
+
+        /// <summary>The remote control of the session, as its provider last told it.</summary>
+        public AgentRemoteControl RemoteControl { get; private set; } = AgentRemoteControl.Off;
 
         // The tasks that go on are the ones the event lists, all of them. A task that failed or was stopped is
         // kept after them for the call that started it, which otherwise only says that it returned; a task that

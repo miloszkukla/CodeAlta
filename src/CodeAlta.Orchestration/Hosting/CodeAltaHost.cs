@@ -3,6 +3,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Catalog.Storage;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugins;
@@ -40,16 +41,23 @@ public sealed class CodeAltaHost : IAsyncDisposable
         PluginRuntimeManager pluginRuntime,
         bool ownsPluginRuntime,
         bool ownsLogging,
+        ApplicationDatabase applicationDatabase,
+        ApplicationDatabase? ownedApplicationDatabase,
         ProjectDescriptor currentProject,
         int ownedCommandReceiptCapacity,
         Func<bool> reviewOwnedCommandPermissions,
         bool enableOwnedAsks,
-        bool enableOwnedUserInput)
+        bool enableOwnedUserInput,
+        IStartupScratchpadCleanup? startupScratchpadCleanup,
+        SessionRetentionProtection retentionProtection)
     {
         CatalogOptions = catalogOptions;
+        StartupScratchpadCleanup = startupScratchpadCleanup;
+        RetentionProtection = retentionProtection;
         ProjectCatalog = projectCatalog;
         SpaceCatalog = new SpaceCatalog(projectCatalog);
         SessionViewCatalog = sessionViewCatalog;
+        SessionJournals = sessionViewCatalog.JournalStore.CreateJournalCatalog();
         SkillCatalog = skillCatalog;
         ModelProviderRegistry = modelProviderRegistry;
         ModelProviderInitializationService = modelProviderInitializationService;
@@ -58,10 +66,17 @@ public sealed class CodeAltaHost : IAsyncDisposable
         RuntimeService = runtimeService;
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
+        ApplicationDatabase = applicationDatabase;
         CurrentProject = currentProject;
         Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput)
         {
-            SelectionModels = modelProviderInitializationService.GetModelsAsync,
+            SelectionModels = async (provider, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                var models = await modelProviderInitializationService.GetModelsAsync(provider, CancellationToken.None).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return models;
+            },
             SelectionProvider = provider => modelProviderRegistry.TryGetProvider(provider, out var descriptor) ? descriptor : null,
             ProjectFileSearch = projectFileSearchService,
             Plugins = new PluginOrchestrationBridge(pluginRuntime.Adapter, () => pluginRuntime.ActivePlugins),
@@ -72,20 +87,60 @@ public sealed class CodeAltaHost : IAsyncDisposable
         WorkspaceReads = new OwnedSessionWorkspace(projectCatalog, sessionViewCatalog.JournalStore, runtimeService);
         _earlyReadShutdown = new HostDisposalStage(() => WorkspaceReads.DisposeAsync().AsTask());
         _earlyCommandShutdown = new HostDisposalStage(() => Commands.DisposeAsync().AsTask());
-        _disposeTask = CreateHostDisposal(
+        var disposal = CreateHostDisposal(
             DisposeCommandsAndRuntimeAsync,
             AgentHub.DisposeAsync,
-            ModelProviderRegistry.DisposeAsync,
+            DisposeModelProvidersAsync,
             PluginRuntime.DisposeAsync,
             LogManager.Shutdown,
             ownsPluginRuntime,
             ownsLogging);
+        _disposeTask = ownedApplicationDatabase is null
+            ? disposal
+            : new Lazy<Task>(() => DisposeWithDatabaseAsync(disposal, ownedApplicationDatabase));
+    }
+
+    // The database ends after everything that writes to it: the sessions, the hub and the plugins. When a stage
+    // keeps a dependency it could not release, work may still write: the database stays open then.
+    private static async Task DisposeWithDatabaseAsync(Lazy<Task> disposal, ApplicationDatabase database)
+    {
+        Exception? failure = null;
+        try
+        {
+            await disposal.Value.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        if (failure is null || !OwnedProviderEventForwarding.HasRetention(failure))
+        {
+            try
+            {
+                await database.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                failure = failure is null ? exception : new AggregateException(failure, exception);
+            }
+        }
+
+        if (failure is not null) ExceptionDispatchInfo.Throw(failure);
     }
 
     /// <summary>
     /// Gets the catalog options used by the host.
     /// </summary>
     public CatalogOptions CatalogOptions { get; }
+
+    /// <summary>Gets replayable startup maintenance, or null when composition supplied no cleanup capability.</summary>
+    /// <remarks>When supplied, its worker ended before this host existed.</remarks>
+    public IStartupScratchpadCleanup? StartupScratchpadCleanup { get; }
+
+    /// <summary>Gets the original host admission registry shared by providers, external work and desktop restoration.</summary>
+    /// <remarks>It remains fail-closed until the composition has qualified every required owner.</remarks>
+    public SessionRetentionProtection RetentionProtection { get; }
 
     /// <summary>
     /// Gets the project catalog.
@@ -101,6 +156,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// Gets the session-view catalog.
     /// </summary>
     public SessionViewCatalog SessionViewCatalog { get; }
+
+    /// <summary>
+    /// Gets the catalog of the journal files of every session of the store, for readers that follow journals from an offset (the
+    /// statistics of the history). It lists the sessions of removed projects too, which the session lists of the application hide.
+    /// </summary>
+    public ISessionJournalCatalog SessionJournals { get; }
 
     /// <summary>
     /// Gets the skill catalog.
@@ -147,6 +208,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// Gets the plugin runtime used by the host.
     /// </summary>
     public PluginRuntimeManager PluginRuntime { get; }
+
+    /// <summary>
+    /// Gets the SQLite database of this instance, shared by the list of sessions and the plugins. It is a borrowed view:
+    /// the host disposes it when it opened it.
+    /// </summary>
+    public ApplicationDatabase ApplicationDatabase { get; }
 
     /// <summary>
     /// Gets the current project descriptor used for host composition.
@@ -203,12 +270,20 @@ public sealed class CodeAltaHost : IAsyncDisposable
             ? new BuiltInCodeAltaSkillRootProvider()
             : new BuiltInCodeAltaSkillRootProvider(options.BuiltInSkillRoot);
 
+        var retentionProtection = options.RetentionProtection ?? new SessionRetentionProtection();
+        // Borrowed plugin workers may already be running without this registry. They cannot be retroactively
+        // qualified by an empty snapshot or by assigning a new property after startup.
+        if (options.PrestartedPluginRuntime is { } prestarted
+            && (!prestarted.IsStarted || !ReferenceEquals(prestarted.SessionRetentionAdmission, retentionProtection)))
+            retentionProtection.MarkUnknown("prestarted-plugins", "external_admission_unqualified");
         PluginRuntimeManager? pluginRuntime = null;
         ModelProviderRegistry? modelProviderRegistry = null;
         AgentHub? agentHub = null;
         SessionRuntimeService? runtimeService = null;
         var ownsPluginRuntime = false;
         var ownsLogging = false;
+        ApplicationDatabase? applicationDatabase = null;
+        ApplicationDatabase? ownedApplicationDatabase = null;
 
         try
         {
@@ -222,6 +297,41 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 StateRoot = string.IsNullOrWhiteSpace(options.StateRoot) ? globalRoot : Path.GetFullPath(options.StateRoot),
             };
             Directory.CreateDirectory(catalogOptions.StateRoot);
+            var startupScratchpadCleanup = options.StartupScratchpadCleanup;
+            if (startupScratchpadCleanup is not null
+                && (!string.Equals(startupScratchpadCleanup.StateRoot, catalogOptions.StateRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                    || !string.Equals(startupScratchpadCleanup.GlobalRoot, globalRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+                throw new ArgumentException("Startup scratchpad ownership must match the host roots.", nameof(options));
+            // No hub, actor, provider or runnable host has been constructed here yet. All execution routes
+            // (including resumed/autonomous work) inherit this barrier instead of each adding a waiter.
+            // Never use WaitAsync(token): cancellation cannot release admission while deletion runs.
+            if (startupScratchpadCleanup is not null)
+            {
+                var enabled = false;
+                var configurationValid = false;
+                try
+                {
+                    // Read only; never materialize defaults or rewrite the normal instance's shared
+                    // configuration during developer startup. Only an actually missing file defaults on.
+                    enabled = new CodeAltaConfigStore(catalogOptions).LoadGlobalStorageSettings().ClearScratchpadOnStartup;
+                    configurationValid = true;
+                }
+                catch (Exception)
+                {
+                    // No unreadable, malformed or semantically invalid policy authorizes deletion.
+                    // The worker retains a bounded invalid-configuration result for late subscribers.
+                }
+                await startupScratchpadCleanup.RunAsync(enabled, configurationValid, cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            // One database for the instance: the list of sessions and the plugins use the same file and the same queue of writers.
+            applicationDatabase = options.ApplicationDatabase ?? options.PrestartedPluginRuntime?.ApplicationDatabase;
+            if (applicationDatabase is null)
+            {
+                applicationDatabase = ownedApplicationDatabase = ApplicationDatabase.Create(catalogOptions);
+            }
+
+            applicationDatabase.StartMaintenance();
             // The owner of the global root keeps the coordinator instructions current; a second instance on a
             // separate state root is usually another build, and only supplies them when they are missing.
             if (!catalogOptions.HasSeparateStateRoot || !File.Exists(Path.Combine(globalRoot, "AGENTS.md")))
@@ -246,6 +356,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
                         new PluginRuntimeManagerOptions
                         {
                             GlobalRoot = globalRoot,
+                            SessionRetentionAdmission = retentionProtection,
+                            ApplicationDatabase = applicationDatabase,
                             ProjectContext = new PluginProjectContext
                             {
                                 ProjectId = currentProject.Id,
@@ -266,7 +378,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             }
 
             var sessionJournalFile = new AgentSessionJournalFile();
-            var sessionViewCatalog = new SessionViewCatalog(catalogOptions, sessionJournalFile);
+            var sessionViewCatalog = new SessionViewCatalog(catalogOptions, sessionJournalFile, serializer: null, applicationDatabase);
             if (catalogOptions.HasSeparateStateRoot)
                 await SeedViewStateAsync(sessionViewCatalog, globalRoot, cancellationToken).ConfigureAwait(false);
             var pluginOperationOptions = CreatePluginOperationOptions(options, catalogOptions, currentProject);
@@ -283,8 +395,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
             var instructionTemplateProvider = new AgentInstructionTemplateProvider(skillCatalog, catalogOptions, contentLocator: null, configStore: null, discoveryScope: options.DiscoveryScope);
             modelProviderRegistry = new ModelProviderRegistry();
             options.ConfigureModelProviders?.Invoke(modelProviderRegistry);
-            var modelProviderInitializationService = new ModelProviderInitializationService(modelProviderRegistry);
-            agentHub = new AgentHub(modelProviderRegistry, catalogOptions.StateRoot, sessionViewCatalog.JournalStore.ProjectionCache);
+            var modelProviderInitializationService = new ModelProviderInitializationService(modelProviderRegistry, null, retentionProtection);
+            agentHub = new AgentHub(modelProviderRegistry, catalogOptions.StateRoot, sessionViewCatalog.JournalStore.ProjectionCache, retentionProtection);
             var agentSessionCatalog = new AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore());
             var projectFileSnapshotCache = new ProjectFileSnapshotCache();
             var eventFailurePolicy = options.PluginAgentEventFailurePolicy ??
@@ -340,11 +452,15 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 pluginRuntime,
                 ownsPluginRuntime,
                 ownsLogging,
+                applicationDatabase,
+                ownedApplicationDatabase,
                 currentProject,
                 options.OwnedCommandReceiptCapacity,
                 reviewOwnedPermissions,
                 options.EnableOwnedAsks,
-                options.EnableOwnedUserInput);
+                options.EnableOwnedUserInput,
+                startupScratchpadCleanup,
+                retentionProtection);
         }
         catch (Exception creationFailure)
         {
@@ -372,15 +488,24 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 // Retain this exact outer inventory even when an inner plugin marker already has OuterDependencies.
                 throw new AgentDependencyRetentionException("host creation", "plugin barrier", [barrierFailure], acquisitions);
             }
-            await RollbackHostCreationAsync(
-                creationFailure,
-                () => runtimeService?.DisposeAsync() ?? ValueTask.CompletedTask,
-                () => agentHub?.DisposeAsync() ?? ValueTask.CompletedTask,
-                () => modelProviderRegistry?.DisposeAsync() ?? ValueTask.CompletedTask,
-                () => pluginRuntime?.DisposeAsync() ?? ValueTask.CompletedTask,
-                LogManager.Shutdown,
-                ownsPluginRuntime,
-                ownsLogging).ConfigureAwait(false);
+            try
+            {
+                await RollbackHostCreationAsync(
+                    creationFailure,
+                    () => runtimeService?.DisposeAsync() ?? ValueTask.CompletedTask,
+                    () => agentHub?.DisposeAsync() ?? ValueTask.CompletedTask,
+                    () => modelProviderRegistry?.DisposeAsync() ?? ValueTask.CompletedTask,
+                    () => pluginRuntime?.DisposeAsync() ?? ValueTask.CompletedTask,
+                    LogManager.Shutdown,
+                    ownsPluginRuntime,
+                    ownsLogging).ConfigureAwait(false);
+            }
+            finally
+            {
+                // The database the creation opened goes with the creation that failed.
+                if (ownedApplicationDatabase is not null) await ownedApplicationDatabase.DisposeAsync().ConfigureAwait(false);
+            }
+
             throw;
         }
     }
@@ -508,6 +633,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// <exception cref="AggregateException">Multiple cleanup stages failed.</exception>
     /// <exception cref="AgentDependencyRetentionException">A required prerequisite was not released; dependent acquisitions remain owned.</exception>
     public ValueTask DisposeAsync() => PluginEventDependencyBarrier.EnterDispose(PluginRuntime, _disposeTask);
+
+    private async ValueTask DisposeModelProvidersAsync()
+    {
+        await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
+        await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
+    }
 
     /// <summary>Closes owned read/command admission and starts their independent shutdown controls without joining them.</summary>
     /// <remarks>

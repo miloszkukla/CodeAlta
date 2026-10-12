@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Catalog.Storage;
 using CodeAlta.Plugins;
 using NeoAstra;
 
@@ -6,7 +7,7 @@ namespace CodeAlta.Desktop;
 
 /// <summary>
 /// What the start-up screen says below its progress bar while the host starts: nothing in the usual start,
-/// and the plugin being built when a source plugin is new or has changed.
+/// scratchpad cleanup while its worker runs, and plugins being built when source plugins changed.
 /// </summary>
 /// <remarks>
 /// The start-up screen is a document without a bridge to the host: it reads this status as a file of the
@@ -27,6 +28,12 @@ internal sealed class DesktopStartupStatus
         set { lock (_gate) _text = value ?? string.Empty; }
     }
 
+    /// <summary>Shows the actual cleanup worker; plugin preparation begins only after it settles.</summary>
+    internal void SetScratchpadCleanup(ScratchpadCleanupSnapshot snapshot)
+        => Text = snapshot.State == ScratchpadCleanupState.Running
+            ? $"Clearing scratchpad… {snapshot.ProcessedFiles:N0} files and {snapshot.ProcessedDirectories:N0} folders processed."
+            : string.Empty;
+
     /// <summary>The status as the JSON document the start-up screen reads.</summary>
     internal byte[] ToJson()
     {
@@ -43,9 +50,12 @@ internal sealed class DesktopStartupStatus
 }
 
 /// <summary>
-/// The application's files, plus the start-up status document.
+/// The application's files, plus the start-up status document and the scripts of plugins.
 /// </summary>
-internal sealed class DesktopStartupResources(INeoResourceProvider assets, DesktopStartupStatus status) : INeoResourceProvider
+/// <param name="assets">The files of the application.</param>
+/// <param name="status">The start-up status.</param>
+/// <param name="modules">The server of the plugins' scripts (<see cref="DesktopPluginModules.Prefix"/>), or null when plugins have no window.</param>
+internal sealed class DesktopStartupResources(INeoResourceProvider assets, DesktopStartupStatus status, DesktopPluginModules? modules = null) : INeoResourceProvider
 {
     private readonly INeoResourceProvider _assets = assets ?? throw new ArgumentNullException(nameof(assets));
     private readonly DesktopStartupStatus _status = status ?? throw new ArgumentNullException(nameof(status));
@@ -54,6 +64,9 @@ internal sealed class DesktopStartupResources(INeoResourceProvider assets, Deskt
     public NeoResourceResponse? GetResponse(NeoResourceRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // The files of plugins are answered by their own server: nothing under this prefix is a file of the application.
+        if (request.Uri.AbsolutePath.StartsWith(DesktopPluginModules.Prefix, StringComparison.Ordinal))
+            return modules?.GetResponse(request) ?? NeoResourceResponse.Empty(404, "Not Found");
         return string.Equals(request.Uri.AbsolutePath, DesktopStartupStatus.DocumentPath, StringComparison.Ordinal)
             ? NeoResourceResponse.FromBytes(_status.ToJson(), "application/json")
             : _assets.GetResponse(request);

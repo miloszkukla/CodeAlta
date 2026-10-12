@@ -7,6 +7,9 @@ feature gets a page. This is how.
 ## What a capture is
 
 - One capture is **2400x1500** pixels: the window at 1600x1000 CSS pixels on a display at 150%.
+- Use the app's **Dark** theme to match the website's default dark background. Feature screenshots must not
+  have a white background. Select Dark with the real theme control before capturing; do not recolor the
+  picture or override theme colors with capture styles. Light captures are only for an explicit theme comparison.
 - It is taken on the **developer instance** (`alta --dev`), which runs beside the normal one and has its own
   sessions and view state. Build the configuration the normal instance does not run from (`Release` when it runs
   from `bin/Debug` of this checkout, `Debug` otherwise: see "Debug or Release" in `AGENTS.md`) and start it:
@@ -61,9 +64,12 @@ a restart of the instance removes both.
 - Show only the sessions of the scene:
   `.session-row:not(:has(> button[title^="A title"])):not(...) { display: none !important }`.
 - Hide what only says the timeline is long: `.load-more-bar, .timeline-bottom-button`.
-- The tools of the server move no real pointer: what a row shows under the pointer (the buttons of a project row
-  in `explorer`) is shown with a style, `display: inline-flex !important` on the `.project-row-action` and
-  `.project-actions-trigger` of that row.
+- Show hover-only controls (the buttons of a project row in `explorer`) only after real pointer input. Before
+  capturing them, check that the row matches `:hover` and that its controls are visible through their computed
+  styles. The `hover` tool in the pinned NeoAstra 1.3.0 dispatches synthetic DOM events: its success message does
+  not mean CSS `:hover` applies. Until the backend supports real hover, move the pointer manually or leave the
+  row unhovered. Do not force `.project-row-action` or `.project-actions-trigger` visible with an injected style
+  to stand in for hover.
 - The minimize, maximize and close buttons of the window are drawn by the system and are not in the capture. Add a
   fixed 138x38 box at the top right with the glyphs `E921`, `E922`, `E8BB` of *Segoe Fluent Icons*, in
   `var(--text)`. A dialog that is open covers the page: append the box to the dialog.
@@ -87,6 +93,14 @@ closes every tab and dialog, opens what it shows and takes the capture.
 | `theme-dark`, `theme-light`, `themes` | One scene in each theme; `themes` is a montage of six color schemes. |
 | `work-items`, `issues`, `sub-agents`, `pull-request`, `conversation-width` | The Work items and Issues tabs of CodeAlta, a session with more sub-agents than the sidebar lists (five), the pull request menu (a crop), a conversation at 70%. |
 | `terminal`, `worktrees`, `automations`, `plugins` and their close-ups | They need state that is built for them (a running terminal, two worktrees, automations in the project configuration, a temporary plugin) and removed afterwards. |
+| `worktree-manager` | The **Worktrees…** window of a public project, showing the project folder and existing worktrees. Inspect paths and session titles before capturing. View only: do not select or remove worktrees for the picture. |
+| `remote-control` | A crop of the **Remote Control: off** popover of a public-project Claude Code session and its composer bar. Do not turn it on, create a live remote link or manufacture a connected state for a picture. |
+| `statistics-overview`, `statistics-activity`, `statistics-models`, `statistics-tools`, `statistics-tools-time`, `statistics-projects`, `statistics-filters` | The Statistics tab beside a session tab, in the dark theme, with the numbers of a real profile for a space of public projects. `overview` is the last 90 days by week, the time by project; the pages are taken from their top, and `tools-time` is the Tools page scrolled to its end; `filters` is a crop of the bar with the **Filter** menu open. |
+| `statistics-history`, `statistics-history-reading`, `statistics-sessions` | With the sessions of the developer instance itself: the first card of the tab (a crop), the tab while the history is read, and the Sessions page of the last 30 days. |
+| `statistics-session-menu` | The context menu of a public-project session, showing **Statistics of this session**. This does not open or export any Statistics data. |
+| `documentation`, `landing` | The shipped guide and the Welcome tab, in the dark theme with the Explorer hidden. Use public guide content and inspect all recent project/session labels before capture; do not create shared catalog entries just to dress the page. |
+| `canvases`, `canvas-board`, `canvas-agent` | The Canvases page with the two canvas samples; a session whose agent used `alta canvas` and `alta statistics`, alone, and with the Board tab of the `canvas-board` sample in a pane at its right. |
+| `plugin-buttons`, `plugin-buttons-settings` | The top of the window with the buttons of the `canvas-checklist` sample and its Checklist tab (a crop); **Settings > Plugins** on the tab of the project, without the two lines of folders at its top, made tall enough to show the buttons of every plugin (a crop of the Settings window). |
 
 Changes made for a capture are applied as patches and reversed after it. Record `git status`, `HEAD` and
 `git stash list` of each repository before, and compare after: they must be the same.
@@ -107,12 +121,40 @@ What the scenes with state of their own need:
   and put the file back. Automations are paused on the developer instance: let them run for the capture only.
 - **Plugins.** `alta plugin create <name>` makes a plugin of the user in `~/.alta/plugins`, which the two
   instances share: remove its folder and its build cache right after the capture.
+- **Statistics.** Keep the existing, approved real-data pictures unless a new capture has its own authorization
+  and reviewed isolation procedure. Never move, rename or delete user journals to shape a picture, and do not
+  swap exported tables into the regular developer database. A Statistics database is not "numbers only":
+  cursor state can retain session titles and project references, and the application database also contains
+  session projections. A public-project filter on the page does not sanitize those stored values. A future
+  export procedure must account for every retained field, backups and SQLite sidecars, startup plugins and
+  automations, and crash-safe restoration before it is run. Read every legend, tool name and program name of
+  a picture before keeping it; do not expose real session titles on Sessions or Agents pages.
+- **The Sessions page and history controls.** New pictures of session lists, **Reset statistics…** or
+  **Read all the history** require an approved disposable fixture containing only its own scene data. Do not
+  reset an existing developer profile or edit its projection metadata for screenshots. The pages share one
+  period: set it again before each page.
+- **Canvases and plugin buttons.** The `canvas-board` and `canvas-checklist` samples of the
+  `codealta-plugin-runtime` skill are copied to `<folder>/.alta/plugins/` of the folder the developer instance
+  is started in, and removed afterwards with their build folder under `~/.alta/cache/plugins/build/project`.
+  The canvases of a project plugin are listed for every project, but its buttons are shown, and
+  **Settings > Plugins** lists it, only for the project of the catalog it belongs to: for `plugin-buttons` the
+  sample is in a public project of the catalog, the developer instance is started in that folder, and a session
+  of that project is in front. The items of the checklist are added with `alta canvas invoke checklist add`;
+  they are kept in `~/.alta/plugin-data/plugin_canvas-checklist`, which the two instances share: remove it, or
+  put back what was there. The session of `canvas-agent` is a real one, sent with a small model: its prompt asks
+  for `alta canvas list`, `open` and `show`, then `alta statistics summary`, and for no file change.
+  Use the actual **Notes** and task-proposal placement rather than moving overlays only for the picture.
+  The default Notes chip now leaves room for the first message's timestamp; saved geometry is retained.
+  The Plugins page names the folder of the plugins of the user, which has the name of the account:
+  `.settings-file-locations` is hidden for `plugin-buttons-settings`.
 - **Add provider.** The menu lists the built-in providers the profile does not have: take the picture on a
   profile of its own (`--catalog-root`, `--data-root` and the other roots of an isolated launch, with
   `--mcp-port`), with one provider that is disabled in its `config.toml`. `add-provider` is the crop of the
   Settings window. The folders of that profile are outside any `.alta` folder, or the start is refused. The
-  `mcp-server` picture is taken there too: it shows the address of a normal instance (port 2582), which the
-  page of an instance on another port does not have, so the port is changed in the text of the page.
+  `mcp-server` picture can instead be taken on the ordinary developer instance and cropped to Settings.
+  Keep the actual address and client configuration in the picture: the developer instance normally uses
+  port 2583, while the normal instance uses 2582. Explain that distinction in the caption; never rewrite
+  a port or configuration value in the page just for the capture.
 - **The sidebar.** A project lists its recent sessions only, and the sessions of the scenes get older: click
   **Show more** until they are all listed, then hide the others and the row of **Show more** itself
   (`.session-list-disclosure`).
@@ -161,3 +203,9 @@ A picture of the desktop application only is a figure:
 
 Build the site (`lunet build` in `site/`) and look at the pages. The pictures also ship with the application,
 in its user guide (`content/user-guide/img`): a test checks that every picture a page names is there.
+
+## The banner
+
+`site/img/alta-banner.png` (1280x640) is the picture of a link to the website or to the repository. It is drawn by
+`python img/make-banner.py` from the repository root (Pillow, Windows fonts) with a capture of the site,
+`alta-desktop-split-three.webp`: retake that capture first, then run the script again.

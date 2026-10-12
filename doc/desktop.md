@@ -62,7 +62,10 @@ plugins and their MCP servers) starts beside the view rather than before it. The
 drawn for the application's theme, not the system's: dark symbols on the light theme, light ones on
 the dark themes, and they follow a theme change at once. The theme and its background are kept in
 `appearance.json` in the WebView data directory, which is what lets the window open in the right
-colors before any page exists.
+colors before any page exists. On Windows the window is also filled in that background where the view
+has not drawn yet, the part a resize uncovers: NeoAstra registers its window class with the system's
+window color, white, so `DesktopWindowBackground` gives the class a brush of the theme's background
+when the window is created, and a new one when the page changes its theme.
 
 The view loads the documents of the application and no other: the start-up screen, then the
 application (`DesktopApplication.DecideNavigation`). Its history still holds the start-up screen, which
@@ -102,7 +105,7 @@ CodeAlta keeps an icon in the notification area (the menu bar on macOS, the syst
 with **Open CodeAlta** and **Exit**; selecting the icon opens the window too. Closing the window can
 hide it and leave the application running there, so sessions keep running. What closing does is the
 user's choice, kept in `preferences.json` in the application data directory (`onClose`: `ask`,
-`keep` or `exit`) and shown by Settings → Appearance → **When the window is closed**:
+`keep` or `exit`) and shown by Settings → General → Startup and closing → **When the window is closed**:
 
 - **Ask each time**, the choice of a new profile. The page asks **Keep CodeAlta running?**, saying
   where CodeAlta stays, with **Keep running**, **Exit CodeAlta**, **Cancel** and a **Remember my
@@ -213,11 +216,16 @@ ends (`DesktopTerminalStart`):
 
 At its start the desktop asks nuget.org whether a newer `CodeAlta` package is published, as the
 terminal application does for its own package (a prerelease build also considers prereleases). It
-stays open, or in the notification area, for days, so it asks again: the page asks the host every
-half hour, and when its window comes back after that long; the host looks at nuget.org again when
-its last look is four hours old, or five minutes old after a look that failed or when the About page
-is opened. Each newer version is announced once. Installing a version and opening its release notes
-use what the last look found. The
+stays open, or in the notification area, for days, so the host checks again every ten minutes,
+even when the window is hidden. The page reads the result every ten minutes and when the window
+comes back; opening About can refresh a check after five minutes. Startup, periodic and About
+checks share one in-flight request. A failed check keeps a known available version and can be
+retried after five minutes. Each newer version is announced once per page lifetime, in a bottom-right
+notice that stays until dismissed rather than disappearing after a few seconds. It has its own
+toaster, so transient messages cannot evict it. A result received while the
+window is hidden is announced when it comes back. Installing a version and opening its release
+notes use what the last look found. Closing the application cancels and joins the check and stops
+its timer. The
 tool package only names one package per platform (`CodeAlta.win-x64`, `CodeAlta.Tui.linux-x64`), and
 nuget.org can list it well before those: a version counts once the package of the running platform
 lists it too, so that the update command cannot fail on a package that is not there yet. A
@@ -453,7 +461,8 @@ in the popover. **Do not ask again** makes the next ones run at once, and their 
 ellipsis; what is refused is then said in a notice. The two answers are kept in this WebView's local
 storage (`codealta.desktop.confirm.sessionDelete.v1`, `codealta.desktop.confirm.projectArchive.v1`) and
 taken back with **Ask before deleting a session** and **Ask before archiving a project** of
-**Settings → Appearance**. Nothing is typed to delete a session: the request still names the session by
+**Settings → Permissions → Confirmations**. These manual-action confirmations do not control automatic
+session retention. Nothing is typed to delete a session: the request still names the session by
 its id and the title it is listed with (`confirmedTitle`), and the host refuses a session whose title
 is no longer that one. After a deletion the row that takes the place of the deleted one has the focus,
 so several sessions are deleted from the keyboard. A question goes away with its row when the Explorer
@@ -529,8 +538,10 @@ agent of its own. Such a session is not running (it takes a prompt) and is not i
 
 - its row in the Explorer and its tab show a dot that breathes, quieter than the spinner of a run
   (`BackgroundMark`), where the spinner would be;
-- the status line above the prompt says **N background tasks** after its usual text, also while a run
-  thinks. It opens the list of the tasks, each with what it does, its kind, how long it has been going
+- the status line above the prompt says **N background tasks running** with a green ring spinner,
+  distinct from the dot-matrix **Thinking** indicator. The count excludes completed, failed and stopped
+  tasks; reduced motion keeps the ring still without hiding the count. It opens the list of the tasks,
+  each with what it does, its kind, how long it has been going
   on and a button that stops it (`BackgroundTasksStatus`);
 - the tile of the tool call that started a task says **Running in the background** in the place of
   **Completed**, with the spinner of a call that runs, and **Stopped in the background** or **Failed in
@@ -567,10 +578,11 @@ shows more than a task of a provider, because CodeAlta owns its process:
   (`WithJobTasks`: kind `command`, the title of the job or its command as the description, `IsJob`,
   `ExitCode`, `EndedAt`) and counts the ones that run in `ListOverview`, so the dot, the count and the
   spaces follow them as they follow a task of Claude Code. The wire says `isJob`, `exitCode` and
-  `endedAt`, and the state `completed` for a job that succeeded.
+  `endedAt`, and the state `completed` for a job that succeeded. The RPC and frontend accept all 24
+  entries (16 provider tasks and 8 host jobs), so a busy provider does not hide its session's jobs.
 - The list keeps a job for ten minutes after it ended (`listedBackgroundTasks`), with **Succeeded**,
-  **Failed** and its exit code, or **Stopped**; the status line then says **Background tasks** without a
-  count while nothing runs.
+  **Failed** and its exit code, or **Stopped**; the status line then says **No background tasks running**
+  with a static terminal icon. It still opens those recent results, without implying work is active.
 - A job has a button that opens what it writes in a window (`BackgroundJobDialog`): the output as it
   comes, in the read-only terminal of a tool call, with the time it has run, its exit code and **Stop**.
   The output is followed through `toolCalls.observe` with the identity of the job in the place of a
@@ -584,6 +596,46 @@ shows more than a task of a provider, because CodeAlta owns its process:
   user.
 - The question before the application exits counts a session whose job runs with the sessions that
   run (`CountSessionsAtWork`): exiting ends the commands.
+
+**Remote Control.** A session whose provider has it (`SessionChoicesResponse.SupportsRemoteControl`, true
+for Claude Code; absent otherwise) has a **Remote Control** button in the bar of its composer
+(`RemoteControlButton`, the `remote` icon), beside **Reminders**. Its color says the state the runtime state
+of the session gives (`SessionRuntimeStateEntry.RemoteControl`, absent while off; `remoteControl.ts` reads it,
+and a link that is not one of `https://claude.ai/` is dropped): yellow while connecting, green when on, red
+when it failed. Its popover has the link, **Open in browser** (`markdownLinks.open`; it closes the popover, whose
+button would otherwise keep the focus a permission request takes), **Copy link**, **Turn
+on**, **Turn off** and **Try again**, and says why a request was refused (`busy`, `unavailable`). The panel
+shows what the host answered until the runtime state says it too. While connected, the popover shows the link
+as a QR code (`RemoteLinkQr`: `uqr` encodes it, error correction M with a quiet zone of four modules, drawn as
+one SVG path, 128 px, dark on white in both themes, which phone cameras read best).
+
+- **Remote Control…** in the Actions menu of a Claude Code session (Explorer and session list; the provider
+  type comes from the provider brands) selects the session and opens the popover: `main.tsx` keeps the
+  request (`remoteControlAsk`, a session and a counter) and passes it to that session's panel. It takes the
+  authority of a change of the session (`sessionActionAccess`, `"remote-control"`).
+- `sessions.setRemoteControl` (epoch, session, enabled) reaches `OwnedSessionCommandService.SetRemoteControlAsync`:
+  a session that is not attached (CodeAlta was started again) is attached with the options it runs with, as a
+  send would attach it but without a run (`EnsureOwnedCoordinatorSessionAsync`), and is shown on claude.ai under
+  its title. Those options include what plugins give its runs (`PluginOrchestrationBridge.AugmentAttachmentAsync`):
+  otherwise the next send would not match them, would replace the attachment, and would end the process of Claude
+  Code that holds the bridge. It answers `ok` with the state, `busy` while its provider is being changed or it is
+  being deleted, `unavailable` for an unknown session or a provider without Remote Control. It is not a
+  command of a run and leaves no receipt.
+- A send that attaches the session again (another model, effort or agent prompt) ends the bridge with the old
+  attachment; the runtime turns Remote Control on again in the new one (see `doc/providers.md`, "Remote Control").
+- The host remembers the sessions that have it on (`preferences.json`, `remoteControlSessions`, the last
+  turned on first, at most 32). **Settings > General > Startup and closing > Turn Remote Control back on when CodeAlta starts**
+  (`reconnectRemoteControl`, written only as `true`, `desktopShell.setReconnectRemoteControl`) has them
+  connected again when the host starts (`DesktopRemoteControl.Reconnect`, one after the other, in the
+  background; an unknown session is forgotten). Off by default: otherwise Remote Control is off after a restart,
+  and the sessions remembered are forgotten when the host starts (`DesktopPreferences.AtStart`), so that the
+  setting turned on later reconnects only the sessions that are on when CodeAlta exits next.
+- **Remote Control…** in the Actions menu of a session asks its button to open the popover with a request the
+  button marks as done once it shows it: a button mounted again (another space, the tab opened again) does not
+  open it again.
+- The permission card checks, while a run goes on, that the request it shows still waits
+  (`waits` of the reviewer, a read that publishes nothing): a request answered on claude.ai is withdrawn by
+  Claude Code, and the card then reads the requests again.
 
 ### Projects and saved sessions
 
@@ -729,7 +781,7 @@ space than Default is shown joins that space; a folder that is already a project
 the shown one (`joinShownSpace`) instead of being opened elsewhere.
 
 **Tabs.** Each space has its own tabs (sessions, code editors, Changes, terminals, Work items, Issues,
-Automations) and its own layout. Showing a space swaps the Explorer and the tabs; the tabs of a space
+Automations, canvases of plugins) and its own layout. Showing a space swaps the Explorer and the tabs; the tabs of a space
 come back when it is shown again, also after a restart. The panes of a space that is not shown are not
 in the page; its sessions keep running in the host, and a prompt being typed is kept. When code editors
 hold unsaved edits, leaving the space asks first (Save, Discard, Cancel). A space that is gone (removed
@@ -749,7 +801,8 @@ run, a provider works in the background. Above the buttons, up to three lines na
 or failed in a space that is not shown (`spaceCalls`: one for each space, a session that waits before one
 that failed, named for the first space of its project); a click shows that space and opens that session.
 When a session starts to wait in another space, a toast says so once, with **Show**; what already waited
-when the window started or left a space is not said.
+when the window started or left a space is not said. **Show** keeps the current tabs and asks about unsaved
+edits when leaving, including editors opened after the toast appeared or while its session was being read.
 
 **New space.** The window (`SpaceDialog`) has a row of ready-made spaces (`spaceTemplates`: Work,
 Personal, Open source, Experiments, Learning, Clients; a name, an icon and a color in one click, the
@@ -811,7 +864,9 @@ refuses because the session started working puts the prompt in the queue instead
 steering row reads **Steer pending** until its message appears in the timeline or its turn ends;
 deleting it then only removes the row, since the agent may already hold it. Steering that cannot
 reach the turn becomes the first queued prompt, and a prompt with images is queued rather than
-steered. The Send button is a split button: its caret chooses **Send now** or **Enqueue until
+steered. An image-bearing queued row's disabled **Steer now** tooltip explains that steering
+accepts text only and its prompt waits for the next turn, even while a turn is running.
+The Send button is a split button: its caret chooses **Send now** or **Enqueue until
 idle**, which queues every prompt. A request the host did not confirm keeps its key and offers
 **Try again**; nothing is sent twice or retried by itself. The rows are app memory only, not kept
 across reloads. A Send that is not accepted for another reason leaves the prompt in the composer
@@ -1168,6 +1223,33 @@ records; a turn that begins further back gets no row) and returns at most 32 row
 With the Statistics plugin turned off in **Settings > Plugins**, the next read (the next turn, or
 reopening the session) returns no rows.
 
+The same plugin also keeps the statistics of all the sessions in the application database: the history job, the
+flow of the sessions that write and the `StatisticsQueries` a statistics page asks run only in this application,
+through `DesktopPlugins.StatisticsDefinition`, which hands the plugin the journals of the session store of the
+instance (`CatalogOptions.StateRoot`, so the developer instance reads its own sessions). The plugin is the owner
+(`StatisticsPlugin.Statistics`, an `IStatisticsService`: status, events, controls, queries); `doc/statistics.md`
+describes the store, the job and the commands.
+
+### Statistics
+
+The same plugin gives the window a **Statistics** canvas (scope Application): the numbers of all the sessions as
+dashboards, drawn by the module `statistics` of the application's own build (`src/statistics/canvas.tsx`, named
+with `PluginScript.App("statistics")`) and fed by the plugin through `alta.rpc`. It opens from:
+
+- the **Statistics** button at the top right of the title bar, before the space switch (a plugin button, icon
+  `chart-column`): a small ring while the history is read, a dot while the first-time choice waits;
+- **Statistics** in the search of the window, `/statistics`, and `Ctrl+G` then `C`;
+- the **Statistics of this project** line of the menu of a project, which opens the canvas for that project only (its own tab,
+  key `project:<project id>`);
+- the **Statistics of this session** line of the menu of a session, and the **Session statistics** button at the foot of the
+  details of the card of a turn, which open the canvas for that session and its sub-agents (its own tab, key
+  `session:<session id>`): the session of the row or of the card, whatever is selected;
+- `alta canvas open statistics`, and `alta statistics` for the numbers themselves.
+
+Each space has its own Statistics tab, which starts on the space it shows (nothing for the space that holds every
+project). The calls the canvas makes are the plugin's own (`statistics.*`, `doc/statistics.md`). The shortcut and the
+button exist only in this application: CodeAlta TUI has neither.
+
 ### Persisted event history
 
 Selecting a session shows its latest turn: bounded pages of its persisted canonical events, up to 1,000
@@ -1419,6 +1501,11 @@ automatically, refreshes every ten seconds after the previous read completes, an
 notes, cleared notes and no notes event share the same empty result; a failed read is distinct.
 There is no editing, automatic mutation retry or browser persistence. This feature does not require ask opt-in.
 
+The default Notes position leaves the first message heading clear. Proposal cards sit to the left of
+Notes, or to its right if Notes was dragged left. When neither side fits, proposals use a scrollable
+bottom strip in the timeline, and Notes is temporarily clamped above it. This does not overwrite saved
+Notes geometry or change either overlay's collapsed state; removing the proposals releases that space.
+
 Selection/remount changes detach presentation but retain the original read. While it is pending,
 another local refresh is refused; after failure, the next refresh is a new read, not a recovered write
 outcome. Host identity change requires reload before further operations. Notes shares the host's
@@ -1429,6 +1516,89 @@ of an unchanged journal does not open it and a grown journal is read only past t
 scanned. A notes scan does not hold the journal gate, so it does not delay timeline pages or event
 appends for the same session. Reload can perform a
 fresh durable read without restoring run/queue/interaction authority.
+
+## Canvases
+
+A plugin can provide tabs, called canvases (see "Canvases" in [Plugins](plugins.md)). A canvas tab is a tab of the space it was opened in, like an editor or a terminal: it is kept with the other tabs of that space (`codealta.desktop.fileTabs.v1.<space id>`), opens in the pane that is active, can be dragged, split, closed and reopened, and comes back when the window restarts with the title, the icon and the status the plugin gave it. A stored list that holds the same tab twice (a session canvas was once a tab for each project it was opened from) restores the first and every other tab. A canvas opens from the places below, each in the space the window shows; a plugin opens its own, and an agent asks for one with `alta canvas`.
+
+- **The Canvases page.** A button of the title bar rail, after Issues, opens the Canvases tab (`view: "canvases"` in `fileTabs`, one for each space, kept and restored with the other tabs). It has one card for each canvas that the plugins declare: its icon and title, its scope (Application, Project or Session), its description, the plugin, how many actions it declares for agents, and which tabs of it are open in this space. **Open** opens the canvas: a canvas of the application directly, a canvas of a project for the project in front, a canvas of a session for the session in front, or for the project or the session chosen in the list of its card (the projects of the space that is shown, and its sessions, the ones used last first). A card that has nothing to open for says so in the title of its button. **New canvas** puts a request in the new-session prompt of the project in front, which names the `codealta-plugin-runtime` skill and asks for a canvas; the user completes it and sends it. A prompt that already holds text is left as it is. Without any declared canvas the page says so and offers **New canvas**. The page reads the declarations again when it comes to the screen, never while it is hidden, and follows the plugins as they are built.
+- **The search and the palette.** The command **Canvases** (`/canvases`) opens the page. Each declared canvas is also a command, "Open canvas: <title>" with the slash name `open_<id>`, listed with the commands of plugins and found by its title, its description or its plugin; it opens the canvas for the project or the session in front, and is listed but cannot be run when its scope needs a project or a session that is not selected. A plugin writes none of this.
+- **The menus of the Explorer.** The menu of a project row ends, after its own lines, with a separator and **Open <title>** for the first four canvases of scope Project, then **More…** (the page) when there are others. The menu of a session row does the same with the canvases of scope Session. Every session row has them, the rows of the selected scope and those of a scope that is open and not selected: the canvas opens for the session of the row and the project of its row (`sessionCanvasTarget`, `canvasPages.ts`), so a session of another project takes its own project and a chat takes none, whatever project is in front, and nothing is selected.
+- **Settings > Plugins.** The row of each plugin lists the canvases it declares, with their scope, so that one sees what a plugin brings before opening anything.
+- **Agents.** `alta canvas` lists, shows, opens, focuses, closes and invokes (see `doc/live-tool.md`). A request for a space that is not the shown one adds the tab to the tabs of that space, in memory when the window left that space during the run and in storage otherwise, and does not move the window; the answer says `shown: false`.
+
+What a canvas tab shows is an HTML fragment that its plugin writes, drawn with the components of the window as the content of a plugin dialog is. The page asks the host for the instance each time the tab is shown, so what the plugin pushed while the tab was away is there. The page keeps one `canvases.watch` channel for all the canvases of the window: the requests of plugins for a tab, the pushes to the tabs, the title and status of each tab, and the news that plugins changed.
+
+- **Hidden.** A tab behind another one stays mounted and keeps the latest fragment it was sent without drawing it until it is shown; the plugin is told whether its tab is shown. The tabs of a space that is not shown are not in the page; the plugin keeps their instances, and each tab draws the latest fragment when its space is shown again.
+- **Asked by a plugin.** A plugin that asks for a canvas opens or brings to the front its tab in the space the window shows. For another space the tab is added to the tabs of that space and the window stays where it is.
+- **Closed.** Closing a tab closes its instance, and the plugin lets go of what it kept; a tab that is closed while the host still opens its instance closes it as soon as the host has answered, where a tab that only left the page with its space hides it. A plugin can close its own instance, which closes the tab, in whichever space the tab is: the `closed` event names the tab as an `open` request does, a tab that is drawn hears it from its instance, and the window takes any other tab (one of a space that is not shown, or one that is still asking for its instance) out of the tabs of its space, in memory when it left that space during the run and in storage otherwise. A close that happens while the page does not watch (it is being loaded again, or makes its channel again) is kept with the requests for a tab, in order, and told to the page when it watches, so the tab does not open the instance again. No such close is let go: it holds the place of its instance among the 64 the host keeps until a page has heard it (an instance closed twice is told once), so there are never more closes kept than instances, and a tab that asks for an instance while every place is held is told there is no room and asks again once the page watches. The requests for a tab keep their own limit, the last 16, here and in the window that is not ready to take them. A plugin that closes an instance and asks for its tab again at once keeps the tab: the tab asks for the instance the plugin has now, and a close that was kept for a tab still waiting for the host is let go by the request that follows it. Deleting a space closes the instances of its tabs.
+- **When the plugin is not running.** The tab shows a quiet placeholder with its title and one line that says why: the plugin is not running, is turned off, did not start (with its first error), no longer has the canvas, or could not show it. It offers **Rebuild plugin** and **Open plugin source** when the plugin is a source plugin whose folder the window can name, and **Close**. When the plugin runs again the tab shows its content again by itself.
+- **A tab of a project or a session** is dropped at the next start when its project or its session is no longer in the space; a tab of the application stays.
+
+The title of the tab is the one the plugin gives; the status it gives is shown beside it. The same canvas opened in two spaces is a tab of each, with an instance of its own, and each tab shows the status of its own instance. The icon is the one the plugin names (see "Buttons of plugins" below: a Lucide icon, a brand logo or a file of the plugin), or the icon of a plugin.
+
+## The landing page
+
+The landing page is the start page of the window: a tab titled **Welcome**. It is a canvas of the application (`builtin:landing/landing`, declared by the built-in plugin `landing`, `DesktopLandingPlugin`), so it is a tab of the space it was opened in, is listed first on the Canvases page, is closed, reopened (`Ctrl+Shift+T`) and restored with the other tabs, and is opened by the command **Welcome** (`/landing`), by "Open canvas: Welcome" (`open_landing`), and by `alta landing open` or `alta canvas open` for an agent. The plugin declares the canvas and the command only: the tab is drawn by a module of the application's own build (`PluginScript.App("landing")`, `src/CodeAlta/frontend/src/landing/canvas.tsx`).
+
+- **What it shows.** A hero with the name of the application, three buttons (**New session**, **Open a project**, **Documentation**) and an accent; **Get started**, while there is something to set up; **Recent sessions** and **Recent projects** of the space the window shows, six of each; the cards that plugins pin; and **Explore**, the way to the documentation, the Canvases page, Plugins, Model Providers, Settings and the keyboard shortcuts.
+- **Where the lists come from.** The page reads no file and no journal. The shell lends it what it already has for the space it shows (`LandingShellContext`, given around the tabs of canvases): the projects that are not archived and the sessions of the catalog snapshot, the ones the Explorer lists. Recent sessions are the ones used last, without the sub-agents; recent projects are ordered by their last session, then by name. A click on a session opens it; a click on a project shows its new-session prompt.
+- **Get started.** A step to set up a model provider is shown when the model catalog says no provider is ready (not while providers are still being looked for), and a step to open a first project when the space has none. Each has one button, which runs the command of the window (`model_providers`, `open`). With a provider and a project the section is not there.
+- **Buttons.** Every button of the page runs a command of the window by the name it has after a slash, the way the search runs it (`new_session`, `open`, `model_providers`, `canvases`, `plugins`, `settings`, `help`): a command of the window first, then a command of a plugin of that name. A command that cannot run now shows the notice "… is not available here." The page changes nothing by itself: a project is opened through the Open dialog and a provider is set up on its Settings page, each with the checks they already have. A click on a session or a project opens only what the page lists.
+- **Documentation.** The button runs the command named `documentation`, which opens the documentation shipped with the application in the window. The page never opens a page of the web.
+- **Cards of plugins.** The page reads them with `pluginUi.landingCards` for the space it is shown in (see "Landing cards" in [Plugins](plugins.md)): each card has the title and the icon its plugin declared, a status text, an HTML fragment drawn with the `PluginHtml` component (sanitized, as every fragment of a plugin), and up to three actions that run a command of the plugin or open one of its canvases. A `data-alta-command` element of the fragment runs a command of the plugin of the card, looked up among the commands the host sent with the card and run with `pluginUi.invokeCommand` for the project of the card: never a command of another plugin, and not only when that project is the selected one. An action opens a canvas of the application without a project, as the Canvases page does, and a canvas of a project for the project of the card. The card of a plugin of a project names its project, and is shown only in the spaces that have that project, never for an archived one: nothing of a project reaches the page of a space it is not in. A card that failed is drawn with its title and one line that says it could not be loaded; an error while a card is drawn is caught for that card. The Statistics overview is such a card: without the Statistics plugin there is none.
+- **Reading.** The page reads the cards and the state of the providers when it is shown and each time it comes back in front; again when `pluginUi.watch` says a plugin invalidated its cards (`landing`) or a command of a plugin ended (`refresh`), and when plugins start, are reloaded or stop. A burst of events is one read, a read that changed nothing leaves the cards as they are, and a read that failed keeps them. A page that is hidden reads nothing; nothing is read on a timer, except the state of the providers every four seconds while they are still being looked for.
+- **The accent.** A field of pixels in the colors of the Alta logo, at the right of the hero and faded toward the text: a `<canvas>` of one pixel for each cell (96 by 40 at most), stretched without smoothing, painted about nine times a second by a timer that the page owns. It is a part of the hero, not the background of the page, and nothing of React is drawn again for a frame. It does not move, and no timer runs, when the animation is turned off, when the system asks for less motion (`prefers-reduced-motion`), when the tab is not in front, when the window is hidden (`document.hidden`) or when the hero is scrolled away: one still frame is drawn. It is hidden in forced colors. It needs no library and no change of the content security policy.
+- **Preferences.** Two switches at the bottom of the page, kept in the window on this computer (`localStorage`, so the developer instance has its own): **Show at startup** (`codealta.desktop.landing.startup.v1`, on by default) and **Animation** (`codealta.desktop.landing.animation.v1`, on by default). The same two are in Settings → General → Welcome page (**Show the welcome page at startup**, **Animate the welcome page**, `LandingSettings`), so the page can be turned back on after its tab was closed; both places read one store and follow each other at once.
+- **At startup.** When **Show at startup** is on, the page is opened in front once, when the application starts, in the space the window shows then (`useLandingAtStartup`): after the tabs are restored and once the plugins declare the canvas, within twenty seconds. It does not open again in the same run: not when another space is shown, not when the switch is turned on later, and not after the user closed the tab. A tab of the page that was left open is restored like any tab, whatever the switch. With the plugin `landing` turned off nothing opens.
+- **Settings > Plugins.** The page has a row among the plugins that ship with CodeAlta, **Landing page**, with its description, its canvas (Welcome, Application) and the switch of every such plugin: off writes `[plugins.landing] enabled = false`, and the page is gone at the next start (no tab, no command, `alta landing open` answers `landing.unavailable`).
+
+`alta landing` is described in `doc/live-tool.md`.
+
+## Documentation
+
+The window shows the user guide that ships beside the application (`content/user-guide/`, the pages of `site/docs`) in a tab: `view: "documentation"` in `fileTabs`, one tab of no project, kept and restored with the other tabs. It opens from the book icon of the title bar (`.window-actions`), from the command **Documentation** (`/documentation`), from `alta documentation open`, from a link of a message to a page of the guide, and from the script of a plugin (`alta.host.openDocumentation(page, { anchor })`, served by `PluginHostBridge.openDocumentation`: the command is one of the window, which the commands of plugins do not list).
+
+**The guide.** `ShippedDocumentation` (`CodeAlta.Catalog/Documentation`) is the only reader of the folder.
+
+- It lists the pages (`*.md`), the menus (`menu.yml`) and the pictures (`img/`) once, skipping links of the file system, including a linked guide root. A caller names a page by its path below the folder and a picture by its file name; a name that is not in the list is answered with nothing, whatever it is (a full path, `..`, a backslash, an address). Every file read rechecks the file and all its ancestors through the approved guide root: a missing directory, a symbolic link or a junction observed there refuses the read, even after the index is cached. The byte limits still apply. These attribute checks and the file open are separate operations, not a race-free filesystem sandbox: concurrent replacements can still race them, and the parents of the supplied guide root remain trusted.
+- The navigation is the `menu.yml` of the site: each entry has a `path` and a `title` (the HTML of the site, whose words are the title and whose `bi-` class names the icon). `folder: true` on an entry says that the folder of its page has a `menu.yml` of its own, whose entries are its children. An entry without a shipped page is left out; a guide without a menu lists its pages by name.
+- A page is read as plain Markdown (`ShippedDocumentationMarkup`): the site runs templates over its pages, and the reader replaces the ones the pages use. `{{ alta_shot … }}` and a `<figure>` become a picture of their own, with the picture of this application, what it shows, its caption and its size (read from the header of the file); a figure whose picture the application does not ship is left out with its caption. `{{ alta_yes }}`, `{{ alta_part }}` and `{{ alta_no }}` become a mark. `{{site.basepath}}/docs/…` becomes the page it names. Every link to another page is written from the folder of the guide (`plugins/git.md#sign-in`), whatever the page that links to it, and a link to a heading of the same page names its page. A line that only gives the block under it its classes on the site (`{.table}` above a table) is left out, outside code; the block stays as it is. The styles and the layout of the site are left out.
+
+**The page.** `documentation` (`DocumentationService`) serves `menu`, `page`, `image`, `search`, `ask` and `watch`. No path of the disk crosses the bridge.
+
+- `DocumentationPanel` draws a page as its parts: each text through `MarkdownContent`, the sanitizing boundary of the window, which is not changed for the guide; each picture as an `<img>` the panel writes, whose `data:` URL comes from `image` when the figure comes near the screen. A drawing of a page (an inline SVG of the site) is an image too, never markup.
+- A link is followed by the panel, not by the opener of the window: a target that is a page of the guide (looked up among the pages, never resolved against a folder) opens it; an address of the web goes to the system browser; any other target is not followed.
+- The headings get their addresses from their text once the page is drawn, as the site names them (lower case, a dash for each space), in a `data-doc-anchor` attribute: no `id` of the document is written. The outline lists the `h2` and `h3`.
+- `createDocumentationHub` is the window's: the tab keeps its page, its history and how far each page was read while it is closed. It reads the navigation once for a host and a page when the tab goes to it; an answer that comes after the tab moved on, or after the host changed, is dropped. A hidden tab reads nothing. The page is shown at its place (a heading, or where it was read) after the dock's layout effects finish, not during the panel's own layout effect: a connected new tab can already have a nonzero but unconstrained height, with no scroll range, before its parent sizes the pane. The pending place is tried in a coalesced animation frame; a `ResizeObserver` of the scroller and article retries when a detached or hidden page gains a size. No scroll position is kept meanwhile, and observation stops once the page is placed so later content changes do not replay the target over the reader's scrolling. `documentationPanel.browser.test.ts` covers closing and reopening the cached, multi-block Agent Prompts page through the real `SessionTabStrip`/FlexLayout, as well as detached and hidden panes.
+
+**Ask an agent.** `ask` takes a question and, when it is about a page, the page. `DocumentationAsker` creates a chat (a session of no project) with the default provider of the user's configuration (`DesktopDefaultProvider`, as a new chat does) and no model, so the chat starts with the model its provider is configured with, and sends one prompt: the question, then where the guide is and how to answer (from the guide, shortly, with links to the pages). Nothing of the window decides the provider or the model, and nothing is saved. Everything is checked before the chat is created; the answers are `ok`, `no_provider`, `busy`, `closing`, `not_sent` and `failed`. One question is asked at a time, and none without the user sending it. The page then shows the chat.
+
+**Links of messages.** `DesktopFileLinks.GuidePage` shows a link to a file that is a page of the guide in the Documentation tab instead of the code editor, at the heading its fragment names (`DesktopFileLink.Anchor`, a fragment that is no place in the file).
+
+## Buttons of plugins
+
+A plugin can put buttons in the window (see "Buttons" in [Plugins](plugins.md)). The page draws them with one `PluginButtons` component and reads them with `pluginUi.buttons`, which takes a place (or none for every place), the space the window shows, and the project and session to ask about, and answers with each button, its icon, what it does and the state the plugin gave it.
+
+- **Title bar.** At the top right, before the space switch, the zoom and the theme: left to right, the buttons of plugins, the space switch, the zoom, the theme. The tab strip leaves them the room they take (`--plugin-buttons-width`, measured like the width of the space switch). They are asked about the selected project and session.
+- **Navigation rail.** After Issues and before Settings, two at most; a third and the following fold into a menu. A button that opens a canvas is marked, as the Issues button is, while its canvas is the tab in front.
+- **Menus of rows.** The menu of a project row and the menu of a session row end with the lines that plugins add (an icon, the label, the badge at the end). They are read when the menu opens, for the row of the menu and not for the selection, so a plugin that asks about "its project" gets the project the person clicked. This holds for every session row of the Explorer: the rows of the selected scope, and the rows of a scope that is open and not selected (`ExplorerSessions`: the chats, another project), whose lines are read and run for the session of the row and the project of its scope, without opening the session or selecting its scope. A menu with no plugin line looks as it did.
+- **State.** An icon with a badge: a number (99+ beyond two digits), a dot, or a small ring that turns while the plugin is busy. The tone colors the icon and the badge. A disabled button stays in place; a button the plugin hides is left out. The badge never moves the button: it sits over the corner of the icon.
+- **Reading.** The page reads the buttons of a place when it shows, when the project, session or space it asks about changes, and when `pluginUi.watch` says a command of a plugin ended (`refresh`) or a plugin invalidated its buttons (`buttons`); a burst of events is one read, and a read that changed nothing leaves the buttons as they are. Nothing reads on a timer, and a menu that is closed reads nothing.
+- **Running.** A button that runs a command calls `pluginUi.invokeCommand` with the project and session of the button and the space the window shows, so a command run from the menu of a row works on that row. A button that opens a canvas opens its tab in the shown space, with the project or session of the button, as a plugin's request for a tab does.
+- **Narrow window.** At 1100 px and below, the buttons of plugins fold into one overflow menu (a button with an ellipsis), before the space switch folds its name at 875 px: nothing of the application moves before the buttons of plugins do.
+- **Hiding.** A right click (or the menu key) on a button offers **Hide this button**. The choice is kept in the window (`codealta.desktop.pluginButtons.hidden.v1`), under the plugin and the button, for every space. **Settings > Plugins** lists the buttons of each running plugin under its row, with the place and a switch that shows the button again.
+- **Icons.** An icon is a Lucide icon by name, a brand logo, or an SVG file of the plugin package. The icons the window draws itself are in its main file; the others come from one file with the whole library (395 KB, 105 KB compressed), loaded the first time a plugin names one, and the place of the icon is kept while it loads. A file of the plugin is read by the host (an SVG file of 32 KiB at most, rebuilt from a short list of shapes) and sent as a data URL; the page draws it as a mask in the color of the text. A name that is nothing draws the icon of a plugin. Tabs of canvases draw their icon the same way.
+
+### Plugin script
+
+A canvas, a dialog, the content around the prompt and a card of the timeline can have a script (see "Plugin script" in [Plugins](plugins.md)). The host serves the module of a plugin under `app://codealta/plugin/<key>/<stamp>/` (`DesktopPluginModules`, wrapped around the resources of the application in `DesktopStartupResources`), and sends the page the path of the module with the content: `script` and `scriptProblem` on the open reply and the update events of a canvas, on the `ask` event of a dialog, on a region and on a card. The stamp tells a version of the package folder, which the host finds by looking at the files it can serve: one read of the regions of a pane, or of the cards of a session, looks at the folder of a plugin once (`DesktopPluginModules.StartRead`), and the next read looks again. The page imports it (`pluginScript/scriptModule.ts`) and `PluginHtml` draws it: a default export that is a component replaces the fragment in the tree of the window, inside an error boundary; a `mount` function fills the element that holds the fragment, and the fragment is put back when it ends. The `alta` object (`pluginScript/alta.ts`) is made for each load of a module and ended (`alta.closed` aborts) when the content goes away or the plugin reloads.
+
+- **One React.** The libraries a script imports are the instances the page runs (see "Lent libraries" in the development guide). A component of a script is in the tree of the window, so the theme, the zoom, the language and the keyboard handling reach it by the same contexts as the panels of the window.
+- **Hidden tabs** keep the module they drew until they are shown; the script is told with `alta.visible`. A timeline card starts its script when it is first on the screen.
+- **A reloaded plugin** gives the tab a new path: the old module ends and the new one mounts. A script that fails shows its error in the content, with a button that copies it.
+- **`alta.host`** goes through what the content already has: the link opener of the window (`openFile`, `openLink`), the sessions of the window, the commands of plugins, the toaster, and a small bridge of the shell for another canvas and the changes of a project (`PluginHostBridgeContext`).
+- **`alta.rpc`** (canvases only) is the unchanged `NeoRpcClient` of `@neoastra/client` on a connection that the page makes (`canvases/canvasRpc.ts`), served by a NeoAstra host that the broker builds for each open instance from what its plugin registered on `canvas.Rpc` (`DesktopCanvasRpc.cs`). The frames travel through the `canvases` service: `rpcOpen` (the host opens a session and names it), `rpcSend` (frames in, batched; the answer is only `ok`, `closed` or `payload_too_large`), `rpcClose`, and the `rpc` and `rpcClosed` events of `canvases.watch` out. Nothing is opened until a script calls; a connection that ends is made again by the next call (`alta.rpc.generation` counts the remakings, and `alta.rpc.connected` turns false at once, for a script that only listens); `rpcOpen` answers `unavailable` for an instance that has no calls and `not_watching` while no page watches, and the hub answers `unreachable` for a host it cannot ask: the last two are a retryable `connection_closed` for the script, the first is `rpc_unavailable`; a tab that is hidden holds back the acknowledgements of its streams, so the plugin's iterators pause; the connection ends with the instance (tab closed, space deleted), with the plugin (reload, stop) and with the page (a page that watches again drops the connections of the one before). See "Talking to the plugin" in [Plugins](plugins.md).
 
 ## Brand icons
 
@@ -1467,11 +1637,29 @@ packages. The script refuses a file that holds anything but a drawing.
 
 ## Settings
 
+Settings still opens on Appearance. The Personalization group lists Appearance, General and Spaces in
+that order. This organization changes no preference keys, defaults or state owners.
+
+### General
+
+**Settings → General** contains **Language**, **Welcome page** (the startup and animation switches
+together in `LandingSettings`, sharing the welcome page's preference store), and **Startup and closing** (restore
+Remote Control at startup and choose what closing the window does). Language and welcome preferences
+remain WebView-local; startup and closing preferences remain shell-backed.
+
+### Permissions
+
+**Settings → Permissions** keeps the existing **Agent permissions** modes and adds **Confirmations**:
+**Ask before deleting a session** and **Ask before archiving a project**. These WebView-local switches
+stay synchronized with **Do not ask again** and remain available when host-backed agent permissions
+are unavailable. They govern manual actions, not automatic session retention.
+
 ### Appearance
 
-**Settings → Appearance** manages the language, the theme (Dark, Light, or Auto, which follows the
-operating system), a darker dark theme, the color scheme, project sorting, the recent-session count and
-desktop project-rail collapse. The button before the window controls at the top right switches between the
+**Settings → Appearance** has three sections: **Theme and colors** (Dark, Light, or Auto, which follows
+the operating system; a darker dark theme; and the color-scheme editor), **Explorer** (project sorting,
+recent-session and sub-agent counts, and desktop project-rail collapse), and **Conversation and changes**
+(conversation width/reset and the one-file/all-changes view). The button before the window controls at the top right switches between the
 three themes; the percentage before it is the zoom of the window. The rail's Sort projects selector and
 Show/Hide projects button use the same live preferences; changes apply immediately and are
 saved only to this WebView's local storage (theme, darker, colorScheme, projectSort, projectRail and projectTree v1 keys).
@@ -1623,7 +1811,7 @@ The command approval policy is edited in **Settings → Configuration file**.
 
 ### Spaces
 
-**Settings → Spaces** (group Personalization, after Appearance; `/spaces`, or **Organize spaces…** in the
+**Settings → Spaces** (group Personalization, after General; `/spaces`, or **Organize spaces…** in the
 space switch) is where the spaces are organized (`frontend/src/spaces/SpaceSettings.tsx`, see "Spaces").
 
 - On the left, the Default space with the list of every project, each with the icons of the other spaces
@@ -1664,6 +1852,23 @@ it cannot clear another process's capture or an unavailable/external logger. No
 export, file deletion or logging-policy controls are provided.
 Logs may contain sensitive content; this screen renders them as inert text locally,
 without link activation or external requests.
+
+Startup and native-lifetime failures are also reported to stderr with their full exception chain,
+including native loader errors. Before a failed run returns or rethrows, `DesktopApplication` drains
+the diagnostics queued by its own logger to `logs/codealta.log` under the desktop data root. A private
+queue marker flushes the rolling file without appearing in the file or the captured log view. These
+failure reports and the marker wait for queue capacity instead of dropping on overflow; normal
+logging remains asynchronous. The marker has a five-second completion wait and reports an
+unconfirmed flush to stderr. This is not an overall I/O deadline or a guarantee against an unwritable
+disk, abrupt process termination, or native crashes that never reach managed error handling.
+
+A nonzero result or thrown startup does **not** retire logging: callbacks from unconfirmed work can
+still use their existing loggers. Only the existing successful-run path shuts down a logger the
+desktop initialized; a pre-existing logger stays with its owner. `DesktopLoggingTests` uses inert
+startup delegates and disposable log files, and checks failure text before fixture cleanup, normal
+success, full stderr details, and logging from retained callbacks. It does not exercise native Linux
+loading. In a Unix terminal, `alta --wait` keeps stderr attached; the ordinary handed-over process
+may have detached it, so its launcher instead reports the failure exit code and log folder.
 
 ### Models
 
@@ -1787,6 +1992,60 @@ provider key.
   signed in). It is refused with `busy` while a sign-in runs; other codes are those of `status` plus
   `unsupported` and `logout_failed`.
 
+### Storage
+
+**Settings → Advanced → Storage** is two compact cards: **Automatic cleanup** first, so its controls
+stay visible without scrolling in a small Settings window, then **File sizes** below it, at every
+width. Explanations sit behind the info buttons of the card headings
+(a `PopoverNext` that the keyboard opens), not in paragraphs on the page. The sizes card measures the
+host-owned profile without offering deletion actions: its heading holds the total, **Refresh** and,
+while a scan runs, **Cancel scan**. The permanent category table comes first, at most 600 px wide,
+with a color swatch per row, and stays available to keyboard and screen-reader users; the
+shared lazy-loaded `Chart` draws a donut beside it, centered in the rest of the card (below it on a
+page narrower than 600 px), with no legend of its own
+(`option.legend` is omitted): the table is its legend. Rows are sorted by size while each category keeps the color of
+its fixed position, including separately measured developer data; percentages always use the
+complete measured total, and a non-empty category never reads as 0%. Logical file sizes are not allocated disk usage: compression,
+sparse files and hard links can differ. Skipped links and inaccessible/changing entries produce
+an explicit partial result. Empty, failed and canceled scans are visible rather than shown as zero
+successes. Refresh supersedes older results; closing the page aborts only its scan, never startup
+maintenance. Measurement has a separate ten-minute RPC timeout, not the settings-read timeout.
+
+The global `config.toml` uses the existing file-location controls at the foot of the cleanup card. Cleanup changes apply at the
+next startup, not when an editor changes. Scratchpad clearing defaults to on, and session retention
+defaults to three calendar months. Blueprint `NumericInput` supplies manual input, arrow keys and
+visible step buttons, alongside days/weeks/months/years and **After / Never** on the
+**Delete inactive sessions** row. Invalid
+or incomplete string drafts are never persisted or clamped to a shorter duration. **Never** can
+be saved independently of an invalid draft: it preserves a valid current amount, or visibly restores
+the last saved amount when the draft is invalid, and keeps the unit. Host
+validation remains authoritative for calendar bounds and safe cleanup eligibility. App-owned subscriptions replay
+the host's latest outcomes even when Settings was closed. The scratchpad maintenance summary is one line of bounded running/completed/partial/skipped/canceled feedback from the host
+in the cleanup card, with its reasons under **Details**. The optional session retention summary is a
+separate line below it: running, completed with the removed count, partial with removed and kept counts,
+or skipped/canceled. Once the pass has listed its sessions, the line and the keyed `storage-retention` toast
+add its progress: sessions checked out of the total, sessions removed and bytes freed (`total` and the Int64-string
+`freedBytes` of `StorageRetentionMaintenance`). A recent session, or an old one that is open or has work in progress,
+is kept without making the pass partial; the pass waits for startup work that protects every session to end.
+Known skip reasons get short localized text (not available yet, off, check the retention duration); unknown
+reasons and states never show host text, and an
+unknown state shows an explicit unavailable line. A broken observation stream or host-liveness outage does not erase an already-final
+outcome for the same host epoch. Unfinished outcomes become unavailable until observation resumes; an actual epoch change clears the old results.
+Automatic session deletion is a single startup pass after external producers are registered and the
+native window's authenticated lifetime/inventory handshake has protected open sessions and drafts in
+every space. Missing restoration or unsupported storage skips cleanup; policy
+editing never enables readiness or retries a pass. Manual deletion confirmations do not govern automatic retention.
+The age of a session is the last write time of its journal file, a file stat: the pass never parses a journal to
+decide it, so no record format, unknown record or damaged tail can keep an expired session. Only an expired session
+enters the exclusive retirement path, which checks that time again on the handle it holds, and that path reserves
+owned commands of that session only (`OwnedSessionCommandService.Reserved`): sends, queues, steering, compaction and
+aborts of other sessions are admitted meanwhile. Family lineage comes from the session list the pass already has
+(parent, creator, view parent): an expired session is removed once no remaining session names it, so a recent child
+keeps its family and an expired family goes leaves first in the same pass. Saved Statistics are best effort: no
+participant, a refusal, an exception or no answer within 60 seconds deletes the session anyway, and after a timeout
+the pass stops asking Statistics. Before, the age came from parsing every journal with a closed list of record types:
+on a profile of about 1,000 journals (11 GB) every session was unrecognized and kept.
+
 ### Configuration file
 
 **Settings → Configuration file** edits the global `config.toml` (providers and their credentials,
@@ -1867,10 +2126,14 @@ details, and a popover that names what goes (**Remove {name}?**) before anything
 What ships with the application (a built-in prompt, skill or plugin), what a plugin brings and what
 another tool owns (a skill or an agent of GitHub Copilot, a server of `.mcp.json`) has no such button.
 
-`skills.delete` names a skill by its name and source, as `detail` does. It answers `read_only` for any
-other source, and only moves a folder that is directly inside the folder its source reads and holds a
-`SKILL.md`: a name is compared with the names of the skills and never made into a path. A code editor
-tab that was open on the folder finds it gone, as for a plugin.
+`skills.delete` names a skill by the opaque per-file `id` from `skills.list` and its source, as `detail`
+does. The id hashes the source and full skill-file path, independently of YAML metadata. Both operations
+resolve it against a fresh listing for the selected project and host epoch; a supplied id never falls
+back to a name or becomes a client-supplied path. Legacy name/source requests are accepted only when
+exactly one skill matches. Removal answers `read_only` for any other source, and only moves a folder
+that is directly inside the folder its source reads and holds a `SKILL.md`. A code editor tab that was
+open on the folder finds it gone, as for a plugin. The Global/Project write-scope choice changes
+enablement and creation, not which selected skill is removed.
 
 `plugins.delete` names a package by scope and id, as `reload` does. In order: the plugins of the package
 are stopped in the running host (`PluginRuntimeManager.StopPackageAsync`, which does not look at the
@@ -1945,6 +2208,12 @@ which creates `<name>/SKILL.md` under the global or project skills folder. Selec
 details beside the list: source and state, the path of its `SKILL.md`, the skill that overrides it,
 license, compatibility and allowed tools when declared, related files, validation diagnostics, and the
 instructions of the `SKILL.md` rendered as Markdown (the first 64 Ki characters of a file up to 256 KiB).
+An invalid `SKILL.md`, including malformed YAML that leaves its name empty, remains selectable for
+diagnostics and removal. Rows, selection and detail requests use the per-file id, so unnamed skills and
+duplicate names do not collide. Cached details are also fenced by project, epoch and listing. Enablement
+remains name-based: unusable names have disabled switches and are excluded from bulk toggles. The
+editor's separate name-based folder handle is omitted when the name cannot form a handle or matches
+more than one listed file; the containing skills folder can still be opened from the top of the page.
 A skill is a folder that can hold several files: the button of the details opens that folder in the code
 editor, on its `SKILL.md` and with its files (see "The folder of a plugin or of a skill"). It is **Edit** for
 a skill of the user or of a project, and **View files** for a built-in skill and for a skill that a plugin
@@ -2132,6 +2401,13 @@ and merged like any tab.
   keeps the paths that hold every word. Up/Down, PageUp/PageDown, Home and End move through the files,
   Enter goes to the diff. The width of the list and every choice of the tab are kept in
   `codealta.desktop.changes.v1`.
+- **Hide the files** / **Show the files**, the sidebar button at the left of the header, hides or restores
+  the files, worktrees, history and width splitter. It works with one file, all files, empty checkouts and
+  failed reads, including the narrow layout. `sidebarVisible` is a shared, persisted changes preference;
+  older preferences default to visible. Hiding keeps the sidebar mounted but out of layout and keyboard
+  navigation, preserving its filter, selection, checkout, comparison and width without rebuilding the diff.
+  A restored hidden tab takes keyboard focus on the toggle. `projectChanges.test.ts` and
+  `projectChangesCheckouts.browser.test.ts` cover persistence, recovery, keyboard activation and layout.
 - **History**, under the files and behind a splitter, chooses what is compared: **Uncommitted changes**,
   everything since the base of the branch when it has commits of its own, or one of the recent commits
   (**Load more** adds twenty, up to 200).
@@ -2636,8 +2912,8 @@ project stays as it is. The sources are in `CodeAlta.Catalog/Worktrees/` (names,
   project, and says that the main checkout of the project is to be left as it is. The instruction files
   of the repository (`AGENTS.md` and the like) are read from the worktree; a file that only the main
   checkout has (one that git does not track) and the files above the repository apply as before.
-- **A worktree that is gone.** A worktree can be removed at any time, from the Changes tab or from a
-  terminal. The composer asks for the branch every two seconds: when the folder is gone the list of
+- **A worktree that is gone.** A worktree can be removed at any time, from the Worktrees window, from
+  the Changes tab or from a terminal. The composer asks for the branch every two seconds: when the folder is gone the list of
   sessions is read again, and the session shows its worktree struck through, as **removed**. The next
   message is then answered in the folder of the project: the session no longer records the worktree,
   and is told that the folder it worked in is gone. What waits for the session is answered the same
@@ -2653,7 +2929,13 @@ project stays as it is. The sources are in `CodeAlta.Catalog/Worktrees/` (names,
   from that folder once the worktree is gone.
 - **Changes tab.** A repository with more than one checkout lists them above the files, under
   **Worktrees**: the folder of the project first, then each worktree with its branch and the number of
-  sessions that work in it. A row shows the changes and the commits of its checkout. The changes button
+  sessions that work in it. A row shows the changes and the commits of its checkout. A project can be
+  registered in a linked worktree: the list then has three kinds of rows, in the order of git. The main
+  checkout of the repository comes first, under the name of its folder; the checkout the project lives
+  in is the row with the name of the project, and is what the tab shows when nothing was chosen; the
+  other worktrees follow. Each row shows its own checkout, one row at a time is the one chosen, and what
+  was asked for stays shown when the list is read again. Neither the main checkout nor the one of the
+  project has a trash button (`main` in the list), and the host refuses to remove either. The changes button
   and the worktree chip of a session open the tab on its worktree, and so does `alta diff show` called
   by a session that works in one. The trash button of a row removes the worktree
   (`git worktree remove`), after a confirmation that names its folder. A worktree with changes that are
@@ -2663,6 +2945,77 @@ project stays as it is. The sources are in `CodeAlta.Catalog/Worktrees/` (names,
   `~/.alta/worktrees` once it is empty; a folder the user chose stays. The folder of the project is
   never removed. In a pane narrower than 760 pixels the checkouts are above the files, beside the
   history.
+- **Worktrees window.** **Worktrees** (`/worktree`, and **Worktrees…** in the menu of a project of the
+  Explorer) opens a window on the worktrees of one project: the project in front for the command, the
+  project of the row for the menu. It is a modal window (`WorktreeManager`), not a tab, and it has no
+  `alta` command: an agent creates a worktree with `alta session create --worktree` and does not remove
+  one.
+  - *What it lists.* Every checkout `git worktree list` names for the repository of the project
+    (`worktrees.inventory`), whether a session still records it or not: a worktree whose session was
+    deleted is listed like the others. Two groups: **On disk**, then **Listed by git, folder gone** for
+    a worktree git still lists without its folder. A row shows the name, the folder, the branch (or the
+    commit of a detached checkout), what protects it and its last use. The count excludes only the
+    repository's main checkout, not a linked checkout that is protected because the project lives in it.
+  - *What protects a checkout.* **Project folder** (the checkout the project lives in), **Main checkout**
+    (the main one of the repository, when the project lives in a worktree), **In use** and **Locked**
+    (`git worktree lock`). A protected row cannot be ticked and has no remove button, and the host
+    refuses it whatever the page asks (`main`, `in_use`, `locked`). **In use** is only what the running
+    sessions say (`ListBusySessionFolders`: a run in progress or a queued message being sent). What a
+    session recorded in the past never protects a checkout, and never releases one.
+  - *Last used.* The newest update time of the sessions of the catalog that record the checkout
+    (`AgentSessionMetadata.UpdatedAt`; the worktree a session records, else the folder it was created
+    in), with the title of that session when it is among the returned sessions, and the number of
+    sessions. A session records a checkout when the folder it names is in it; a folder that is gone
+    only counts for a worktree git lists without its
+    folder, never for the checkout around it. **Unknown** when no session records the checkout: no
+    journal is read and no file time is looked at. Five sessions are named for a checkout at most, the
+    running ones first; a title is shown beside the last-use time only when that session's timestamp
+    matches it. When the catalog cannot be read the checkouts are listed without sessions
+    (`sessionsKnown` false). An answer holds 512 checkouts at most, and the window says when git lists
+    more (`truncated`); the title of a session is cut at 200 characters.
+  - *Removing.* One worktree from its row, or the ticked ones (the box of the header ticks every
+    worktree that can go). The window first shows them again, with the sessions that will continue in
+    the folder of the project, and nothing is asked of the host before **Remove**. The host is asked
+    four worktrees at a time (`worktrees.removeMany`) and answers for each; the window then says what
+    became of each one: **Removed**, **Forgotten by git** for a folder that was gone, or **Not
+    removed** with the reason. A missing or malformed answer is **Outcome unknown**, counted apart
+    from definite refusals: it concludes nothing (the list is read again) and nothing more is asked.
+    **Stop** ends a long removal after the request in progress, without canceling its admitted removals.
+  - *Changes that are not committed.* What counts is what `git status` lists: files that are modified,
+    staged or not tracked. Files git ignores (build output, packages) go with the folder without a
+    question, as with `git worktree remove`: the first confirmation says so. A worktree that holds
+    changes is answered `dirty` and stays. The
+    outcome lists it and offers **Remove it with its changes…**: a second window names those worktrees
+    alone and says that what is not committed is lost. Only that confirmation sends the folder in
+    `discard`, and the host forces the removal for a folder of `discard` only.
+  - *Branches.* Kept, unless the box of the confirmation is ticked for that removal
+    (`deleteMergedBranches`): then the `alta/<name>` branch of a removed worktree is deleted with
+    `git branch -d`, which keeps a branch that holds commits of its own. The outcome names the branch
+    that was deleted or kept. The trash button of the Changes tab is unchanged: it deletes the branch
+    that has no commit of its own.
+  - *What the host checks.* The request names full paths. For each one, right before it goes, the host
+    reads what git lists again and takes the checkout whose folder is exactly that path: a folder inside
+    a worktree, a folder of another repository and a path that is listed twice are refused
+    (`not_worktree`, `invalid_request`). A worktree whose folder is gone is forgotten by its name
+    (`git worktree remove <path>`), so the other ones whose folder is gone stay listed.
+    `git worktree prune` is never run, from this window or from the Changes tab: it forgets every such
+    worktree at once. What git refuses to forget by its name (a folder that is there and lost its `.git`)
+    stays listed, and the answer is `failed` with what git said; `git worktree prune` in a terminal is
+    then the way.
+  - *Code editor and changes.* The `</>` button asks the host (`worktrees.openEditor`), which looks the
+    folder up in what git lists: the checkout of the project opens the code editor of the project, and
+    a worktree opens the code editor on its own folder (the folder of the project inside it), in a tab
+    named after the worktree. That tab is one of a folder of the disk (`DiskFolders`): it is not
+    restored at the next start. The changes button opens the Changes tab of the project on that
+    checkout. Both work for every checkout whose folder is there, the main checkout of a repository
+    whose project lives in a worktree included.
+  - *Reading again.* When the window opens, when the application comes back to the front, on
+    **Refresh**, after a removal, and every ten seconds while the list is shown. Timer and focus
+    refreshes coalesce while a read is pending, without queuing more reads. An explicit newer read
+    supersedes an older answer; closing or switching projects invalidates old answers. What is ticked
+    and can no longer go (a session started to work there) is unticked.
+  - *Keys.* `Escape` and a press beside the window close it while it lists. While it asks or shows an
+    outcome they go one step back, and they do nothing while worktrees are being removed.
 - **Branches.** The branch in the composer and in the header of the Changes tab is a button: it lists
   the local branches, the ones with the newest commits first, then the branches of the remotes that
   have no local branch yet, and offers to create the branch that is typed. A branch another checkout is
@@ -2671,17 +3024,25 @@ project stays as it is. The sources are in `CodeAlta.Catalog/Worktrees/` (names,
 - **While a session works.** A checkout a session is at work in is neither removed nor moved to another
   branch: its row has no trash button, its branches are disabled, and the host answers `in_use`
   whatever the page asks. "At work" is a run in progress or a queued message being sent; an idle session
-  does not keep its worktree.
+  does not keep its worktree. A worktree git keeps locked (`git worktree lock`) is not removed either:
+  the host answers `locked`.
 - **Code editor.** The code editor of a project shows the folder of the project, not a worktree: for a
   worktree the Changes tab has no **Open file**, and `alta editor open` refuses a session that works in
-  one (`editor.worktree`) instead of showing the project's copy of a file under the same name.
+  one (`editor.worktree`) instead of showing the project's copy of a file under the same name. The files
+  of a worktree are edited in a tab of their own, opened from the Worktrees window.
 - **Agents.** `alta session create --worktree` creates a session in a new worktree, and a session that
   works in a worktree gives it to the sessions it creates (see `doc/live-tool.md`).
 - **Host API.** `workspace.createSession` takes `worktree` and `baseBranch`, and answers
   `worktree_failed` with a `reason` (`not_repository`, `no_commit`, `invalid`, `git_unavailable`,
   `timeout`, `failed`) and the message of git. A session of `workspace.snapshot` has `worktreePath`,
-  `worktreeRoot`, `worktreeName` and `worktreeMissing`. The `worktrees` service has `list`, `remove`,
-  `branches`, `switch`, `settings` and `saveSettings`. The requests of `projectGit` take a `worktree`:
+  `worktreeRoot`, `worktreeName` and `worktreeMissing`. The `worktrees` service has `list` (each
+  checkout says whether it is one that is not removed, `main`, and whether it is the one the project
+  lives in, `project`: a request of `projectGit` without a `worktree` reads that one), `remove`,
+  `branches`, `switch`, `settings` and `saveSettings`, and for the Worktrees window `inventory`,
+  `removeMany` (256 folders at most; one result for each, in the order they were asked: `ok`, `dirty`,
+  `in_use`, `locked`, `main`, `not_worktree`, what git refused with its message, or `canceled` for a
+  folder that was not started because the page went away) and `openEditor` (`worktree_missing`,
+  `not_worktree`, `no_window`). The requests of `projectGit` take a `worktree`:
   only a folder of the project's own repository is read (two checkouts of one repository share their
   git folder), anything else is `worktree_missing`.
 
@@ -2775,6 +3136,8 @@ sessions of its own. Automations exist in CodeAlta Desktop only. The sources are
   issue. Its authors are the people of the Jira project, so every event starts it. The prompt is followed by
   the service and the project, the key of the issue, its title, type, status, author and link. The card names
   the Jira project, or says why nothing is seen: the project names no Jira, or nobody is signed in.
+  The editor saves Jira's `created` and `updated` events as such; repository issue and pull request
+  triggers keep their separate `opened` event.
 - **Commands.** `command` keeps a command running: an executable that waits for something and ends when
   it happened (`gh run watch 123 --exit-status`, a script that waits for a file). `command` is the command
   line, one line of at most 2,048 characters; `cwd` is the folder it runs in, a path from the folder of
@@ -2850,7 +3213,8 @@ sessions of its own. Automations exist in CodeAlta Desktop only. The sources are
   file keeps its line endings and its UTF-8 mark. Nothing is written unless the new text reads back with
   the automation in it: a file that holds `automations = { … }` on one line, or already holds the 64
   automations that are read from one file, is left as it is, with the reason. The switch of an
-  automation changes the file as it is on disk, not as it was last read.
+  automation changes the file as it is on disk, not as it was last read. Refresh readers keep their
+  opened version and allow atomic replacement, so a concurrent refresh does not deny a save on Windows.
 
 The prompt of a run is one of the commands the host keeps a receipt of, with the sends of the page and
 the reminders. A run is refused, before a session is created for it, only while as many commands are
@@ -3187,9 +3551,11 @@ The window is one like Settings: drag its title bar to move it and its edges to 
 | `Ctrl+G` then `Ctrl+M` | Automations (`/automations`) |
 | `Ctrl+G` then `Ctrl+I` | Work items (`/work_items`) |
 | `Ctrl+G` then `Ctrl+B` | Issues and pull requests (`/issues`) |
+| `Ctrl+G` then `C` | Statistics (`/statistics`), the dashboards of the numbers of all the sessions |
 | `Ctrl+G` then `Ctrl+V`, `Ctrl+G` then `1`…`9` | Go to Space (`/space`, opens the space switch), show the space at that place of the list (Default is 1) |
 | `Ctrl+Alt+PageUp` / `Ctrl+Alt+PageDown` (also from a terminal) | Previous / next space (`/space_prev`, `/space_next`) |
 | No key | New Space (`/new_space`), Spaces (`/spaces`, opens Settings → Spaces) |
+| No key | Worktrees (`/worktree`), the window of the git worktrees of the project in front |
 | `Ctrl+Alt+Left` / `Ctrl+Alt+Right` (also `Ctrl+PageUp` / `Ctrl+PageDown`) | Previous / next tab |
 | `Ctrl+W` (also `Ctrl+Shift+W`, which a terminal leaves to the application), `Ctrl+Shift+T` | Close tab, reopen the last closed tab |
 | `Enter`, `Ctrl+Enter`, `Shift+Enter` | Send (queued while a turn runs), steer the running turn, new line |
@@ -3250,14 +3616,15 @@ Both catalog options are required together. The roots must not overlap, and neit
 under a `.alta` path component. Path spelling does not prove ownership or protect against
 symlinks/reparse points: do not point this mode at a production profile or an untrusted tree.
 Preparing the copy is an explicit operator action; the application does not copy a profile.
-Prepare it without copying `cache/cache.sqlite3` or its sidecars: existing cache rows can
+Prepare it without copying `data/alta.sqlite3` (or the old `cache/cache.sqlite3`), its sidecars or its copies under
+`data/backups/` (a missing database is restored from them): existing cache rows can
 contain absolute paths into the original tree. Normal shared cache creation then indexes
 the copy. The desktop does not silently repair copied cache paths or switch discovery
 strategies after an error; history refuses resolved paths outside the copy's sessions root.
 Existing cache lookup can still probe whether a stored path exists before that refusal.
 
 **This is not read-only filesystem access.** The opt-in permits the shared durable catalog
-to create, rebuild and update `cache/cache.sqlite3` and SQLite sidecars in the copy. It does
+to create, rebuild and update `data/alta.sqlite3` and SQLite sidecars in the copy. It does
 not enable config migration, provider/plugin startup, agent execution or journal editing.
 Cache/read failures are surfaced; the desktop does not substitute a header scan.
 
@@ -3281,9 +3648,19 @@ lexical checks and the copy's `alta.lock` are not a reparse sandbox or race-free
 
 **This consent is broader than browsing:** lock/project/journal/cache/provider-state writes,
 configuration/instruction/skill reads and configured-provider registration are permitted.
-Registration can read declared credential environment variables and shipped defaults; later
-submissions can authenticate and use provider storage/network. In this explicit-root launch plugins and automatic provider probes remain off; explicit Models reads and Providers tests may probe.
+Registration can read declared credential environment variables and shipped defaults. Owned startup
+initializes registered providers automatically, just as a normal launch does; this can start provider
+processes and access credentials or the network before a prompt is sent. Plugins remain disabled in
+this explicit-root launch. Model inventory reads do not themselves probe; explicit refreshes and
+provider tests may do so too.
 Use only trusted task-owned roots, never a production profile or an untrusted copied cache.
+
+For credential-free visual checks, create a new synthetic catalog with a **preexisting empty
+`config.toml`** (no provider definitions), rather than copying a real profile or letting first-run
+defaults create providers. Launch with an allowlisted child environment without provider credentials,
+and skip the provider setup guide. The explicit roots are not a sandbox, and overriding `HOME` or
+`USERPROFILE` alone does not redirect every platform profile lookup. Normal `alta --dev` is different:
+it intentionally shares provider configuration and credentials with the normal instance.
 
 Select an existing session to send text (32,768 UTF-16 units maximum). Tool permissions are automatically
 approved by default, matching TUI AutoApprove. Commands and file writes run with the host's privileges;
@@ -3388,6 +3765,19 @@ reminder for another session) a session whose policy is looser than its own
 (`SessionRuntimeService.AcceptsPromptFrom`; a session that is not attached has the mode saved with it). A
 caller that is no session is not concerned.
 
+The same setting also guards deferred automation prompts. Under **Same as the session that creates
+them**, `alta automation create` (even disabled or without triggers), `enable` and `run` refuse a caller
+that asks for review (`default` or `acceptEdits`), or whose session is no longer known
+(`automation.permissionDenied`, `SessionRuntimeService.AcceptsDeferredPromptFrom`). Only a known live
+session that bypasses permissions may use those routes. Automations do not store a creator's mode;
+their sessions use the provider/application defaults at run time, which may change before a trigger
+fires. Refusing admission is deliberately conservative even when today's defaults ask as much as the
+caller. The user can create, enable or run it in the Automations tab instead; agents may still list,
+disable or delete one. **Bypass permissions** (the default), hosts without per-session modes, no-session
+clients and existing automation definitions keep their previous behavior; no configuration migration
+or retroactive change to saved automations is made. The independent command-trigger review guard
+and the restriction on sessions started by automations still apply.
+
 A session that waits for an answer counts among the sessions that wait for the user in the activity of
 its space (`SpaceSessionActivity.Waiting`). The page marks it with `WaitingBadge` in the Explorer (its
 row and its project) and on its tab, and says it once in a toast with **Show** when it starts to wait
@@ -3397,6 +3787,8 @@ Add **`--review-owned-command-permissions`** to the complete owned-mode command 
 into manual review of supported command and file-change requests. The selected-session review shows a
 command with its complete command line, working directory and optional reason, and a file change with
 the complete root it asks to write under and its optional reason, with **Allow once / Deny** (the RPC still takes **Cancel**).
+A command longer than 4,096 characters, or a reason longer than 1,024, is shown cut (`shortened` on the wire)
+with a warning, in red, that allowing it allows more than what is shown: it is not denied unseen.
 Each kind is held to its own whole shape: a command that carries parsed actions, network access or a
 policy amendment is refused rather than shown as less than it is, and a request that arrives with the
 fields of the other kind, or without its own, is refused with the window it came in.
@@ -3494,10 +3886,10 @@ interleaving, a history watermark or automatic journal refresh. The window shows
 lifecycle, queue count, configuration labels
 and up to eight text items, plus two most recently updated **reported plain ToolCall activities**.
 Tool names may be shortened; arguments/results are not shown. Reported phases can regress, and
-missing/evicted activity is unknown—not idle or complete. Started may precede permission resolution
+missing/evicted activity is unknown - not idle or complete. Started may precede permission resolution
 and proves neither approval nor process launch; other phases are not run-completion or exactly-once
 effect acknowledgments. This is not a complete transcript, tool-results/usage view or interaction UI.
-No retained state means not yet observed or evicted—not idle or completed. Text and labels may
+No retained state means not yet observed or evicted - not idle or completed. Text and labels may
 be shortened, and replacement/eviction indicators make omissions explicit. **Reconnect live
 display** explicitly starts a new observation; it never resends a prompt. A stale host epoch
 explicitly requires reloading the UI, not reconnecting with the old identity. Selection changes,
@@ -3573,7 +3965,7 @@ selection changes for manual receipt reconciliation. Replaying a busy receipt do
 a new explicit action uses a fresh key. Closing the panel cancels only the wait; shutdown retains
 and joins accepted compaction and cancellation work.
 
-**Queue text — this host only** uses an explicitly refreshed runtime/attachment observation, including
+**Queue text - this host only** uses an explicitly refreshed runtime/attachment observation, including
 busy/draining attachments. `sessions.queue` reserves exact text for that attachment only; the receipt
 separately reports reservation, host-only insertion and execution/cleanup. `queue_accepted` is not
 durable or executed, and `queue_dispatched` is not proof of run completion. The composer does not

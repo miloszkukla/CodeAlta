@@ -96,6 +96,8 @@ Use `--detailed` only when per-item metadata is needed. Discovery commands defau
 | `plugin` | List and inspect the plugins and look their API up. In CodeAlta Desktop, also create, build and reload source plugins. |
 | `diff` | Show the changed files of a project to the user. Only in CodeAlta Desktop. |
 | `editor` | Show the files of a project to the user in the code editor. Only in CodeAlta Desktop. |
+| `canvas` | List the canvases that plugins provide, show one, open, focus and close its tab, and run its actions. Only in CodeAlta Desktop. |
+| `landing` | Open the landing page of the window. Only in CodeAlta Desktop. |
 | `terminal` | List, create, read, type in, rename, show and close the terminals of the window. Only in CodeAlta Desktop. |
 | `automation` | List, create, run, enable, disable and delete automations, and find the one that started a session. Only in CodeAlta Desktop. |
 | `task` | List, show, propose, start, complete, set aside, dismiss and remove the follow-up tasks of a project. |
@@ -299,6 +301,11 @@ what its creator asks, it has the mode of the policy of the calling session (`de
 `session send`, `queue`, `steer`, a peer message or request, and `reminder create --session` for another
 session fail with `session.promptDenied` (exit code 4). A caller that is no session creates a session
 without a mode and sends to any session.
+
+`session info` and `session status` report `childCount` and `childSessionIds` from the same
+recoverable/live inventory as `session children`, including when the parent is active. These are
+direct children; grandchildren appear in `session children --recursive`. Relationship reporting
+loads the session inventory; sending and steering an active session do not need that scan.
 
 Control commands acknowledge submission. They do not block until the target model finishes. If a session is busy, `send --queue-if-busy` and `session queue` persist queue items with caller attribution; the runtime drains at most one queued prompt when that session becomes idle.
 
@@ -541,6 +548,88 @@ one, is `project.notFound` as before.
 
 `alta terminal show` and `alta terminal create --show` are not concerned: the tab of a terminal opens in
 the space that is shown, whatever the project of the terminal.
+
+## Canvas commands
+
+`alta canvas` works with the canvases that plugins provide: tabs of the CodeAlta Desktop window that a plugin fills and keeps up to date (see "Canvases" in `doc/plugins.md`). Reading a canvas and running its actions need no window. Opening, focusing and closing a tab do.
+
+```text
+alta canvas list [--plugin <key-or-name>] [--open] [--space <space> | --all]
+alta canvas show <id> [--project <project>] [--session <id>] [--key <key>]
+alta canvas open <id> [--project <project>] [--session <id>] [--space <space>] [--key <key>] [--stdin]
+alta canvas focus <id> [--project <project>] [--session <id>] [--space <space>] [--key <key>]
+alta canvas close <id> [--project <project>] [--session <id>] [--space <space>] [--key <key>]
+alta canvas invoke <id> <action> [--project <project>] [--session <id>] [--key <key>] [--stdin]
+```
+
+- **Ids.** `<id>` is `plugin-key/canvas-id` (what `ref` says in `list`), or the id of the canvas alone when one plugin only declares it; several plugins that declare the same id answer `usage.ambiguousCanvas` and name the refs. An unknown canvas is `canvas.notFound`.
+- **What a canvas is about.** A canvas of the application needs nothing. A canvas of a project takes `--project` (id, slug or path), then the project of the calling session, then the catalog project of the cwd (`usage.missingProject` when none). A canvas of a session takes `--session` (id), then the calling session (`usage.missingSession`); its project is the one of that session. The window and the plugins use the id of a project, not its slug: the command resolves it. `--key` tells apart several instances of a canvas in the same context.
+- **`list`** prints one `alta.canvas.item` per declared canvas (`ref`, `pluginKey`, `plugin`, `canvasId`, `title`, `description`, `icon`, `scope`, `input`, `actions`, `describes`) and an `alta.canvas.summary`. The declared canvases are the same in every space. `--open` prints the tabs that are open instead, as `alta.canvas.instance` records and an `alta.canvas.instanceSummary`: those of the space the window shows, of the space `--space` names, or of every space with `--all`.
+- **`show`** prints an `alta.canvas.detail`: the declaration, its `inputSchema`, each action with its `description` and `inputSchema` (JSON, as the plugin wrote it), the instances that are open, and, when the canvas can describe itself and its context is known, `markdown`: what it shows now. Read it instead of looking at a picture.
+- **`open`** asks the window for the tab, or brings it to the front, and prints an `alta.canvas.opened` with `instanceId`, `spaceId`, `space` and `shown`. `--stdin` reads the JSON input of the canvas, which the instance that the tab creates gets (an instance that is open keeps what it was opened with). `focus` does the same for a tab that is open and answers `canvas.notOpen` otherwise (`alta.canvas.focused`). `close` closes the tab and its instance; the plugin keeps its state (`alta.canvas.closed`, or `canvas.notOpen`).
+- **`invoke`** runs an action that the canvas declares and prints an `alta.canvas.result` with the `result` the plugin returned. The tab need not be open. The input is JSON on stdin and should match the schema that `show` prints for the action; an action the canvas does not declare is `canvas.actionNotFound` and the message lists the ones it does. A plugin that fails answers `canvas.failed` (exit code 1) and writes the reason in the application log.
+
+`--beside` (to open a tab to the right of the calling session) is not part of the command: a tab goes where the window puts the tabs of its kind.
+
+### Which space
+
+The window shows one space at a time, and each space has its own tabs. A canvas tab is a tab of one space:
+
+- `--space <space>` names it (id, start of id or name). A space that does not have the project is refused with `project.notInSpace` (exit code 7) and nothing is asked of the window; the default space has every project.
+- Without it, the space the window shows when it has the project or the session (or the canvas is about the application, or the session is a chat, which every space shows); otherwise the first space of the project, the one `project.notInShownSpace` names for the editor.
+- A space that is not the one shown gets the tab **without the window moving**: the user finds the canvas when they show that space. The record says so with `spaceId` and `shown: false`. An agent that was asked to show it runs `alta space switch <space>` first, which is what that command is for. The plugin opens the instance at once, hidden, so that `show`, `list --open`, `invoke` and `close` know it.
+- A host without spaces leaves the space to the window.
+
+Nothing here changes a setting of the user, and a window that is not open is `view.unavailable` (exit code 5) for `open`, `focus` and `close`.
+
+| Code | Exit | When |
+| --- | --- | --- |
+| `usage.ambiguousCanvas`, `usage.missingCanvas`, `usage.missingAction`, `usage.missingProject`, `usage.missingSession`, `usage.invalidInput`, `usage.scopeConflict`, `usage.invalidCanvasRequest` | 2 | The reference, the action (`invoke` without its name), the context or the input is wrong. |
+| `canvas.notFound`, `canvas.notOpen`, `canvas.actionNotFound`, `project.notFound`, `session.notFound`, `space.notFound` | 3 | What was named is not there. |
+| `view.unavailable`, `service.unavailable` | 5 | No window is open, or the service is missing. |
+| `canvas.pluginStopped`, `project.notInSpace`, `space.unavailable` | 7 | The plugin is not running, the space does not have the project, or the host keeps no spaces. |
+| `canvas.failed` | 1 | The action of the plugin failed. |
+
+Like `editor`, the group exists only where a host registers its view (`IAltaCanvasView`), which the desktop host does when it runs plugins: in the terminal UI and the standalone tool it is not among the commands, their help or `alta tool list`.
+
+## Landing commands
+
+`alta landing` shows the landing page of the CodeAlta Desktop window (see "The landing page" in `doc/desktop.md`). The page is a canvas of the application, `builtin:landing/landing`, so the command is a short name for `alta canvas open builtin:landing/landing`, and `alta canvas show`, `focus`, `close` and `list --open` apply to the page as to any canvas.
+
+```text
+alta landing open [--space <space>]
+```
+
+- **`open`** asks the window for the tab of the page, or brings it to the front, and prints an `alta.landing.opened` with `instanceId`, `spaceId`, `space` and `shown`. Without `--space` the tab opens in the space the window shows; a space that is not shown gets the tab without the window moving (`shown: false`), as for a canvas.
+- The page is the start page of the user: an agent opens it when the user asks for it.
+- The command changes no setting: whether the page opens when the application starts is the user's choice, kept by the window.
+
+| Code | Exit | When |
+| --- | --- | --- |
+| `space.notFound` | 3 | `--space` names no space. |
+| `view.unavailable`, `service.unavailable` | 5 | No window is open, or the service is missing. |
+| `landing.unavailable`, `space.unavailable` | 7 | The plugin of the page (`[plugins.landing]`) is turned off or did not start, or the host keeps no spaces. |
+
+The group exists where `alta canvas` does (a host that registers `IAltaCanvasView`); the terminal UI and the standalone tool do not have it. `landing` is a reserved root on every host.
+
+## Documentation commands
+
+`alta documentation` reads the user guide that ships with the application (`content/user-guide/`, see "Documentation" in `doc/desktop.md`), and shows a page of it to the user.
+
+```text
+alta documentation list
+alta documentation read [<page>] [--offset <characters>] [--limit <characters>]
+alta documentation search <text>
+alta documentation open [<page>] [--anchor <heading>]
+```
+
+- **Pages.** `<page>` is the path of a page below the folder of the guide, with forward slashes, as `list` prints it: `getting-started.md`, `plugins/statistics.md`. Its case does not matter, a backslash is read as a slash, and the full path of a file of the guide names its page too. Anything else is `documentation.notFound`: only what the folder of the guide lists is read (`ShippedDocumentation`), never a path that leaves it, a link of the file system or an address.
+- **`list`** prints one `alta.documentation.page` per page (`page`, `title`, `depth`, `parent`, `menu`), in the order of the `menu.yml` of the guide, then the pages the menu does not name (`menu: false`), and an `alta.documentation.summary` with `count`, `root` (the folder of the guide) and `home`.
+- **`read`** prints an `alta.documentation.content` with the page as Markdown: the templates of the site are replaced, a picture is an image below `root` followed by its caption, and a link to another page names it from the folder of the guide. `file` is the full path of the page. A page comes in parts of 24,000 characters (`--limit`, 48,000 at most), each ending with a line: `truncated` and `nextOffset` say when to read on with `--offset`. Without `<page>` it reads the first page.
+- **`search`** prints one `alta.documentation.hit` per place (`page`, `title`, `heading`, `text`) and an `alta.documentation.hitSummary`. The text is two to a hundred characters, whatever its case.
+- **`open`** asks the window for the Documentation tab at the page, and at the heading `--anchor` names (its address as a link writes it after `#`: letters, digits, dashes and underscores). Without `<page>` the tab opens where it was. It prints an `alta.documentation.opened`; without a window the answer is `view.unavailable`.
+
+The commands change nothing: all four are read commands, and `list`, `read` and `search` need neither the runtime nor a window. The group exists where a host registers the guide (`ShippedDocumentation`), and `open` where it also registers a view (`IAltaDocumentationView`): both are the desktop host's. A host that registers a folder without a guide answers `documentation.unavailable`.
 
 ## Appearance commands
 
@@ -809,7 +898,7 @@ Without `--session`, a session activates the skill for itself. Activation uses t
 Records are `alta.plugin.refs` (list), `alta.plugin.item` and `alta.plugin.summary` (list `--detailed`), `alta.plugin.status`, `alta.plugin.created`, `alta.plugin.build`, `alta.plugin.reload`, `alta.plugin.refresh`, `alta.plugin.opened`, `alta.plugin.api` and `alta.plugin.api.index`. The record of a source plugin has:
 
 - `id`, `scope`, `state`, `enabled`, `directory`, `file` (the `plugin.cs` to edit), `readme` and `sourceChanged`;
-- `plugins`: the running plugins of the package, each with its `runtimeKey`, `displayName`, `pluginVersion` and, for `status`, `create` and `reload`, its `contributions` (`point` and `name`);
+- `plugins`: the running plugins of the package, each with its `runtimeKey`, `displayName`, `pluginVersion` and, for `status`, `create` and `reload`, its `contributions` (`point` and `name`, and a `detail` for a button: its place);
 - `build`: `succeeded`, `upToDate`, `at`, `durationMs`, `errors`, `warnings` and `diagnostics`, the messages of the compiler with `severity`, `code`, `message`, `file`, `line` and `column` (40 at most, then `truncated`); the end of the build output is added when a build failed without such a message;
 - `diagnostics`: what the runtime recorded for the package (the 12 most recent);
 - `change` (create and reload): `started`, `reloaded`, `unchanged`, `buildFailed`, `startFailed` or `disabled`;
@@ -824,7 +913,7 @@ Errors: `plugin.notFound`, `plugin.ambiguous`, `plugin.exists`, `usage.missingPl
 
 Plugins add live-tool commands by returning `PluginAltaCommandContribution` records from `PluginBase.GetAltaCommands()`. Each contribution declares a root/path, policy flags, ordering, and a factory that creates a fresh unattached `XenoAtom.CommandLine.CommandNode`.
 
-The host reserves these root commands: `version`, `project`, `session`, `skill`, `skills`, `skills_activate`, `provider`, `model`, `plugin`, and `tool`. Plugin roots that collide with a reserved or earlier plugin root are skipped and diagnosed by the plugin runtime.
+The host reserves these root commands: `version`, `ask`, `project`, `space`, `session`, `skill`, `skills`, `skills_activate`, `provider`, `model`, `plugin`, `tool`, `canvas`, `landing` and `documentation`. A root is reserved on every host, also where the host has no such command (`alta canvas`, `alta landing` and `alta documentation` are commands of CodeAlta Desktop). Plugin roots that collide with a reserved or earlier plugin root are skipped and diagnosed by the plugin runtime.
 
 Plugin command policy flags describe whether a command mutates state, is disruptive, requires the in-process runtime, or supports catalog-only context. Mutating plugin-originated commands include plugin provenance for audit and timeline reconstruction.
 
@@ -871,13 +960,22 @@ that is no session gets `alta.ui.error` with the code `ui.noSession`, and a sess
 reviews gets it with the code `ui.activateDenied` (exit code 4): it does not drive the window where its
 requests are answered. See `doc/desktop.md`, UI tools.
 
-The built-in statistics plugin contributes a small `statistics` root:
+The built-in statistics plugin contributes the `statistics` root: the numbers of the sessions that CodeAlta keeps (`doc/statistics.md`), and the estimate of the size of a text.
 
 ```text
+alta statistics summary --period 7d --compare previous
+alta statistics series tokens --period 90d --by week --group model
+alta statistics top tools --by time --limit 5 --project CodeAlta
+alta statistics details shell-program --period 30d --limit 10
+alta statistics session <id> --with-children
+alta statistics status
+alta statistics history read --days 90
 alta statistics estimate "Summarize this change."
 ```
 
-It returns byte, character, and approximate-token estimates without mutating state.
+Each command writes **one JSONL record**, `alta.statistics.summary`, `.series`, `.top`, `.details`, `.session`, `.status`, `.history`, `.forgotten` or `.estimate`, with the keys of the result in camelCase (`query` with the period that was used, the frequency, the compared period and `coverage`; then the tiles, the buckets and lines, or the rows). They read the same tables as the page, work without a window on any host that has the database, and are bounded: at most 5,000 buckets, 21 lines of a series, 500 rows of a table. A cost is given for each unit and never added across units. `coverage.complete` is false while the user has not chosen how much history to read, or while the period starts before the day the numbers are complete from (`alta statistics status`); `query.ignoredFilters` names a filter the numbers cannot honor. An invalid period, metric, group or filter is exit code 2 with an `alta.error` record.
+
+`history read (--days <N> | --all | --from-today)`, `history pause`, `history resume`, `history stop` and `history forget-deleted` change what CodeAlta keeps: an agent runs them only when the user asks for it. They work only where the statistics are read (CodeAlta Desktop) and say `statistics.notRunning` elsewhere. `estimate` returns byte, character, and approximate-token estimates without mutating state.
 
 ## Capability policy
 

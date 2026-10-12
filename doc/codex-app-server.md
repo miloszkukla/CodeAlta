@@ -226,7 +226,12 @@ released; only an unfinished worker deadline retains its dependencies.
 Releasing a parent through `AgentHub` retires its attachment while the hub retains
 the original runtime lease for native work. That runtime is reaped after its
 process owners retire. Explicit hub shutdown cancels and joins both attached and
-retired runtimes.
+retired runtimes. Automatic-retention claims follow that original runtime until
+physical cleanup completes; retiring an attachment does not release its journal
+or its descendants' journals. Native resume claims the target and original
+lineage before journal access, including unavailable-provider journal views.
+Child context preparation claims the child, parent and root before journal
+creation. Uncertain cleanup retains these claims with the actual dependency.
 
 ## Mixed delegation
 
@@ -333,8 +338,10 @@ behavior is confined to Desktop; the TUI uses the shared registered adapter.
 
 ## Validation
 
-See [deterministic, live and Desktop evidence](codex-app-server-validation.md) for
-opt-in execution, profile ownership and environment limitations.
+Deterministic coverage lives in `CodeAlta.Agent.Codex.Tests` and
+`CodeAlta.Codex.Tests`. Live acceptance requires an explicitly selected model
+and an isolated CLI profile. Keep run-specific results in session artifacts,
+with deterministic, live and environment-skip evidence recorded separately.
 
 ## Regeneration
 

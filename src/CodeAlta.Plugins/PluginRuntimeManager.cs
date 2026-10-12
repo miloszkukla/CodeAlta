@@ -1,4 +1,5 @@
 using System.Reflection;
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Plugins.Abstractions;
 
@@ -41,6 +42,23 @@ public sealed record PluginRuntimeManagerOptions
     /// <summary>Gets host services exposed to activated plugins.</summary>
     public IPluginServices? Services { get; init; }
 
+    /// <summary>Gets the host's admission owner for the original lifetime of session-affecting plugin tasks.</summary>
+    /// <remarks>Null is for hosts without automatic retention. The original startup options are retained for reload.</remarks>
+    public ISessionRetentionAdmission? SessionRetentionAdmission { get; init; }
+
+    /// <summary>
+    /// Gets the application database the plugins keep their tables in. It is borrowed: its owner disposes it after the
+    /// runtime. When it is <see langword="null"/> and <see cref="StateRoot"/> is set, the runtime opens the database
+    /// of that state root itself and disposes it with its own deactivation.
+    /// </summary>
+    public ApplicationDatabase? ApplicationDatabase { get; init; }
+
+    /// <summary>
+    /// Gets the state root of the instance (see <see cref="CatalogOptions.StateRoot"/>), used to open the application
+    /// database when <see cref="ApplicationDatabase"/> is not given. A host that has neither gives its plugins no database.
+    /// </summary>
+    public string? StateRoot { get; init; }
+
     /// <summary>Gets the maximum number of source plugin builds that can run in parallel.</summary>
     public int MaxParallelBuilds { get; init; } = Math.Min(Environment.ProcessorCount, 4);
 
@@ -76,6 +94,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     private readonly PluginRuntimeDiagnosticStore _diagnostics = new();
     private readonly List<ActivePluginInstance> _activePlugins = [];
     private readonly object _lock = new();
+    private ApplicationDatabase? _ownedDatabase;
     private int _activationGeneration;
     private bool _disposed;
 
@@ -88,6 +107,33 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     /// back here to attach that interface later.
     /// </summary>
     public IPluginServices? HostServices { get; private set; }
+
+    /// <summary>Gets the admission owner captured by the original admitted startup, or null before startup and for hosts without retention.</summary>
+    /// <remarks>
+    /// A host borrowing a prestarted runtime can compare this identity with its own admission owner before
+    /// qualifying plugin tasks for retention. A rejected repeated start cannot replace it; reload retains it.
+    /// The identity alone does not establish that the original startup has completed.
+    /// </remarks>
+    public ISessionRetentionAdmission? SessionRetentionAdmission
+    {
+        get { lock (_lock) return _options?.SessionRetentionAdmission; }
+    }
+
+    /// <summary>Gets whether the original admitted startup completed successfully.</summary>
+    /// <remarks>An admission identity exposed during startup is not proof of this condition.</remarks>
+    public bool IsStarted
+    {
+        get { lock (_lock) return _retainedStartup is null && _ownedStart is { Work.IsCompletedSuccessfully: true }; }
+    }
+
+    private (IDisposable? Protection, Exception Failure)? _retainedStartup;
+
+    /// <summary>
+    /// Gets the application database the plugins were given, or <see langword="null"/> before the start and for a
+    /// host that gave none. A host that starts its plugins before the rest of its services shares this database with
+    /// them: the list of sessions and the plugins use one file.
+    /// </summary>
+    public ApplicationDatabase? ApplicationDatabase { get; private set; }
 
     /// <summary>Gets the adapter service used by hosts to materialize contribution points.</summary>
     public PluginContributionAdapterService Adapter { get; }
@@ -116,12 +162,13 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     /// <summary>
     /// Discovers enabled plugins, builds stale source plugins, loads assemblies, activates plugin types, and runs startup hooks.
     /// </summary>
+    /// <remarks>Only the original admitted startup may publish host services or acquire its database.</remarks>
     /// <param name="options">Startup options.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The startup result.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> or its startup feedback is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when the authoring profile is invalid, before startup acquires resources.</exception>
-    /// <exception cref="InvalidOperationException">Startup was already admitted, or manager-wide event admission is closed.</exception>
+    /// <exception cref="InvalidOperationException">Startup was already admitted, manager-wide event admission is closed, or session retirement refuses startup.</exception>
     public async ValueTask<PluginRuntimeManagerStartResult> StartAsync(
         PluginRuntimeManagerOptions options,
         CancellationToken cancellationToken = default)
@@ -131,9 +178,34 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
         PluginAuthoringPolicy.Validate(options.AuthoringProfile);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        HostServices = options.Services;
         PluginRuntimeManagerStartResult? result = null;
-        await RunOwnedStartAsync(async () => result = await StartOwnedCoreAsync(options, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
+        await RunOwnedStartAsync(async () =>
+        {
+            IDisposable? protection = null;
+            if (options.SessionRetentionAdmission is { } admission)
+                protection = admission.TryProtectAll() ?? throw new InvalidOperationException("Session retirement prevents plugin startup.");
+            try
+            {
+                HostServices = options.Services;
+                if (options.ApplicationDatabase is { } applicationDatabase)
+                {
+                    ApplicationDatabase = applicationDatabase;
+                }
+                else if (!string.IsNullOrWhiteSpace(options.StateRoot))
+                {
+                    _ownedDatabase = ApplicationDatabase = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = options.GlobalRoot, StateRoot = options.StateRoot });
+                }
+
+                result = await StartOwnedCoreAsync(options, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (PluginDependencyRetention.Contains(failure))
+            {
+                lock (_lock) _retainedStartup = (protection, failure);
+                protection = null;
+                throw;
+            }
+            finally { protection?.Dispose(); }
+        }).ConfigureAwait(false);
         return result!;
     }
 
@@ -190,7 +262,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
                     discovered,
                     sourcePackage: null,
                     loadContext: null,
-                    new PluginActivationOptions { HostInfo = hostInfo, Services = options.Services, ActivationGeneration = ++_activationGeneration, BuiltInFactory = builtIn.Factory },
+                    new PluginActivationOptions { HostInfo = hostInfo, Services = options.Services, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = ++_activationGeneration, BuiltInFactory = builtIn.Factory, ApplicationDatabase = ApplicationDatabase },
                     cancellationToken)
                 .ConfigureAwait(false);
             if (activation.ActivePlugin is not null)

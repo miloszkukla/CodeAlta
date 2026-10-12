@@ -72,7 +72,7 @@ In the desktop app, session tabs, the code editor and the Changes tab can be arr
 - drag a tab to the center of another pane to move it there;
 - or use **Split right** and **Split below** in the tab menu (`…`) of a pane.
 
-Each pane has its own timeline and prompt. Tabs are workspace-wide: sessions from different projects stay open together, and the layout is restored at the next start. Each [space](spaces.md) has its own tabs and its own layout. `Ctrl+W` closes the current tab and `Ctrl+Shift+T` reopens the last closed one.
+Each pane has its own timeline and prompt. Tabs are workspace-wide: sessions from different projects stay open together, and the layout is restored at the next start. Each [space](spaces.md) has its own tabs and its own layout. `Ctrl+W` (or `Cmd+W` on macOS) closes the current tab, not CodeAlta; the final prompt tab stays open. A middle click on a tab closes it, and `Ctrl+Shift+T` reopens the last closed one.
 
 <div class="row g-3 my-4">
   <div class="col-md-6">
@@ -88,6 +88,35 @@ Each pane has its own timeline and prompt. Tabs are workspace-wide: sessions fro
     </figure>
   </div>
 </div>
+
+### Welcome page (desktop)
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-landing.webp" alt="Welcome tab with recent sessions, a Statistics card and links to explore CodeAlta" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Start a session, return to recent work or explore CodeAlta from the Welcome tab.</figcaption>
+</figure>
+
+CodeAlta Desktop has a start page, in a tab titled **Welcome**. It shows:
+
+- three buttons: **New session**, **Open a project** and **Documentation**;
+- **Get started**, while something is left to set up: a model provider when none is ready, a first project when you have none;
+- **Recent sessions** and **Recent projects** of the [space](spaces.md) the window shows. A click on a session opens it; a click on a project shows its new-session prompt;
+- the cards of your plugins, such as the **Statistics** overview of the last seven days with a button that opens the [Statistics](plugins/statistics.md) page;
+- **Explore**: the documentation, the Canvases page, Plugins, Model Providers, Settings and the keyboard shortcuts.
+
+Open it with the **Home** icon in the title bar, **Welcome** in the search, or `/landing`. Home returns to the same Welcome tab if it is already open. The current CodeAlta version appears beside its name on the page, as in **Settings > About**. It is a tab like the others: close it with `Ctrl+W`, and it is restored with your tabs when it was left open. An agent opens it with `alta landing open`.
+
+**Documentation** opens the documentation that ships with CodeAlta, in the window.
+
+Two switches at the bottom of the page are kept on your computer. The same two are in **Settings > General > Welcome page**, as **Show the welcome page at startup** and **Animate the welcome page**:
+
+{.table}
+| Switch | What it does |
+| --- | --- |
+| **Show at startup** | The page opens in front each time CodeAlta Desktop starts. On by default. Turn it off to start on your last tab |
+| **Animation** | The colored pixels at the right of the welcome move slowly. On by default. They never move when your system asks for reduced motion, or while the tab is not in front |
+
+A plugin can pin its own card on the page: see [Cards on the welcome page](plugins/developers.md#cards-on-the-welcome-page). To remove the page, turn the **Landing page** plugin off in Settings > Plugins. The change applies the next time CodeAlta Desktop starts.
 
 ## Timeline cards
 
@@ -177,6 +206,38 @@ Use `F6` or the **Full Prompt** action to open a larger prompt editor. `Esc` or 
   <img class="img-fluid rounded-4 shadow" src="{{site.basepath}}/img/alta-system-prompt-and-user-prompt.png" alt="CodeAlta timeline showing system prompt details and an agent prompt" loading="lazy">
   <figcaption class="small text-secondary mt-2">Prompt and system-prompt details are visible in the timeline, including the selected agent prompt and source path, so you can review what context was sent.</figcaption>
 </figure>
+
+### Remote Control (Claude Code)
+
+A Claude Code session can be followed and driven from claude.ai or the Claude app, on your phone for
+instance. Turn it on with the **Remote Control** button in the bar of the prompt (the radio tower), or with
+**Remote Control…** in the **Actions** menu of the session. The button's color says where it stands:
+connecting, on (green) or failed (red). Its popover has the link of the session on claude.ai, **Open in
+browser** and **Copy link**, and **Turn off**. While it is on, the popover also shows the link as a QR code:
+scan it with the camera of your phone to open the session there. In the Claude app the session is listed under
+its title.
+
+<figure class="alta-figure my-4" style="max-width: 36rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-remote-control.webp" alt="Remote Control is off; its popover explains how to follow a Claude Code session and offers Turn on" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Remote Control is off until you turn it on for the session.</figcaption>
+</figure>
+
+While it is on:
+
+- A prompt you send from claude.ai is shown in the timeline as yours, and the session runs it as if you had
+  sent it here.
+- A permission request is asked on both sides: answer it on the phone or in CodeAlta, whichever comes first.
+  The request leaves the other side once it is answered.
+- Stopping the session on claude.ai stops it in CodeAlta too, as the **Stop** button does here.
+- Questions of the agent (**alta ask**) are asked in the CodeAlta window only.
+- CodeAlta keeps Claude Code running for the session, and connects it again if it has to start it again
+  (another model, effort or agent prompt for a send); the link on claude.ai normally stays the same. Closing
+  CodeAlta ends it. If Claude Code stops by itself, the button turns red: the session is connected again with
+  the next prompt you send here, or with **Try again** in its popover.
+
+Remote Control needs Claude Code signed in with your claude.ai account: it does not work with an API key.
+When CodeAlta starts again, Remote Control is off unless you turned on **Turn Remote Control back on when
+CodeAlta starts** in Settings > General > Startup and closing: the sessions that had it on are then connected again.
 
 ## Session notes
 
@@ -315,8 +376,9 @@ In CodeAlta TUI, `Ctrl+E` opens a file in an editor tab with syntax highlighting
 
 The Changes tab shows what changed in the git repository of a project. Open it by clicking the `+` / `−` numbers in the prompt bar, or the changes button of a project in the sidebar. It opens beside the current tab, and you can move, split or close it like any other tab. Each project has its own Changes tab, so several can be open.
 
-- **Worktrees**: when the project has git [worktrees](worktrees.md), they are listed above the files. Click one to see its changes.
+- **Worktrees**: when the project has git [worktrees](worktrees.md), they are listed above the files. Click one to see its changes. Run `/worktree` to see them all and remove the ones you no longer need.
 - **Files**: the changed files as a tree or a flat list, with the lines added and removed in each file. Type in the filter to narrow the list.
+- **More room for diffs**: click **Hide the files** at the left of the tab's header to hide the files, worktrees and history. **Show the files** brings them back at the same width, with your selection and filter kept. This works in both diff views, and CodeAlta remembers the choice.
 - **History**: under the files. Choose **Uncommitted changes**, all the changes of the branch since its base branch, or one of the recent commits. **Load more** shows older commits.
 - **Diff**: the selected file with syntax highlighting, side by side or inline. Unchanged regions are folded, and you can expand them. `Alt+Down` and `Alt+Up` jump to the next and previous change, from the list of files as well as from the diff.
 - **One file or all files**: the two buttons in the header of the diff choose between **One file at a time** and **All files in one view**. See [All files in one view](#all-files-in-one-view).
@@ -425,9 +487,57 @@ Open settings with `Ctrl+G Ctrl+W` or `/settings`.
 
 ### Desktop
 
-The desktop app has one Settings window with a page per area: **Appearance**, **Spaces**, **Providers**, **Models**, **Agent prompts**, **Skills**, **Plugins**, **MCP Servers**, **Configuration file**, **Application Logs** and **About**. `Ctrl+,` and the gear button of the title bar open it too.
+The desktop app has one Settings window with a page per area, including **Appearance**, **General**, **Spaces**, **Permissions**, **Providers**, **Models**, **Agent prompts**, **Skills**, **Plugins**, **MCP Servers**, **Configuration file**, **Application Logs** and **About**. `Ctrl+,` and the gear button of the title bar open it too. Settings opens on Appearance; General follows it before Spaces in the Personalization group.
 
 Like the other windows of the desktop app, Settings closes with `Esc`, with its close button, or with a click outside it. A window that asks you something stays open until you answer.
+
+#### Storage
+
+In the desktop app, **Settings > Advanced > Storage** has two cards: **Automatic cleanup** first,
+then **File sizes** below it. The info buttons beside the card titles explain
+what is cleaned up and what the sizes mean; the one beside **File sizes** also shows your profile path.
+
+**File sizes** shows the measured total and the last scan time. An always-visible table, sorted by
+size, with a donut beside it (below it in a narrow window), shows sessions and attachments,
+scratchpads, saved Statistics, database/backups, configuration/credentials, extensions, projects,
+caches/logs, other state and developer data. This is information, not a list of things to delete:
+there are no category-removal buttons. Configuration, credentials, personal files and saved
+Statistics are protected.
+
+**Refresh** measures again; **Cancel scan** or closing Settings cancels that measurement, not any
+startup cleanup. While measuring, the page shows how many files and folders have been processed.
+The scan runs in the background without locking session files. Skipped links or unreadable files make the result partial, and percentages
+describe only the bytes measured. File sizes may differ from allocated disk space because of
+compression, sparse files and hard links.
+
+Under **Automatic cleanup**, **Clear scratchpad on startup** is on by default. **Delete inactive
+sessions** is set to **After 3 months** by default. Enter a positive whole number or use the increment/decrement
+buttons or arrow keys, then choose days, weeks, months or years. Valid changes save on leaving
+the field, pressing Enter, stepping or choosing a unit; incomplete and invalid entries do not save.
+Choose **Never** to disable session retention without forgetting the saved duration.
+
+Automatic session cleanup runs once at startup on supported local Windows storage, after open
+sessions and drafts have been restored and protected. Incomplete restoration or unsupported storage
+skips cleanup rather than weakening its safety checks.
+
+Changes apply at the **next startup**, never immediately. A session is inactive since its file was last
+written: viewing a session does not change its age, and cleanup never reads the session's contents to decide it.
+Open sessions, drafts and active work are protected, and a session is removed only with the sessions that it
+started or that continue it, once they are all inactive. Before removing a session, cleanup saves its
+Statistics when it can; a failure to save them never keeps an expired session. Manual deletion
+confirmation preferences do not control this automatic policy. Cleanup also removes every other file of the
+`sessions` folder that has not been written for longer than the duration, whatever it is: a session file it cannot
+read, or the images and traces of a removed session. Only the files of a session that stays, or is in use, stay.
+The configuration-file row opens,
+copies or reveals the global `~/.alta/config.toml` using the same controls as other Settings pages.
+The latest scratchpad cleanup appears as one line in the cleanup card; open **Details** for its reasons.
+During startup, scratchpad clearing shows the number of files and folders processed, so you can follow a large cleanup.
+Session cleanup has its own line, also shown in a notification while it runs: how many sessions it has checked out
+of all of them, how many it removed and how much space it freed, or why it did not run (for example,
+when it is off or restoration is incomplete). Sessions keep working while it runs:
+you can send prompts to them, since cleanup only ever holds back the inactive session it is removing. An old session
+that is open or has work in progress is kept without making the cleanup partial. While work that may touch any
+session runs (for example a provider being started), cleanup waits for it, up to two minutes.
 
 #### Files of the settings
 
@@ -458,19 +568,22 @@ What you create in Settings you can remove there: a prompt, a skill, a plugin, a
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-settings.webp" alt="CodeAlta Desktop Settings window showing the Appearance page" loading="lazy">
-  <figcaption class="small text-secondary mt-2">The Appearance page: language, theme, color scheme, project sorting and window behavior.</figcaption>
+  <figcaption class="small text-secondary mt-2">Settings groups visual preferences in Appearance, language and startup behavior in General, and confirmations in Permissions.</figcaption>
 </figure>
 
-The **Appearance** page sets:
+The **Appearance** page has three sections:
 
-- the UI language: **Auto**, English, Spanish, French, German, Japanese, or Simplified Chinese;
-- the theme: **Dark**, **Light**, or **Auto**, which follows the operating system;
-- **Darker dark theme**, for deeper backgrounds in the dark theme with the same text and accents;
-- one of 13 color schemes, each with a dark, a darker and a light variant, or a color scheme of your own;
-- how projects are sorted, how many recent sessions are listed per project, and how many sub-agents per session;
-- the width of the conversation, as a percentage of the space of a session;
-- **Ask before deleting a session** and **Ask before archiving a project**: turn one on again after you ticked **Do not ask again** in its question;
-- what closing the window does: ask, keep CodeAlta running in the notification area, or exit.
+- **Theme and colors**: **Dark**, **Light**, or **Auto** (which follows the operating system); **Darker dark theme** for deeper backgrounds with the same text and accents; and one of 13 color schemes, each with a dark, a darker and a light variant, or a color scheme of your own.
+- **Explorer**: project sorting, recent-session and sub-agent counts, and whether the project rail is collapsed.
+- **Conversation and changes**: the conversation width and its reset, and whether changes are shown one file at a time or all at once.
+
+The **General** page contains:
+
+- **Language**: **Auto**, English, Spanish, French, German, Japanese, or Simplified Chinese.
+- **Welcome page**: **Show the welcome page at startup** and **Animate the welcome page**, the same two switches as on the [welcome page](#welcome-page-desktop).
+- **Startup and closing**: turn Remote Control back on at startup, and choose what closing the window does—ask, keep CodeAlta running in the notification area, or exit.
+
+The **Permissions** page keeps the agent permission modes and adds **Confirmations**: **Ask before deleting a session** and **Ask before archiving a project**. Turn one on again after ticking **Do not ask again** in its question. These switches govern manual actions, not automatic session retention, and remain available when agent permission settings are unavailable.
 
 The zoom of the window is in the title bar, as a percentage before the theme switch. Click it to zoom out, to zoom in, or to go back to 100% with a click on the percentage. `Ctrl+-`, `Ctrl+=` and `Ctrl+0` do the same, and the zoom is kept for the next start.
 
@@ -627,7 +740,9 @@ folder it would write under, and what the agent says it is for. Answer with **Al
 write in the last field what the agent should do instead and press Enter: the request is denied and your text
 is sent to the agent. A denied request does not stop the agent, which goes on without it: to stop it, use the
 Stop button of the prompt. The choices answer a moment after the request appears,
-so a click meant for something else does not answer it.
+so a click meant for something else does not answer it. A very long command (more than 4,096 characters, such
+as a script written in one command) is shown cut, with a warning in red: allowing it allows more than what you
+see, so deny it unless you know what it does.
 
 When you have no prompt draft, the request takes the focus: press an arrow key to reach its choices, then
 Enter answers with the chosen one; 1 and 2 answer directly, and Escape denies. A key you were typing when the
@@ -668,7 +783,7 @@ Closing the desktop window asks whether CodeAlta keeps running or exits. **Keep 
   <figcaption class="small text-secondary mt-2">Enter keeps CodeAlta running, Escape leaves the window open.</figcaption>
 </figure>
 
-**Settings > Appearance > When the window is closed** changes the choice later. `Ctrl+Q` exits directly. If sessions are still running, CodeAlta asks before exiting because exiting stops them.
+**Settings > General > Startup and closing > When the window is closed** changes the choice later. `Ctrl+Q` exits directly. If sessions are still running, CodeAlta asks before exiting because exiting stops them.
 
 ## Plugin management
 
@@ -686,6 +801,8 @@ A skill is a folder that can hold several files. In the desktop app, the `</>` b
 
 The red **Remove** button of a skill, in its row or in its details, moves the folder of the skill to the trash of your system after you confirm. It is there for your own skills and for those of the project; a built-in skill, a skill of a plugin or of GitHub Copilot has none.
 
+In the desktop app, an **Invalid** skill can still be selected to read its diagnostics and removed. This includes a `SKILL.md` whose YAML cannot be parsed, and skills that share a name. **Remove** acts on the selected skill, even when **Global** is selected for enablement changes. A skill without a usable name has a disabled switch and is left out of **Enable all** and **Disable all**. To repair its file, open the containing skills folder from the top of the page.
+
 To work on all your own skills at once, open `~/.alta/skills` from the top of the page: the code editor shows that folder, where each skill is a folder with its `SKILL.md`. The `.alta/skills` folder of the selected project opens the same way.
 
 When a `config.toml` does not parse, the page still lists the skills and names that file in red above the list, with the button that opens it in the code editor. Until the file is fixed, the skills it disables are shown as enabled, and a change of a switch cannot be saved to it.
@@ -697,6 +814,32 @@ In the TUI, compact `G` and `P` checkboxes set the global and project state of a
 Open it with `/mcp`, or `Ctrl+G Ctrl+Y` in the desktop app. See the [MCP plugin]({{site.basepath}}/docs/plugins/mcp/) page.
 
 {{ alta_shot "alta-desktop-mcp.webp" "alta-plugin-mcp.png" "MCP server configuration" "MCP servers are defined globally or per project, with a local command or an HTTP endpoint." }}
+
+## Documentation (desktop)
+
+CodeAlta Desktop ships this guide and shows it in a tab, so you can read it without a connection. Open it with the book icon at the top right of the window, or with `/documentation`.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-documentation.webp" alt="Shipped documentation open to Agent Prompts, with page navigation, an outline and Ask an agent" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Read the guide beside your work, follow its headings or ask an agent about the page.</figcaption>
+</figure>
+
+- The pages are listed on the left, in the order of the guide. **Plugins** opens with the pages of its folder.
+- The headings of the page are listed on the right. Click one to go to it.
+- **Search the guide** finds a text in every page and opens the page at the heading the text is under. Press `/` to go to the search.
+- A link to another page of the guide opens in the tab. A link to a website opens in your browser.
+- Click a picture to enlarge it, and press `Esc` to close it.
+- The arrows above the page, or `Alt+Left` and `Alt+Right`, go back and forward through the pages you read.
+
+The tab keeps its page when you close it. Like any other tab, it can be placed beside a session.
+
+### Ask an agent
+
+**Ask an agent**, above the page, sends a question about the page you read, or about the whole guide, to an agent. CodeAlta creates a chat with your default provider and its model, and shows it. The agent reads the guide and ends its answer with links to the pages it used. A link to a page of the guide opens that page in the Documentation tab.
+
+Nothing is sent to a model until you send a question.
+
+An agent can read the guide in any session with `alta documentation list`, `alta documentation search <text>` and `alta documentation read <page>`, and show you a page with `alta documentation open <page>`.
 
 ## Logs viewer
 

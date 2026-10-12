@@ -194,7 +194,11 @@ h1, h2, h3, p { margin-top: 0; }
 .session-background { flex: 0 0 auto; display: inline-block; width: 7px; height: 7px; margin-inline: 4px; border-radius: 50%; background: var(--green); opacity: .75; animation: session-background 2.4s ease-in-out infinite; }
 @keyframes session-background { 0%, 100% { opacity: .3; transform: scale(.8); } 50% { opacity: .9; transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { .session-background { animation: none; } }
-.background-tasks-status.bp6-button { min-height: 0; margin-inline-start: 6px; padding: 0 6px; color: inherit; font-size: inherit; }
+.background-tasks-status.bp6-button { min-height: 0; padding: 0 6px; color: var(--muted); font-size: inherit; }
+.background-tasks-status.bp6-button[data-running="true"] { color: var(--green); font-weight: 500; }
+.background-tasks-spinner { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-right-color: currentColor; border-radius: 50%; animation: background-tasks-spin 1s linear infinite; }
+@keyframes background-tasks-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .background-tasks-spinner { animation: none; } }
 .background-tasks { display: grid; gap: 6px; width: 340px; max-width: calc(100vw - 32px); padding: 10px 12px; }
 .background-tasks h6 { margin: 0; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .background-tasks ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; }
@@ -218,7 +222,7 @@ h1, h2, h3, p { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { .logo-alta { animation: none; } }
 @media (forced-colors: active) { .logo-alta { background: none; color: CanvasText; animation: none; } }
 .session-timeline-area { position: relative; flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
-.session-notes-overlay { position: absolute; inset: 8px 14px 8px 8px; z-index: 4; pointer-events: none; }
+.session-notes-overlay { position: absolute; inset: 8px 14px calc(8px + var(--session-proposals-reserved, 0px)) 8px; z-index: 4; pointer-events: none; }
 .session-notes-overlay[data-collapsed="false"] .session-notes-window { pointer-events: auto; }
 .session-notes-window { display: flex !important; flex-direction: column; align-items: flex-end; }
 .session-notes-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); box-shadow: var(--shadow); font-size: 11px; pointer-events: auto; cursor: grab; }
@@ -254,7 +258,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Chrome must not acquire taller line boxes solely from CJK fallback fonts.
    Markdown/code retain their own line heights; translated text can still wrap.
    The outer access scroller opts out of anchoring; this viewport keeps its own. */
-.timeline-scroll { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 0 0; line-height: 1.5; }
+.timeline-scroll { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px var(--session-proposals-reserved, 0px) 0; line-height: 1.5; }
 .composer-resize-bar { flex: 0 0 auto; display: flex; align-items: center; min-height: 4px; margin: 0 4px; }
 .composer-resize-bar .quiet-button { flex: 0 0 auto; padding: 2px 7px; font-size: 11px; }
 .composer-splitter { flex: 1 1 auto; position: relative; height: 2px; cursor: row-resize; touch-action: none; background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat; outline: 0; }
@@ -420,12 +424,25 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .active-provider-status { white-space: nowrap; }
 .observation-status { display: inline-block; padding: 4px 8px; font-size: 12px; color: var(--muted); }
 .timeline-notices [role="alert"] { color: var(--red); }
+/* Remote Control: the button says where it stands, its popover has the link and what turns it on or off. The
+   selectors outweigh the color Blueprint gives a minimal button without an intent, in both themes. */
+.bp6-button.bp6-minimal[data-remote-control="connected"]:not([class*="bp6-intent-"]) { color: var(--green); }
+.bp6-button.bp6-minimal[data-remote-control="connecting"]:not([class*="bp6-intent-"]) { color: var(--yellow); }
+.bp6-button.bp6-minimal[data-remote-control="failed"]:not([class*="bp6-intent-"]) { color: var(--red); }
+.remote-control { display: grid; gap: 8px; width: min(360px, calc(100vw - 32px)); padding: 12px; }
+.remote-control h6 { margin: 0; font-size: 13px; }
+.remote-control p { margin: 0; }
+.remote-control-link code { display: block; overflow-wrap: anywhere; user-select: all; }
+.remote-control-qr { justify-self: center; width: 128px; height: 128px; border-radius: 4px; }
+.remote-control-error { color: var(--red); overflow-wrap: anywhere; }
+.remote-control-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 /* Requests that wait for the user: framed in the color of attention, its button a text button, not an icon. */
 /* A request waiting for permission sits on top of the composer: what it asks, then its choices as one list. */
 .command-permission-panel { flex-shrink: 0; margin: 8px 4px 6px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
 .command-permission-panel h3 { margin: 0 0 6px; font-size: 14px; }
 .command-permission-panel pre { max-height: 8.5em; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .command-permission-panel > p { margin: 4px 0 0; }
+.command-permission-panel > p.permission-shortened { color: var(--red); font-weight: 600; }
 .command-permission-panel code { overflow-wrap: anywhere; }
 .command-permission-panel .permission-choices { display: grid; gap: 6px; margin-top: 10px; }
 /* The list can have the focus without a choice having it: the card says so. */
@@ -722,7 +739,8 @@ kbd { padding: 2px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 .ide-shell .history-controls > button:not(.bp6-button) { width: 30px; height: 30px; padding: 4px; border-radius: var(--bp-surface-border-radius); }
 .ide-shell .composer-status-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; color: var(--muted); font-size: 11px; }
 .ide-shell .composer-status-line > span { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.ide-shell .composer-status-line > span:first-child { color: var(--muted); }
+.ide-shell .composer-status-line > span:first-child { color: var(--muted); flex-wrap: wrap; }
+.composer-foreground-status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .ide-shell .composer-status-line[data-busy="true"] > span:first-child { color: var(--accent); }
 .ide-shell .owned-session { box-shadow: none !important; }
 .ide-shell .messages { gap: 8px; padding-bottom: 0; }
@@ -1049,6 +1067,12 @@ dialog::backdrop { background: var(--scrim); }
 .provider-settings-tags { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .provider-settings-fields.bp6-section-card { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 4px 20px; }
 .provider-settings-fields .bp6-form-group { margin: 0 0 10px; }
+.provider-model-field { display: flex; gap: 6px; min-width: 0; }
+.provider-model-field > .bp6-input-group { flex: 1; min-width: 0; }
+.provider-model-picker { width: min(380px, calc(100vw - 40px)); padding: 8px; }
+.provider-model-picker .bp6-menu { max-height: 280px; overflow-y: auto; padding: 4px 0; }
+.provider-model-picker p { margin: 8px 0; color: var(--muted); }
+.provider-model-picker .bp6-menu-item-label { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .provider-settings-wide { grid-column: 1 / -1; }
 .provider-settings-footer.bp6-section-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .provider-settings-spacer { flex: 1 1 auto; }
@@ -1467,19 +1491,20 @@ dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body {
 
 /* Chromeless window: the page draws the title bar. The application mark sits over the Explorer column and the
    session tab strips along the top edge continue it up to the window controls. */
-.ide-shell { --titlebar-height: var(--neoastra-titlebar-height, 38px); --titlebar-inset-end: var(--neoastra-titlebar-inset-right, 0px); --brand-width: calc(218px + var(--neoastra-titlebar-inset-left, 0px)); --window-actions-width: 40px; }
+.ide-shell { --titlebar-height: var(--neoastra-titlebar-height, 38px); --titlebar-inset-end: var(--neoastra-titlebar-inset-right, 0px); --brand-width: calc(248px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); --window-actions-width: 100px; }
 /* The developer instance says so beside the mark: its navigation needs that much more room. */
-.ide-shell:has(.window-brand-tag) { --brand-width: calc(262px + var(--neoastra-titlebar-inset-left, 0px)); }
+.ide-shell:has(.window-brand-tag) { --brand-width: calc(292px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
 .ide-shell .workspace-shell:has(> .window-controls) { --titlebar-inset-end: 138px; }
 .window-brand { grid-area: brand; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 0 6px 0 calc(11px + var(--neoastra-titlebar-inset-left, 0px)); overflow: hidden; background: var(--panel); white-space: nowrap; }
 .window-brand .activity-rail { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .window-brand .activity-rail > .bp6-button { min-width: 26px; min-height: 28px; padding: 0; color: var(--muted); }
 .window-brand .activity-rail > .bp6-button:hover, .window-brand .activity-rail > .bp6-button.bp6-active { color: var(--text); }
-.window-actions { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: calc(var(--window-actions-width) + var(--space-switch-width, 0px)); height: var(--titlebar-height); }
+.window-actions { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px)); height: var(--titlebar-height); }
 .window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
 .window-actions > .bp6-button:hover { color: var(--text); }
-/* The zoom of the window, before the theme switch: the tab strip leaves it its room too. */
-.ide-shell:has(.window-zoom) { --window-actions-width: 82px; }
+/* Home, Documentation and theme take 28px each, plus their gaps; zoom adds 40px and another gap. Both reservations
+   keep 12px before the controls so the last tab strip's buttons do not touch them. */
+.ide-shell:has(.window-zoom) { --window-actions-width: 142px; }
 .window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 4px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-zoom.bp6-button:hover, .bp6-popover-open > .window-zoom.bp6-button { color: var(--text); }
 .window-zoom-steps { display: inline-flex; align-items: center; gap: 1px; padding: 3px; }
@@ -1507,7 +1532,7 @@ dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body {
 /* Session tabs: browser-style tabs resting on the content they select. */
 .ide-shell .flexlayout__tabset_tabbar_outer_top { height: 34px; padding: 0; align-items: stretch; border-bottom: 0; background: var(--panel); box-shadow: inset 0 -1px var(--line); font-size: 12px; }
 .ide-shell .flexlayout__tabset_tabbar_outer_top[data-neoastra-drag-region] { height: var(--titlebar-height); }
-.ide-shell .flexlayout__tabset_tabbar_outer_top[data-titlebar-end] { padding-right: calc(var(--titlebar-inset-end) + var(--window-actions-width) + var(--space-switch-width, 0px)); }
+.ide-shell .flexlayout__tabset_tabbar_outer_top[data-titlebar-end] { padding-right: calc(var(--titlebar-inset-end) + var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px)); }
 .ide-shell .flexlayout__tabset_tabbar_inner { align-items: stretch; }
 .ide-shell .flexlayout__tabset_tabbar_inner_tab_container { align-items: flex-end; padding: 0 6px; border-top: 0; }
 .ide-shell .flexlayout__tabset_tab_divider { align-self: center; width: 1px; height: 14px; margin: 0 1px 2px; background: var(--line); }
@@ -1669,6 +1694,10 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .plugin-html label.alta-field > :is(input, select, textarea) { width: 100%; color: var(--text); font-size: 13px; }
 .plugin-html .alta-card.bp6-card { padding: 10px 12px; box-shadow: none; border: 1px solid var(--line); background: var(--panel-2); }
 .plugin-html .alta-muted { color: var(--muted); }
+/* One figure above its label; a row of them is a line of figures. */
+.plugin-html .alta-stat { display: flex; flex-direction: column; gap: 2px; min-width: 64px; }
+.plugin-html .alta-stat > strong { font-size: 18px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.plugin-html .alta-stat > .alta-muted { font-size: 11px; }
 .plugin-html .alta-markdown { min-width: 0; }
 .plugin-html .alta-markdown > .markdown-content { color: inherit; font-size: inherit; line-height: 1.5; }
 .plugin-html .alta-markdown > .markdown-content > :first-child { margin-top: 0; }
@@ -1699,6 +1728,7 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .plugin-picker-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .plugin-picker-label, .plugin-picker-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-picker-description { color: var(--muted); font-size: 12px; text-align: right; }
+.plugin-settings .settings-editor-name .plugin-canvas { color: var(--muted); }
 .plugin-settings .settings-editor-name .plugin-failure, .plugin-problems .plugin-failure { color: var(--red); white-space: normal; overflow-wrap: anywhere; }
 .plugin-problems { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 12px; }
 .plugin-problems .plugin-failure { display: block; min-width: 0; }
@@ -2021,6 +2051,8 @@ dialog.timeline-image-dialog:has(> .app-window) > .app-window > .app-window-body
 .changes-header .bp6-control.changes-auto { flex: none; margin: 0; color: var(--muted); font-size: 12px; }
 .changes-body { flex: 1 1 auto; display: flex; min-height: 0; }
 .changes-files { flex: none; display: flex; flex-direction: column; min-width: 0; background: var(--panel); }
+.changes-files[hidden] { display: none; }
+.changes-side-toggle { flex: none; }
 .changes-files-toolbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 7px 6px 6px 8px; }
 .changes-filter.bp6-input-group { flex: 1 1 auto; min-width: 0; }
 .changes-rows { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 5px 8px; outline: none; }

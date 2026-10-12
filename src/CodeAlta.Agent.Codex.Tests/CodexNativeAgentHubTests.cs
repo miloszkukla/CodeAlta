@@ -15,18 +15,25 @@ public sealed class CodexNativeAgentHubTests
         var executions = 0;
         var host = new AgentNativeChildHost
         {
-            PrepareAsync = (binding, _) => Task.FromResult(new AgentSessionCreateOptions
+            PrepareAsync = (binding, _) =>
             {
-                SessionId = binding.SessionId, ProviderKey = binding.ProviderKey, WorkingDirectory = binding.WorkingDirectory,
-                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
-                Tools = [CodexBridgeTests.Tool("identify", (invocation, _) =>
+                using var rootRetirement = fixture.Protection.TryReserveRetirement(binding.RootSessionId);
+                using var childRetirement = fixture.Protection.TryReserveRetirement(binding.SessionId);
+                Assert.IsNull(rootRetirement);
+                Assert.IsNull(childRetirement, "Admission must precede child context preparation and journal creation.");
+                return Task.FromResult(new AgentSessionCreateOptions
                 {
-                    Assert.AreEqual(binding.SessionId, invocation.SessionId);
-                    StringAssert.StartsWith(invocation.ToolCallId, "codex:" + binding.ThreadId + ":child-turn:");
-                    executions++;
-                    return Task.FromResult(CodexBridgeTests.Result("original child owner"));
-                })],
-            }),
+                    SessionId = binding.SessionId, ProviderKey = binding.ProviderKey, WorkingDirectory = binding.WorkingDirectory,
+                    OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
+                    Tools = [CodexBridgeTests.Tool("identify", (invocation, _) =>
+                    {
+                        Assert.AreEqual(binding.SessionId, invocation.SessionId);
+                        StringAssert.StartsWith(invocation.ToolCallId, "codex:" + binding.ThreadId + ":child-turn:");
+                        executions++;
+                        return Task.FromResult(CodexBridgeTests.Result("original child owner"));
+                    })],
+                });
+            },
             AttachedAsync = (session, _, _) => { childAttached.TrySetResult((IAgentNativeSessionView)session); return Task.CompletedTask; },
         };
         var root = await fixture.StartBackgroundSessionAsync(nativeChildren: host);
@@ -58,6 +65,8 @@ public sealed class CodexNativeAgentHubTests
         var childHistory = await WaitForHistoryAsync(fixture, view.SessionId, history => history.OfType<AgentContentCompletedEvent>().Any(item => item.Content == "child survives warm root retirement"));
         await fixture.Hub.StopSessionAsync(child.HandleId).WaitAsync(TimeSpan.FromSeconds(3));
         await original.Client.AccountReadAsync(new());
+        using (var rootRetirement = fixture.Protection.TryReserveRetirement(root.SessionId)) Assert.IsNull(rootRetirement);
+        using (var childRetirement = fixture.Protection.TryReserveRetirement(child.SessionId)) Assert.IsNull(childRetirement);
         await original.NotifyAsync("item/commandExecution/outputDelta", new JsonObject { ["threadId"] = "thread-1", ["turnId"] = "turn-1", ["itemId"] = "background-origin", ["delta"] = "original owner late output" });
         var final = ScriptedCodexServer.Command("background-origin", "completed", "original owner final");
         final["processId"] = "retained-process";
@@ -103,11 +112,26 @@ public sealed class CodexNativeAgentHubTests
         var creations = 0;
         await using var registry = new ModelProviderRegistry();
         registry.RegisterOrReplace(new(new("codex-server"), "Changed original key", "openai-responses"), () => { creations++; throw new AssertFailedException("A changed provider type cannot own a saved native child."); });
-        await using var fresh = new AgentHub(registry, fixture.Path);
+        var protection = new SessionRetentionProtection();
+        protection.SealParticipants(["fixture"]);
+        Assert.IsTrue(protection.Publish("fixture", [], true));
+        await using var fresh = new AgentHub(registry, fixture.Path, null, protection);
+        using (var retirement = protection.TryReserveRetirement(view.SessionId))
+        {
+            Assert.IsNotNull(retirement);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fresh.ResumeSessionAsync(view.SessionId, new() { ProviderKey = "codex-server", OnPermissionRequest = DenyAsync }));
+        }
+        using (var rootRetirement = protection.TryReserveRetirement(view.Binding.RootSessionId))
+        {
+            Assert.IsNotNull(rootRetirement);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fresh.ResumeSessionAsync(view.SessionId, new() { ProviderKey = "codex-server", OnPermissionRequest = DenyAsync }));
+        }
 
         var recovered = await fresh.ResumeSessionAsync(view.SessionId, new() { ProviderKey = "codex-server", OnPermissionRequest = DenyAsync });
         var history = await fresh.GetSessionHistoryAsync(recovered.HandleId);
 
+        using (var rootRetirement = protection.TryReserveRetirement(view.Binding.RootSessionId)) Assert.IsNull(rootRetirement);
+        using (var childRetirement = protection.TryReserveRetirement(view.SessionId)) Assert.IsNull(childRetirement);
         Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Content == "durable native child answer"));
         Assert.AreEqual(view.Binding, (await fixture.Store.GetSessionSummaryAsync(recovered.SessionId))!.NativeBinding);
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() => fresh.RunAsync(recovered.HandleId, new() { Input = AgentInput.Text("cannot prompt a journal view") }));
@@ -116,6 +140,11 @@ public sealed class CodexNativeAgentHubTests
         Assert.AreEqual(1, fixture.Factory.Connections.Count);
         Assert.AreEqual(1, original.Requests("thread/start").Length);
         Assert.AreEqual(1, original.Requests("turn/start").Length);
+        await fresh.StopSessionAsync(recovered.HandleId);
+        using var releasedRoot = protection.TryReserveRetirement(view.Binding.RootSessionId);
+        using var releasedChild = protection.TryReserveRetirement(view.SessionId);
+        Assert.IsNotNull(releasedRoot);
+        Assert.IsNotNull(releasedChild);
     }
 
     private static async Task<IReadOnlyList<AgentEvent>> WaitForHistoryAsync(CodexAgentHubFixture fixture, string sessionId, Func<IReadOnlyList<AgentEvent>, bool> complete)

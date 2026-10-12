@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "./browserTarget";
 
 test("native child panels expose targeted stop and information without editing controls or prompt effects", { skip: !browserExecutable, timeout: 30_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-native-panel-"));
@@ -21,13 +21,8 @@ test("native child panels expose targeted stop and information without editing c
       } }] });
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><div id="app"></div><script src="fixture.js"></script>');
-    browser = spawn(browserExecutable!, [...browserBaseArgs, `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore", windowsHide: true });
-    let port = "";
-    for (let attempt = 0; attempt < 100 && !port; attempt++) {
-      try { port = (await readFile(join(root, "profile", "DevToolsActivePort"), "utf8")).split(/\r?\n/)[0]; }
-      catch { await new Promise(resolve => setTimeout(resolve, 50)); }
-    }
-    assert.match(port, /^\d+$/);
+    browser = spawn(browserExecutable!, [...browserBaseArgs, `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages: { type?: string; webSocketDebuggerUrl?: string }[] = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })).json();
     const tab = pages.find(value => value.type === "page"); assert.ok(tab?.webSocketDebuggerUrl);
     socket = new WebSocket(tab.webSocketDebuggerUrl);
@@ -48,6 +43,18 @@ test("native child panels expose targeted stop and information without editing c
     assert.match(String(await evaluate("document.body.textContent")), /Native Codex child.*Child information/s);
     assert.equal(await evaluate("!!document.querySelector('[aria-label=\"Cancel observed run\"]')"), true);
     assert.equal(await evaluate("document.querySelectorAll('textarea,[contenteditable],.composer-queue-strip,.provider-chooser').length"), 0);
+    for (const admit of [false, true]) {
+      assert.deepEqual(await evaluate(`(() => {
+        window.nativePanelAdmit = ${admit};
+        for (const command of ["send", "clearQueue", "nextPrompt"])
+          window.dispatchEvent(new CustomEvent("codealta:composer", { detail: command }));
+        return ["draft", "send", "enqueue", "steer", "compact"].map(kind => {
+          const request = { kind, sessionId: "native-child", text: "forbidden native input", result: false };
+          window.dispatchEvent(new CustomEvent("codealta:plugin", { detail: request }));
+          return { handled: request.handled === true, accepted: request.result, completed: !!request.completion };
+        });
+      })()`), Array.from({ length: 5 }, () => ({ handled: true, accepted: false, completed: false })));
+    }
     assert.equal(await evaluate("window.nativePanelCalls"), 0);
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));

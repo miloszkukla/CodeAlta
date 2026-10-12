@@ -17,6 +17,12 @@ public interface IPluginServices
     /// <summary>Gets durable plugin state services.</summary>
     IPluginStateStore State { get; }
 
+    /// <summary>
+    /// Gets the tables the plugin keeps in the SQLite database of the application. A host that was written before plugins had
+    /// tables there has no database for them, and this member says so (<see cref="IPluginDatabase.HasDatabase"/> is false).
+    /// </summary>
+    IPluginDatabase Database => NoopPluginDatabase.Instance;
+
     /// <summary>Gets workspace services.</summary>
     IPluginWorkspaceService Workspace { get; }
 
@@ -34,6 +40,12 @@ public interface IPluginServices
 
     /// <summary>Gets in-process <c>alta</c> command services.</summary>
     IPluginAltaService Alta { get; }
+
+    /// <summary>
+    /// Gets canvas services: opening, closing and listing the tabs that the plugin provides. A host that was written before
+    /// canvases existed has no window for them, and this member says so.
+    /// </summary>
+    IPluginCanvasService Canvases => NoopPluginCanvasService.Instance;
 }
 
 /// <summary>
@@ -56,6 +68,7 @@ public interface IPluginTaskService
     /// <returns>A handle that exposes task completion and cancellation.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="name"/> is null, empty, or whitespace.</exception>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="work"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Session retirement already owns work that this task could affect.</exception>
     PluginTaskHandle Run(string name, Func<CancellationToken, ValueTask> work, PluginTaskOptions? options = null);
 
     /// <summary>
@@ -76,6 +89,15 @@ public sealed record PluginTaskOptions
 
     /// <summary>Gets a value indicating whether the work is expected to run for a long time.</summary>
     public bool LongRunning { get; init; }
+
+    /// <summary>Gets whether this task is independent of session retention.</summary>
+    /// <remarks>
+    /// This is an explicit promise, not a scheduling hint: the task never starts, resumes, queues or mutates
+    /// sessions, publishes session lineage or hands such work to another owner. Any journal reads must tolerate
+    /// concurrent retirement and must not require the source to remain present. The default is false and protects
+    /// all sessions for the original task lifetime, including cancellation cleanup.
+    /// </remarks>
+    public bool SessionRetentionIndependent { get; init; }
 }
 
 /// <summary>
@@ -192,6 +214,24 @@ public interface IPluginUiService
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The dialog response, or <see langword="null"/> when cancelled or unsupported.</returns>
     ValueTask<PluginDialogResponse?> ShowDialogForResultAsync(PluginDialogRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Tells the host that what the buttons of the plugin say may have changed, so it reads their state again
+    /// (<see cref="PluginButtonContribution.GetState"/>). A command of the plugin that ends does it already.
+    /// </summary>
+    /// <remarks>A host that draws no buttons ignores it. It is cheap and may be called often: the host reads once for a burst.</remarks>
+    void InvalidateButtons()
+    {
+    }
+
+    /// <summary>
+    /// Tells the host that what the cards of the plugin on the landing page show may have changed, so it asks for them again
+    /// (<see cref="PluginLandingCardContribution.GetCard"/>). A command of the plugin that ends does it already.
+    /// </summary>
+    /// <remarks>A host without a landing page ignores it. It is cheap and may be called often: the page reads once for a burst, and only while it is shown.</remarks>
+    void InvalidateLandingCards()
+    {
+    }
 }
 
 /// <summary>
@@ -239,6 +279,12 @@ public interface IPluginWorkspaceService
 
     /// <summary>Gets the selected project path, when known.</summary>
     string? SelectedProjectPath { get; }
+
+    /// <summary>
+    /// Gets the identifier of the space the window showed when the running operation started (a command run from a button
+    /// or a menu, for example), or <see langword="null"/> when the host has no spaces or no operation is running.
+    /// </summary>
+    string? SelectedSpaceId => null;
 
     /// <summary>Gets known project paths.</summary>
     IReadOnlyList<string> ProjectPaths { get; }
@@ -406,6 +452,12 @@ public record PluginDialogRequest
     /// See <see cref="PluginHtml"/> for what a fragment can contain.
     /// </remarks>
     public string? Html { get; init; }
+
+    /// <summary>
+    /// Gets the script of <see cref="Html"/>, or <see langword="null"/> for a dialog that is its fragment alone. The module draws the content
+    /// of the dialog (see <see cref="PluginScript"/>); it reaches the plugin's commands and the window through the <c>alta</c> object.
+    /// </summary>
+    public PluginScript? Script { get; init; }
 
     /// <summary>
     /// Gets the handler called when an element with <c>data-alta-action</c> is activated in <see cref="Html"/>.

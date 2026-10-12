@@ -63,6 +63,8 @@ See [Getting Started]({{site.basepath}}/docs/getting-started/) for requirements 
     <tr><th scope="row">Terminals, which agents can use too</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
     <tr><th scope="row">Tool call details</th><td>{{ alta_yes }} <small>Live terminal, highlighted files and diffs</small></td><td>{{ alta_yes }} <small>Live text output</small></td></tr>
     <tr><th scope="row">Images pasted in a prompt or read by an agent</th><td>{{ alta_yes }} <small>Thumbnails and previews</small></td><td>{{ alta_part }} <small>In terminals that show images</small></td></tr>
+    <tr><th scope="row">Statistics: the numbers of all your sessions as dashboards, with the <a href="{{site.basepath}}/docs/plugins/statistics/">Statistics plugin</a></th><td>{{ alta_yes }} <small>A page in a tab</small></td><td>{{ alta_part }} <small>The card of each turn</small></td></tr>
+    <tr><th scope="row">This guide in the app, with a search and a question for an agent</th><td>{{ alta_yes }} <small>A tab</small></td><td>{{ alta_part }} <small>Through the agent</small></td></tr>
     <tr><th scope="row">Notes of a session</th><td>{{ alta_yes }} <small>Movable window</small></td><td>{{ alta_yes }} <small>Sidebar panel</small></td></tr>
   </tbody>
   <tbody>
@@ -70,6 +72,8 @@ See [Getting Started]({{site.basepath}}/docs/getting-started/) for requirements 
     <tr><th scope="row">Run plugins</th><td>{{ alta_yes }}</td><td>{{ alta_yes }}</td></tr>
     <tr><th scope="row">Create, edit and reload a plugin while the app runs</th><td>{{ alta_yes }}</td><td>{{ alta_no }} <small>Built at start</small></td></tr>
     <tr><th scope="row">Ask an agent to write a plugin and try it</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
+    <tr><th scope="row">Canvases: tabs that plugins provide, listed in one page and opened by you or by an agent</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
+    <tr><th scope="row">Buttons that plugins add to the window: the title bar, the navigation rail and the menus of projects and sessions</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
     <tr><th scope="row">Plugin dialogs and content</th><td>{{ alta_yes }} <small>App components, HTML, Markdown, diagrams</small></td><td>{{ alta_yes }} <small>Terminal controls</small></td></tr>
   </tbody>
   <tbody>
@@ -196,7 +200,7 @@ A space is a group of projects you work on together, such as **Work** or **Perso
 
 ### One Settings window
 
-The TUI opens a dialog for each area. The desktop app groups them as pages of one window: **Appearance**, **Spaces**, **Providers**, **Models**, **Agent prompts**, **Skills**, **Plugins**, **MCP Servers**, **Configuration file**, **Application Logs** and **About**.
+The TUI opens a dialog for each area. The desktop app groups them as pages of one window, including **Appearance**, **General**, **Spaces**, **Permissions**, **Providers**, **Models**, **Agent prompts**, **Skills**, **Plugins**, **MCP Servers**, **Configuration file**, **Application Logs** and **About**. Appearance remains the opening page; General follows it before Spaces in the Personalization group.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-settings.webp" alt="CodeAlta Desktop Settings window showing the Appearance page with the list of pages on the left" loading="lazy">
@@ -211,13 +215,13 @@ The window of a tool call follows the call while it runs. A command shows its ou
 
 ### Runs in the background
 
-Closing the window can keep CodeAlta running in the notification area, with its sessions. CodeAlta asks whether to keep running or to exit, and remembers the answer if you tick **Remember my choice**. Use the tray icon to open the window again or to exit. On Windows, the taskbar button shows indeterminate progress while a session runs or queued prompts are being sent. On macOS, CodeAlta started from the Applications folder, Launchpad, Spotlight or the Dock has no icon in the menu bar: it stays in the Dock, and its Dock icon opens the window again. **Settings > Appearance > When the window is closed** changes the choice. Exiting while sessions are running asks for confirmation first.
+Closing the window can keep CodeAlta running in the notification area, with its sessions. CodeAlta asks whether to keep running or to exit, and remembers the answer if you tick **Remember my choice**. Use the tray icon to open the window again or to exit. On Windows, the taskbar button shows indeterminate progress while a session runs or queued prompts are being sent. On macOS, CodeAlta started from the Applications folder, Launchpad, Spotlight or the Dock has no icon in the menu bar: it stays in the Dock, and its Dock icon opens the window again. **Settings > General > Startup and closing > When the window is closed** changes the choice. Exiting while sessions are running asks for confirmation first.
 
 On macOS the menu bar has the standard items and shortcuts: **Quit CodeAlta** (⌘Q), **Hide** (⌘H), **Minimize** (⌘M), **Close** (⌘W), and **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All** in the **Edit** menu. ⌘W closes the window as its close button does, with the same choice between keeping CodeAlta running and exiting; ⌘Q exits.
 
 ### Updates from the app
 
-When a new version is available, the desktop app shows a notice with **Update and restart**. The TUI shows the `dotnet tool update` command to run.
+The desktop app checks for new versions at startup and every ten minutes, even while it is in the notification area. When a new version is available, it shows a bottom-right notice with **Update and restart** that stays until you dismiss it. You do not need to open About; if the window was hidden, the notice appears when you return. Settings → About keeps the update available after you dismiss the notice. The TUI shows the `dotnet tool update` command to run.
 
 ## Same feature, another name
 

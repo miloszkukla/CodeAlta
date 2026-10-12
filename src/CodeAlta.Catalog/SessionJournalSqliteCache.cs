@@ -9,26 +9,39 @@ namespace CodeAlta.Catalog;
 
 internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 {
-    private const int SqliteBusy = 5;
-    private const int SqliteLocked = 6;
-    private const int SqliteCorrupt = 11;
-    private const int SqliteNotADatabase = 26;
+    private const string Owner = "session_cache";
+    private const string TablePrefix = "session_projection_cache";
+    private const int SchemaVersion = 1;
     private const int ProjectionVersion = 1;
     private const string CacheCompleteMetadataKey = "session_projection_cache_complete";
     private const string CacheCompleteValue = "1";
     private const string CacheIncompleteValue = "0";
 
-    private readonly string _databasePath;
-    private readonly SemaphoreSlim _gate = new(initialCount: 1, maxCount: 1);
-    private bool _schemaReady;
+    // Which copy the file was when the rows were last known to be those of this file (ApplicationDatabase.ReadCopyNumberAsync).
+    private const string CopySeenMetadataKey = "session_projection_cache_copy";
+
+    private readonly ApplicationDatabase _database;
+    private readonly SemaphoreSlim _schemaGate = new(initialCount: 1, maxCount: 1);
+    // The generation of the file whose tables are known to exist; -1 when they have to be made or checked.
+    private int _schemaGeneration = -1;
+
+    // The two below are written with the schema gate held. The generation of the file whose rows are trusted: a
+    // file that was never replaced is generation 0. And the number of times the tables were made or made again.
+    private int _rowsGeneration;
+    private int _schemaEpoch;
 
     public SessionJournalSqliteCache(CatalogOptions options)
+        : this(ApplicationDatabase.Create(options ?? throw new ArgumentNullException(nameof(options))))
     {
-        ArgumentNullException.ThrowIfNull(options);
-        _databasePath = options.SessionCacheDatabasePath;
     }
 
-    public string DatabasePath => _databasePath;
+    public SessionJournalSqliteCache(ApplicationDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        _database = database;
+    }
+
+    public string DatabasePath => _database.DatabasePath;
 
     public async IAsyncEnumerable<AgentSessionCacheProjection> ListSessionsAsync(
         AgentSessionCacheProjectionContext context,
@@ -108,14 +121,10 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     {
         ArgumentNullException.ThrowIfNull(projection);
 
-        await ExecuteWriteWithRecoveryAsync(
-                async () =>
-                {
-                    var hydrated = await HydrateSessionViewDataAsync(projection, cancellationToken).ConfigureAwait(false);
-                    await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                    await UpsertSessionCoreAsync(connection, transaction: null, hydrated, cancellationToken).ConfigureAwait(false);
-                },
+        // The journal is read before the write starts: the queue of writers is not held while a file is read.
+        var hydrated = await HydrateSessionViewDataAsync(projection, cancellationToken).ConfigureAwait(false);
+        await WriteAsync(
+                (connection, token) => UpsertSessionCoreAsync(connection, transaction: null, hydrated, token),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -124,15 +133,13 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
-        await ExecuteWriteWithRecoveryAsync(
-                async () =>
+        await WriteAsync(
+                async (connection, token) =>
                 {
-                    await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
                     await using var command = connection.CreateCommand();
                     command.CommandText = "DELETE FROM session_projection_cache WHERE session_id = $session_id;";
                     AddParameter(command, "$session_id", sessionId.Trim());
-                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -143,16 +150,29 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
-        await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
 
+        // The rows are read from tables that are whole, and the tables are remembered: when they are made again
+        // while the journals are compared with these rows, the rows that were found up to date are gone, and the
+        // list is not called complete at the end.
+        int epoch;
+        IReadOnlyList<SqliteSessionProjectionRow>? existingRows;
+        var attempt = 0;
+        do
+        {
+            await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+            epoch = Volatile.Read(ref _schemaEpoch);
+            existingRows = await TryQuerySessionRowsAsync(sessionId: null, cancellationToken).ConfigureAwait(false);
+        }
+        while (existingRows is null && ++attempt < 3);
+
+        existingRows ??= [];
         if (!Directory.Exists(context.SessionsRootPath))
         {
             var removed = await PruneRowsMissingFromDiskAsync([], cancellationToken).ConfigureAwait(false);
-            await MarkCacheCompleteAsync(cancellationToken).ConfigureAwait(false);
+            await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
             return new AgentSessionCacheReconciliationResult(removed > 0, 0, removed);
         }
 
-        var existingRows = await QuerySessionRowsAsync(sessionId: null, cancellationToken).ConfigureAwait(false);
         var existingByPath = existingRows.ToDictionary(static row => NormalizePathKey(row.JournalPath), StringComparer.OrdinalIgnoreCase);
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var upserted = 0;
@@ -192,7 +212,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 
         pruned += await PruneRowsMissingFromDiskAsync(seenPaths, cancellationToken).ConfigureAwait(false);
         changed |= pruned > 0;
-        await MarkCacheCompleteAsync(cancellationToken).ConfigureAwait(false);
+        await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
         return new AgentSessionCacheReconciliationResult(changed, upserted, pruned);
     }
 
@@ -206,11 +226,9 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         ArgumentException.ThrowIfNullOrWhiteSpace(journalPath);
         ArgumentNullException.ThrowIfNull(header);
 
-        await ExecuteWriteWithRecoveryAsync(
-                async () =>
+        await WriteAsync(
+                async (connection, token) =>
                 {
-                    await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
                     await using var command = connection.CreateCommand();
                     command.CommandText = """
                         UPDATE session_projection_cache
@@ -232,7 +250,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                     AddParameter(command, "$project_ref", NormalizeOptionalText(header.ProjectRef));
                     AddParameter(command, "$local_parent_session_id", NormalizeOptionalText(header.ParentSessionId));
                     AddParameter(command, "$created_by_json", SerializeCreatedBy(header.CreatedBy));
-                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -248,11 +266,9 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         ArgumentException.ThrowIfNullOrWhiteSpace(journalPath);
         ArgumentNullException.ThrowIfNull(state);
 
-        await ExecuteWriteWithRecoveryAsync(
-                async () =>
+        await WriteAsync(
+                async (connection, token) =>
                 {
-                    await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
                     await using var command = connection.CreateCommand();
                     command.CommandText = """
                         UPDATE session_projection_cache
@@ -285,44 +301,242 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                     AddParameter(command, "$message_count", state.MessageCount);
                     AddParameter(command, "$local_parent_session_id", NormalizeOptionalText(state.ParentSessionId));
                     AddParameter(command, "$created_by_json", SerializeCreatedBy(state.CreatedBy));
-                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 },
                 cancellationToken)
             .ConfigureAwait(false);
     }
 
+    // The tables are made once for each file the database has had: a file that was replaced (or deleted) has none.
     private async Task EnsureSchemaAsync(CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _schemaGeneration) == _database.Generation && File.Exists(_database.DatabasePath))
+        {
+            return;
+        }
+
+        await _schemaGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_schemaReady && File.Exists(_databasePath))
+            if (_schemaGeneration == _database.Generation && File.Exists(_database.DatabasePath))
             {
                 return;
             }
 
-            try
-            {
-                await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                _schemaReady = true;
-            }
-            catch (SqliteException ex) when (IsRecoverableCorruption(ex))
-            {
-                await RecreateDatabaseFileAsync(cancellationToken).ConfigureAwait(false);
-                await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                _schemaReady = true;
-            }
-        }
-        catch (SqliteException ex) when (IsLocked(ex))
-        {
-            throw CreateLockedException(ex);
+            await PrepareSchemaAsync(cleared: false, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _gate.Release();
-            SqliteConnection.ClearAllPools();
+            _schemaGate.Release();
+        }
+    }
+
+    // A read or a write found the tables damaged: they are dropped and made again, once for all the operations
+    // that met the same damage. The plugins that share the file keep their tables.
+    private async Task RepairSchemaAsync(int generation, int epoch, CancellationToken cancellationToken)
+    {
+        await _schemaGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_schemaEpoch != epoch)
+            {
+                return; // Another operation made the tables again since this one read them.
+            }
+
+            await ClearTablesAsync(generation, cancellationToken).ConfigureAwait(false);
+            await PrepareSchemaAsync(cleared: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _schemaGate.Release();
+        }
+    }
+
+    // Runs with the schema gate held. cleared: the tables were just dropped.
+    private async Task PrepareSchemaAsync(bool cleared, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var before = _database.Generation;
+            try
+            {
+                await MigrateSchemaAsync(cancellationToken).ConfigureAwait(false);
+
+                // Tables that were made again, and a file that was replaced since the rows were written (restored
+                // from an older copy, or deleted and made again), say nothing about the sessions that exist: they
+                // are listed from the journals again. The mark is written, not left out: a session that is saved
+                // before the next list adds a row, and rows without a mark read as a complete list.
+                // A file that is a copy the rows have not seen is such a file too, whoever put it there: the service in a
+                // process that ended before the list was used, or somebody by hand while the application was closed. The
+                // generation, which lives in memory, knows neither.
+                var generation = _database.Generation;
+                var copy = await ReadCopyAsync(cancellationToken).ConfigureAwait(false);
+                if (cleared || generation != _rowsGeneration || copy.Number != copy.Seen)
+                {
+                    await WriteCoreAsync(
+                            async (connection, token) =>
+                            {
+                                await SetCacheCompleteCoreAsync(connection, complete: false, token).ConfigureAwait(false);
+                                await SetCopySeenCoreAsync(connection, token).ConfigureAwait(false);
+                            },
+                            schemaOwned: true,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                _rowsGeneration = generation;
+                Volatile.Write(ref _schemaEpoch, _schemaEpoch + 1);
+                Volatile.Write(ref _schemaGeneration, generation);
+                return;
+            }
+            catch (SqliteException exception) when (attempt < 2 && ApplicationDatabase.IsDamaged(exception))
+            {
+                await ClearTablesAsync(before, cancellationToken).ConfigureAwait(false);
+                cleared = true;
+            }
+            catch (ApplicationDatabaseNewerVersionException) when (attempt < 2)
+            {
+                // A newer build wrote these tables, in a layout this one does not know, and the user came back to
+                // this build. The list is not data to protect: it is made again from the journals, in the layout
+                // of this build, and the newer build migrates it again when it returns.
+                await ClearTablesAsync(before, cancellationToken).ConfigureAwait(false);
+                cleared = true;
+            }
+            catch (SqliteException) when (attempt < 2 && _database.Generation != before)
+            {
+                // The file was replaced after the tables were made in it: they are made in the new one.
+            }
+        }
+    }
+
+    private async Task MigrateSchemaAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _database.MigrateAsync(
+                    Owner,
+                    tablePrefix: null,
+                    SchemaVersion,
+                    (connection, _, _, token) => new ValueTask(EnsureSchemaCoreAsync(connection, token)),
+                    recoverDamagedFile: false,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (SqliteException exception) when (ApplicationDatabase.IsLocked(exception))
+        {
+            throw CreateLockedException(exception);
+        }
+        catch (Exception exception) when (IsFileError(exception))
+        {
+            throw CreateFileException(exception);
+        }
+    }
+
+    // The session list is rebuilt from the journals, so its tables are dropped and made again; the plugins that
+    // share the file keep theirs. When the damage is not in these tables, the file itself is replaced.
+    private async Task ClearTablesAsync(int generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            try
+            {
+                await _database.DropTablesAsync(Owner, TablePrefix, recoverDamagedFile: false, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SqliteException again) when (ApplicationDatabase.IsDamaged(again))
+            {
+                await _database.RecoverDamagedFileAsync(again, generation, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (SqliteException locked) when (ApplicationDatabase.IsLocked(locked))
+        {
+            throw CreateLockedException(locked);
+        }
+        catch (Exception failure) when (IsFileError(failure))
+        {
+            throw CreateFileException(failure);
+        }
+
+        Volatile.Write(ref _schemaGeneration, -1);
+    }
+
+    // A write of the session list: it makes the tables when they are missing, and when SQLite finds them damaged
+    // it clears them and runs the write once more.
+    private async Task WriteAsync(Func<SqliteConnection, CancellationToken, Task> write, CancellationToken cancellationToken)
+    {
+        await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+        await WriteCoreAsync(write, schemaOwned: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    // schemaOwned: the caller is making the schema and holds its gate, so a damage it meets is its own to handle.
+    private async Task WriteCoreAsync(Func<SqliteConnection, CancellationToken, Task> write, bool schemaOwned, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var generation = _database.Generation;
+            var epoch = Volatile.Read(ref _schemaEpoch);
+            try
+            {
+                await _database.WriteAsync<object?>(
+                        Owner,
+                        async (connection, token) =>
+                        {
+                            await write(connection, token).ConfigureAwait(false);
+                            return null;
+                        },
+                        recoverDamagedFile: false,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (SqliteException exception) when (attempt == 0 && !schemaOwned && ApplicationDatabase.IsDamaged(exception))
+            {
+                await RepairSchemaAsync(generation, epoch, cancellationToken).ConfigureAwait(false);
+                await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (SqliteException exception) when (ApplicationDatabase.IsLocked(exception))
+            {
+                throw CreateLockedException(exception);
+            }
+            catch (SqliteException) when (attempt == 0 && !schemaOwned && _database.Generation != generation)
+            {
+                // The file was replaced while the write ran (another owner met the damage, or the file went): the
+                // write ran on a file that has none of these tables. They are made, and the write runs once more.
+                await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (IsFileError(exception))
+            {
+                throw CreateFileException(exception);
+            }
+        }
+    }
+
+    // A read of the session list; null when SQLite finds its tables damaged: the caller lists the journals again.
+    private async Task<T?> TryReadAsync<T>(Func<SqliteConnection, CancellationToken, ValueTask<T>> read, CancellationToken cancellationToken)
+    {
+        await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+        var generation = _database.Generation;
+        var epoch = Volatile.Read(ref _schemaEpoch);
+        try
+        {
+            return await _database.ReadAsync(Owner, read, recoverDamagedFile: false, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqliteException exception) when (ApplicationDatabase.IsDamaged(exception))
+        {
+            await RepairSchemaAsync(generation, epoch, cancellationToken).ConfigureAwait(false);
+            return default;
+        }
+        catch (SqliteException exception) when (ApplicationDatabase.IsLocked(exception))
+        {
+            throw CreateLockedException(exception);
+        }
+        catch (SqliteException) when (_database.Generation != generation)
+        {
+            // The file was replaced while the read ran: it read a file that has none of these tables.
+            return default;
+        }
+        catch (Exception exception) when (IsFileError(exception))
+        {
+            throw CreateFileException(exception);
         }
     }
 
@@ -331,9 +545,12 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await PrepareProgressiveRebuildAsync(cancellationToken).ConfigureAwait(false);
+
+        // The rows are added from here on: tables that are made again before the end lost some of them.
+        var epoch = Volatile.Read(ref _schemaEpoch);
         if (!Directory.Exists(context.SessionsRootPath))
         {
-            await MarkCacheCompleteAsync(cancellationToken).ConfigureAwait(false);
+            await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
             yield break;
         }
 
@@ -351,167 +568,127 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
             yield return hydrated.ToProjection();
         }
 
-        await MarkCacheCompleteAsync(cancellationToken).ConfigureAwait(false);
+        await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task PrepareProgressiveRebuildAsync(CancellationToken cancellationToken)
-        => await ExecuteWriteWithRecoveryAsync(
-                async () =>
-                {
-                    await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                    await SetCacheCompleteCoreAsync(connection, complete: false, cancellationToken).ConfigureAwait(false);
-                    await ClearSessionRowsCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
-
-    private async Task UpsertHydratedSessionAsync(
-        SqliteSessionProjection projection,
-        CancellationToken cancellationToken)
-        => await ExecuteWriteWithRecoveryAsync(
-                async () =>
-                {
-                    await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                    await UpsertSessionCoreAsync(connection, transaction: null, projection, cancellationToken).ConfigureAwait(false);
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
-
-    private Task MarkCacheCompleteAsync(CancellationToken cancellationToken)
-        => ExecuteWriteWithRecoveryAsync(
-            async () =>
+    private Task PrepareProgressiveRebuildAsync(CancellationToken cancellationToken)
+        => WriteAsync(
+            async (connection, token) =>
             {
-                await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-                await SetCacheCompleteCoreAsync(connection, complete: true, cancellationToken).ConfigureAwait(false);
+                await SetCacheCompleteCoreAsync(connection, complete: false, token).ConfigureAwait(false);
+                await ClearSessionRowsCoreAsync(connection, token).ConfigureAwait(false);
             },
             cancellationToken);
 
-    private async Task ExecuteWriteWithRecoveryAsync(Func<Task> action, CancellationToken cancellationToken)
+    private Task UpsertHydratedSessionAsync(
+        SqliteSessionProjection projection,
+        CancellationToken cancellationToken)
+        => WriteAsync(
+            (connection, token) => UpsertSessionCoreAsync(connection, transaction: null, projection, token),
+            cancellationToken);
+
+    // epoch: the tables the caller listed the sessions in. The list is called complete only when they are still
+    // those tables, in the file they were in: tables that were made again since (a repair, a file that was
+    // replaced) lost rows the caller wrote or counted on, and the next listing reads the journals again. The schema
+    // gate is held, so no repair runs between the check and the mark.
+    private async Task MarkCacheCompleteAsync(int epoch, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var generation = _database.Generation;
+        var damaged = false;
+        await _schemaGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            try
+            if (_schemaEpoch != epoch || _schemaGeneration != generation || !File.Exists(_database.DatabasePath))
             {
-                await action().ConfigureAwait(false);
+                return;
             }
-            catch (SqliteException ex) when (IsRecoverableCorruption(ex))
-            {
-                await RecreateDatabaseFileAsync(cancellationToken).ConfigureAwait(false);
-                _schemaReady = false;
-                await action().ConfigureAwait(false);
-                _schemaReady = true;
-            }
+
+            await WriteCoreAsync(
+                    (connection, token) => SetCacheCompleteCoreAsync(connection, complete: true, token),
+                    schemaOwned: true,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
-        catch (SqliteException ex) when (IsLocked(ex))
+        catch (SqliteException exception) when (ApplicationDatabase.IsDamaged(exception))
         {
-            throw CreateLockedException(ex);
+            damaged = true;
+        }
+        catch (SqliteException) when (_database.Generation != generation)
+        {
+            // The file was replaced under the mark: the new one has no mark, or the mark of its copy.
         }
         finally
         {
-            _gate.Release();
-            SqliteConnection.ClearAllPools();
+            _schemaGate.Release();
+        }
+
+        if (damaged)
+        {
+            await RepairSchemaAsync(generation, epoch, cancellationToken).ConfigureAwait(false);
         }
     }
 
     private async Task<bool> IsCacheCompleteAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT value FROM session_projection_cache_metadata WHERE key = $key LIMIT 1;";
-            AddParameter(command, "$key", CacheCompleteMetadataKey);
-            var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
-            if (!string.IsNullOrWhiteSpace(value))
-            {
-                return string.Equals(value, CacheCompleteValue, StringComparison.Ordinal);
-            }
+        => await TryReadAsync(
+                async (connection, token) =>
+                {
+                    await using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT value FROM session_projection_cache_metadata WHERE key = $key LIMIT 1;";
+                    AddParameter(command, "$key", CacheCompleteMetadataKey);
+                    var value = await command.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        return string.Equals(value, CacheCompleteValue, StringComparison.Ordinal);
+                    }
 
-            return await SessionRowCountCoreAsync(connection, cancellationToken).ConfigureAwait(false) > 0;
-        }
-        catch (SqliteException ex) when (IsLocked(ex))
-        {
-            throw CreateLockedException(ex);
-        }
-        catch (SqliteException ex) when (IsRecoverableCorruption(ex))
-        {
-            await RecreateDatabaseFileAsync(cancellationToken).ConfigureAwait(false);
-            return false;
-        }
-        finally
-        {
-            SqliteConnection.ClearAllPools();
-        }
-    }
+                    return await SessionRowCountCoreAsync(connection, token).ConfigureAwait(false) > 0;
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
 
     private async Task<IReadOnlyList<SqliteSessionProjectionRow>> QuerySessionRowsAsync(
         string? sessionId,
         CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await EnsureSchemaCoreAsync(connection, cancellationToken).ConfigureAwait(false);
-            await using var command = connection.CreateCommand();
-            command.CommandText = sessionId is null
-                ? """
-                    SELECT *
-                    FROM session_projection_cache
-                    ORDER BY updated_at_utc_ticks DESC, session_id COLLATE NOCASE DESC;
-                    """
-                : """
-                    SELECT *
-                    FROM session_projection_cache
-                    WHERE session_id = $session_id
-                    LIMIT 1;
-                    """;
-            if (sessionId is not null)
-            {
-                AddParameter(command, "$session_id", sessionId.Trim());
-            }
+        => await TryQuerySessionRowsAsync(sessionId, cancellationToken).ConfigureAwait(false) ?? [];
 
-            var rows = new List<SqliteSessionProjectionRow>();
-            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                var row = ReadRow(reader);
-                if (row is not null)
-                {
-                    rows.Add(row);
-                }
-            }
-
-            return rows;
-        }
-        catch (SqliteException ex) when (IsLocked(ex))
-        {
-            throw CreateLockedException(ex);
-        }
-        finally
-        {
-            SqliteConnection.ClearAllPools();
-        }
-    }
-
-    private async Task<IReadOnlyList<SqliteSessionProjectionRow>?> TryQuerySessionRowsAsync(
+    private Task<IReadOnlyList<SqliteSessionProjectionRow>?> TryQuerySessionRowsAsync(
         string? sessionId,
         CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await QuerySessionRowsAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        }
-        catch (SqliteException ex) when (IsRecoverableCorruption(ex))
-        {
-            await RecreateDatabaseFileAsync(cancellationToken).ConfigureAwait(false);
-            return null;
-        }
-    }
+        => TryReadAsync<IReadOnlyList<SqliteSessionProjectionRow>?>(
+            async (connection, token) =>
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = sessionId is null
+                    ? """
+                        SELECT *
+                        FROM session_projection_cache
+                        ORDER BY updated_at_utc_ticks DESC, session_id COLLATE NOCASE DESC;
+                        """
+                    : """
+                        SELECT *
+                        FROM session_projection_cache
+                        WHERE session_id = $session_id
+                        LIMIT 1;
+                        """;
+                if (sessionId is not null)
+                {
+                    AddParameter(command, "$session_id", sessionId.Trim());
+                }
+
+                var rows = new List<SqliteSessionProjectionRow>();
+                await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).ConfigureAwait(false);
+                while (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    var row = ReadRow(reader);
+                    if (row is not null)
+                    {
+                        rows.Add(row);
+                    }
+                }
+
+                return rows;
+            },
+            cancellationToken);
 
     private async Task<int> PruneRowsMissingFromDiskAsync(
         HashSet<string> journalPathsOnDisk,
@@ -575,41 +752,6 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         catch (IOException) when (!cancellationToken.IsCancellationRequested)
         {
             return (false, null);
-        }
-    }
-
-    private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
-    {
-        var directory = Path.GetDirectoryName(_databasePath)
-            ?? throw new InvalidOperationException($"Cache database path '{_databasePath}' did not resolve to a directory.");
-        Directory.CreateDirectory(directory);
-
-        var builder = new SqliteConnectionStringBuilder
-        {
-            DataSource = _databasePath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Private,
-            DefaultTimeout = 1,
-            Pooling = false,
-        };
-        var connection = new SqliteConnection(builder.ToString());
-        try
-        {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA busy_timeout = 0;";
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return connection;
-        }
-        catch (SqliteException ex) when (IsLocked(ex))
-        {
-            await connection.DisposeAsync().ConfigureAwait(false);
-            throw CreateLockedException(ex);
-        }
-        catch
-        {
-            await connection.DisposeAsync().ConfigureAwait(false);
-            throw;
         }
     }
 
@@ -678,15 +820,12 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     }
 
     // A cache written before the permission mode of a session was kept has no column for it, and rows that do not
-    // say it: the column is added and the rows are read again from the journals.
+    // say it: the column is added and the rows are read again from the journals. It runs in the write transaction
+    // of the migration, which holds the write lock: no other connection adds the column at the same time.
     private static async Task AddPermissionModeColumnAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
-        // The column is looked for inside the transaction, which holds the write lock: another connection opening the
-        // cache at the same time may have added it since.
-        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using (var command = connection.CreateCommand())
         {
-            command.Transaction = transaction;
             command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('session_projection_cache') WHERE name = 'local_permission_mode';";
             if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 0)
             {
@@ -696,7 +835,6 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 
         await using (var command = connection.CreateCommand())
         {
-            command.Transaction = transaction;
             command.CommandText = """
                 ALTER TABLE session_projection_cache ADD COLUMN local_permission_mode TEXT;
                 DELETE FROM session_projection_cache;
@@ -704,20 +842,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await using (var command = connection.CreateCommand())
-        {
-            command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO session_projection_cache_metadata (key, value)
-                VALUES ($key, $value)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-                """;
-            AddParameter(command, "$key", CacheCompleteMetadataKey);
-            AddParameter(command, "$value", CacheIncompleteValue);
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await SetCacheCompleteCoreAsync(connection, complete: false, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ExecuteSchemaCommandAsync(
@@ -744,6 +869,39 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM session_projection_cache;";
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    // Which copy the file is, and which copy it was when the rows were last known to be its own. Runs with the schema gate
+    // held, as a part of making the schema: a damage it meets is handled there.
+    private async Task<(int Number, int Seen)> ReadCopyAsync(CancellationToken cancellationToken)
+        => await _database.ReadAsync(
+                Owner,
+                async (connection, token) =>
+                {
+                    var number = await ApplicationDatabase.ReadCopyNumberAsync(connection, token).ConfigureAwait(false);
+                    await using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT value FROM session_projection_cache_metadata WHERE key = $key LIMIT 1;";
+                    AddParameter(command, "$key", CopySeenMetadataKey);
+                    var seen = await command.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+                    return (number, int.TryParse(seen, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : 0);
+                },
+                recoverDamagedFile: false,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+    // Records, in the write that marks the list incomplete, which copy the file is: the rows are those of this file from now on.
+    private static async Task SetCopySeenCoreAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        var number = await ApplicationDatabase.ReadCopyNumberAsync(connection, cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO session_projection_cache_metadata (key, value)
+            VALUES ($key, $value)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            """;
+        AddParameter(command, "$key", CopySeenMetadataKey);
+        AddParameter(command, "$value", number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task SetCacheCompleteCoreAsync(
@@ -1014,25 +1172,6 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
             localState);
     }
 
-    private async Task RecreateDatabaseFileAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        SqliteConnection.ClearAllPools();
-        _schemaReady = false;
-        DeleteIfExists(_databasePath);
-        DeleteIfExists(_databasePath + "-wal");
-        DeleteIfExists(_databasePath + "-shm");
-        await Task.CompletedTask.ConfigureAwait(false);
-    }
-
-    private static void DeleteIfExists(string path)
-    {
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
-    }
-
     private static void AddParameter(SqliteCommand command, string name, object? value)
     {
         var parameter = command.CreateParameter();
@@ -1093,14 +1232,18 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
             : null;
     }
 
-    private static bool IsLocked(SqliteException exception)
-        => exception.SqliteErrorCode is SqliteBusy or SqliteLocked;
-
-    private static bool IsRecoverableCorruption(SqliteException exception)
-        => exception.SqliteErrorCode is SqliteCorrupt or SqliteNotADatabase;
-
     private AgentSessionCacheLockedException CreateLockedException(SqliteException exception)
-        => new($"The CodeAlta local session cache database is locked: {_databasePath}", exception);
+        => new($"The CodeAlta application database is locked: {_database.DatabasePath}", exception);
+
+    // The file of the database could not be made, moved or replaced: a damaged file that another process holds
+    // and that cannot be moved aside, a folder that cannot be written. For the callers of the list it is the same
+    // as a lock that outlasts the timeout: the database cannot be used now, and can be later. The message says what
+    // the system said, not what the cause may be.
+    private static bool IsFileError(Exception exception)
+        => exception is IOException or UnauthorizedAccessException;
+
+    private AgentSessionCacheLockedException CreateFileException(Exception exception)
+        => new($"The file of the CodeAlta application database cannot be used now: {_database.DatabasePath}. {exception.Message}", exception);
 
     private static string? GetString(SqliteDataReader reader, string name)
     {

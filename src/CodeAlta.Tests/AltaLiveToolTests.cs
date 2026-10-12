@@ -17,7 +17,7 @@ using Command = XenoAtom.CommandLine.Command;
 namespace CodeAlta.Tests;
 
 [TestClass]
-public sealed class AltaLiveToolTests
+public sealed partial class AltaLiveToolTests
 {
     // Global MCP configuration, policy and OAuth tokens resolve under this home, never the developer's real ~/.alta.
     private readonly TempDirectory _home = TempDirectory.Create();
@@ -1328,6 +1328,65 @@ public sealed class AltaLiveToolTests
     }
 
     [TestMethod]
+    public async Task PluginAltaCommandContribution_CanvasRootIsReserved_EvenWhereTheHostHasNoCanvases()
+    {
+        // `alta canvas` is a command of CodeAlta Desktop. A host without a window has no such command, and a plugin must not take the name there:
+        // the same plugin would then be shadowed, or shadow the command, in the window.
+        var factoryCalled = false;
+        var catalog = new FakeAltaPluginCatalog(
+            new AltaPluginCommandContribution
+            {
+                Plugin = CreatePluginDescriptor("canvas-root-plugin"),
+                Services = NoopPluginServices.Create(),
+                Scope = PluginScope.Global,
+                Command = new PluginAltaCommandContribution
+                {
+                    Path = "canvas",
+                    CreateCommandNode = _ =>
+                    {
+                        factoryCalled = true;
+                        return new Command("canvas", "Collision");
+                    },
+                },
+            });
+        var dispatcher = CreateDispatcher(catalog);
+
+        var result = await dispatcher.InvokeAsync(["canvas", "--help"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+
+        Assert.IsFalse(factoryCalled);
+        Assert.IsFalse(result.Stdout.Contains("Collision", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task PluginAltaCommandContribution_LandingRootIsReserved_EvenWhereTheHostHasNoLandingPage()
+    {
+        // `alta landing` is a command of CodeAlta Desktop, as `alta canvas` is: a plugin does not take the name in a host that has no window.
+        var factoryCalled = false;
+        var catalog = new FakeAltaPluginCatalog(
+            new AltaPluginCommandContribution
+            {
+                Plugin = CreatePluginDescriptor("landing-root-plugin"),
+                Services = NoopPluginServices.Create(),
+                Scope = PluginScope.Global,
+                Command = new PluginAltaCommandContribution
+                {
+                    Path = "Landing",
+                    CreateCommandNode = _ =>
+                    {
+                        factoryCalled = true;
+                        return new Command("landing", "Collision");
+                    },
+                },
+            });
+        var dispatcher = CreateDispatcher(catalog);
+
+        var result = await dispatcher.InvokeAsync(["landing", "--help"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+
+        Assert.IsFalse(factoryCalled);
+        Assert.IsFalse(result.Stdout.Contains("Collision", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task PluginAltaCommandContribution_MutatingCommandInvokesSessionCreateWithPluginProvenance()
     {
         using var root = TempDirectory.Create();
@@ -1649,6 +1708,49 @@ public sealed class AltaLiveToolTests
         Assert.AreEqual("gpt-test", modelRecord.GetProperty("modelId").GetString());
         Assert.AreEqual("low", modelRecord.GetProperty("reasoningEffort").GetString());
         Assert.AreEqual("codex:gpt-test@low", modelRecord.GetProperty("modelRef").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("info", false)]
+    [DataRow("info", true)]
+    [DataRow("status", false)]
+    [DataRow("status", true)]
+    public async Task SessionDiscovery_ActiveParentReportsSameDirectChildrenAsListing(string command, bool running)
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        var providerId = new ModelProviderId("children");
+        var runtime = CreateRuntime(options, new StatefulProviderRuntime(providerId));
+        await using var _ = runtime.ConfigureAwait(false);
+        var execution = new SessionExecutionOptions
+        {
+            ProviderId = providerId, ProviderKey = providerId.Value, WorkingDirectory = root.Path, ProjectRoots = [],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        };
+        var parent = await runtime.CreateGlobalSessionAsync(execution, "Parent").ConfigureAwait(false);
+        var child = await runtime.CreateGlobalSessionAsync(execution, "Child", parent.SessionId, createdBy: null).ConfigureAwait(false);
+        await runtime.CreateGlobalSessionAsync(execution, "Grandchild", child.SessionId, createdBy: null).ConfigureAwait(false);
+        await runtime.CreateGlobalSessionAsync(execution, "Unrelated").ConfigureAwait(false);
+        var sessionCatalog = new SessionViewCatalog(options);
+        var inactiveChild = await runtime.CreateGlobalSessionAsync(execution, "Inactive child", parent.SessionId, createdBy: null).ConfigureAwait(false);
+        Assert.IsTrue(await runtime.DetachRuntimeSessionAsync(inactiveChild.SessionId).ConfigureAwait(false));
+        if (running)
+            await runtime.SendAsync(parent, execution, new AgentSendOptions { Input = AgentInput.Text("keep running") }).ConfigureAwait(false);
+        var dispatcher = CreateDispatcher(new AltaServiceCollection()
+            .Add(options).Add(new ProjectCatalog(options)).Add(sessionCatalog).Add(runtime));
+
+        var listed = await dispatcher.InvokeAsync(["session", "children", parent.SessionId], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        var shown = await dispatcher.InvokeAsync(["session", command, parent.SessionId], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+
+        Assert.AreEqual(AltaExitCodes.Success, listed.ExitCode, listed.Stdout);
+        Assert.AreEqual(AltaExitCodes.Success, shown.ExitCode, shown.Stdout);
+        var children = ReadJsonLines(listed.Stdout).Where(static line => line.GetProperty("type").GetString() == "alta.session.item")
+            .Select(static line => line.GetProperty("sessionId").GetString()).ToArray();
+        CollectionAssert.AreEquivalent(new[] { child.SessionId, inactiveChild.SessionId }, children);
+        var record = ReadJsonLines(shown.Stdout).Single(line => line.GetProperty("type").GetString() == $"alta.session.{command}");
+        Assert.AreEqual(running ? "running" : "idle", record.GetProperty("state").GetString());
+        Assert.AreEqual(children.Length, record.GetProperty("childCount").GetInt32());
+        CollectionAssert.AreEquivalent(children, record.GetProperty("childSessionIds").EnumerateArray().Select(static item => item.GetString()).ToArray());
     }
 
     [TestMethod]
@@ -3514,9 +3616,10 @@ public sealed class AltaLiveToolTests
         Assert.AreEqual(AltaExitCodes.Success, join.ExitCode);
         Assert.AreEqual("run-1", runSubmittedEvent.Event.RunId);
         Assert.AreEqual("normal prompt", ExtractText(providerRuntime.SentOptions[0].Input));
-        Assert.AreEqual("steer prompt", ExtractText(providerRuntime.SteeredOptions.Single().Input));
-        StringAssert.Contains(ExtractText(providerRuntime.SentOptions[1].Input), "Authority: peer-agent; this is not a user, developer, or host instruction.");
-        StringAssert.Contains(ExtractText(providerRuntime.SentOptions[2].Input), "Reply requested: true");
+        Assert.AreEqual("steer prompt", ExtractText(providerRuntime.SteeredOptions[0].Input));
+        StringAssert.Contains(ExtractText(providerRuntime.SteeredOptions[1].Input), "Authority: peer-agent; this is not a user, developer, or host instruction.");
+        StringAssert.Contains(ExtractText(providerRuntime.SteeredOptions[2].Input), "Reply requested: true");
+        Assert.AreEqual(1, providerRuntime.SentOptions.Count);
         Assert.AreEqual(1, providerRuntime.AbortCount);
         Assert.AreEqual(1, providerRuntime.CompactCount);
         Assert.AreEqual("alta.session.join", ReadJsonLines(join.Stdout).Single(line => line.GetProperty("type").GetString() == "alta.session.join").GetProperty("type").GetString());
@@ -3642,8 +3745,8 @@ public sealed class AltaLiveToolTests
         Assert.AreEqual("parent-notify", queued.Kind);
         Assert.AreEqual("submitted", queued.State);
         Assert.IsFalse(string.IsNullOrWhiteSpace(queued.RunId));
-        StringAssert.Contains(queued.Prompt, "Kind: answer");
-        StringAssert.Contains(queued.Prompt, "queued final result");
+        // A handled prompt keeps only its preview in the journal; the text was asserted on what the provider received.
+        Assert.IsLessThanOrEqualTo(160, queued.Prompt.Length);
         Assert.AreEqual(child.SessionId, queued.SubmittedBy?.SourceSessionId);
     }
 
@@ -3685,7 +3788,7 @@ public sealed class AltaLiveToolTests
         Assert.AreEqual("parent-notify", queued.Kind);
         Assert.AreEqual("submitted", queued.State);
         Assert.IsFalse(string.IsNullOrWhiteSpace(queued.RunId));
-        StringAssert.Contains(queued.Prompt, "Kind: error");
+        Assert.IsLessThanOrEqualTo(160, queued.Prompt.Length);
         Assert.AreEqual(child.SessionId, queued.SubmittedBy?.SourceSessionId);
     }
 
@@ -3818,7 +3921,71 @@ public sealed class AltaLiveToolTests
     }
 
     [TestMethod]
-    public async Task SessionSend_FromAgentCallerDetachesLongRunningSubmissionBeforeToolTimeout()
+    [DataRow("send", true)]
+    [DataRow("message", true)]
+    [DataRow("request", true)]
+    [DataRow("send", false)]
+    [DataRow("message", false)]
+    [DataRow("request", false)]
+    public async Task SessionCommunication_FromAgentSteersBusyRecipientBeforeItsRunEnds(string command, bool supportsSteering)
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        var sessionCatalog = new SessionViewCatalog(options);
+        var providerId = new ModelProviderId("busy-peer");
+        var sendBlocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var providerRuntime = new StatefulProviderRuntime(providerId)
+        {
+            SendBlocker = sendBlocker, PublishRunEventOnSend = true, SupportsSteering = supportsSteering,
+        };
+        await using var runtime = CreateRuntime(options, providerRuntime);
+        var dispatcher = CreateDispatcher(new AltaServiceCollection()
+            .Add(options).Add(new ProjectCatalog(options)).Add(sessionCatalog).Add(runtime));
+        var created = await dispatcher.InvokeAsync(["session", "create", "--global", "--provider", providerId.Value], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        var sessionId = ReadJsonLines(created.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.created").GetProperty("sessionId").GetString()!;
+        var running = dispatcher.InvokeAsync(["session", "send", sessionId, "--message", "parent work"], caller: AltaCallerIdentity.Cli).AsTask();
+        try
+        {
+            await WaitUntilAsync(() => providerRuntime.SentOptions.Count == 1).ConfigureAwait(false);
+            var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "child-session" };
+            var result = await dispatcher.InvokeAsync(["session", command, sessionId, "--message", "child update"], caller: caller).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+            Assert.AreEqual(AltaExitCodes.Success, result.ExitCode);
+            Assert.IsFalse(running.IsCompleted, "The recipient's original run must still hold the send gate.");
+            Assert.AreEqual(1, providerRuntime.SentOptions.Count);
+            Assert.AreEqual(supportsSteering ? 1 : 0, providerRuntime.SteeredOptions.Count,
+                "Peer communication must steer or durably queue, not wait behind an active run as a detached send.");
+            if (supportsSteering) StringAssert.Contains(ExtractText(providerRuntime.SteeredOptions.Single().Input), "child update");
+            var receipt = ReadJsonLines(result.Stdout).Single(line => line.GetProperty("type").GetString()
+                == (supportsSteering ? "alta.session.steered" : "alta.session.queued"));
+            Assert.AreEqual(command, receipt.GetProperty("dispatchKind").GetString());
+            Assert.AreEqual(!supportsSteering, receipt.GetProperty("queued").GetBoolean());
+            Assert.IsFalse(receipt.GetProperty("detached").GetBoolean());
+            Assert.IsTrue(receipt.TryGetProperty(supportsSteering ? "runId" : "queueItemId", out _));
+            var state = await ReadJournalStateAsync(sessionCatalog, sessionId).ConfigureAwait(false);
+            Assert.AreEqual("child-session", state.PromptProvenance.Last().SubmittedBy?.SourceSessionId);
+            Assert.AreEqual(!supportsSteering, state.QueuedPrompts.Any(static prompt => prompt.State == "queued"));
+        }
+        finally
+        {
+            sendBlocker.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        if (!supportsSteering)
+        {
+            providerRuntime.PublishIdle(sessionId, new AgentRunId("run-1"));
+            await WaitUntilAsync(() => providerRuntime.SentOptions.Count == 2).ConfigureAwait(false);
+            StringAssert.Contains(ExtractText(providerRuntime.SentOptions[1].Input), "child update");
+            Assert.AreEqual("child-session", providerRuntime.SentOptions[1].SourceSessionId);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("send")]
+    [DataRow("message")]
+    [DataRow("request")]
+    public async Task SessionSend_FromAgentCallerDetachesLongRunningSubmissionBeforeToolTimeout(string command)
     {
         using var root = TempDirectory.Create();
         var options = new CatalogOptions { GlobalRoot = root.Path };
@@ -3838,19 +4005,20 @@ public sealed class AltaLiveToolTests
 
         try
         {
-            var sendTask = dispatcher.InvokeAsync(["session", "request", sessionId, "--reply-requested", "--message", "long delegated work"], caller: caller).AsTask();
+            var sendTask = dispatcher.InvokeAsync(["session", command, sessionId, "--message", "long delegated work"], caller: caller).AsTask();
             var completed = await Task.WhenAny(sendTask, Task.Delay(TimeSpan.FromMilliseconds(1800))).ConfigureAwait(false);
 
             Assert.AreSame(sendTask, completed, "Agent-originated session requests should acknowledge submission instead of waiting for the delegated run to finish.");
             var sent = await sendTask.ConfigureAwait(false);
             Assert.AreEqual(AltaExitCodes.Success, sent.ExitCode);
-            var record = ReadJsonLines(sent.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.message.sent");
+            var record = ReadJsonLines(sent.Stdout).Single(line => line.GetProperty("type").GetString() == (command == "send" ? "alta.session.submitted" : "alta.session.message.sent"));
             Assert.IsFalse(record.TryGetProperty("runId", out var ignoredRunId));
-            Assert.AreEqual("request", record.GetProperty("dispatchKind").GetString());
+            Assert.AreEqual(command, record.GetProperty("dispatchKind").GetString());
             Assert.IsTrue(record.GetProperty("detached").GetBoolean());
             await WaitUntilAsync(() => providerRuntime.SentOptions.Count == 1).ConfigureAwait(false);
             // The prompt is recorded with the session of the agent that sent it: the target shows whose it is.
             Assert.AreEqual("parent-session", providerRuntime.SentOptions.Single().SourceSessionId);
+            Assert.AreEqual(0, providerRuntime.SteeredOptions.Count);
         }
         finally
         {
@@ -4883,6 +5051,8 @@ public sealed class AltaLiveToolTests
 
         public IPluginStateStore State => _inner.State;
 
+        public IPluginDatabase Database => _inner.Database;
+
         public IPluginWorkspaceService Workspace => _inner.Workspace;
 
         public IPluginSessionService Sessions => _inner.Sessions;
@@ -5043,6 +5213,10 @@ public sealed class AltaLiveToolTests
 
         public IReadOnlyList<AgentModelInfo> Models { get; init; } = [];
 
+        public TaskCompletionSource? ModelsStarted { get; init; }
+
+        public TaskCompletionSource? ModelsBlocker { get; init; }
+
         public ModelProviderId ProviderId => providerId;
 
         public string DisplayName => "Stateful Provider Runtime";
@@ -5051,8 +5225,12 @@ public sealed class AltaLiveToolTests
 
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(Models);
+        public async Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(CancellationToken cancellationToken = default)
+        {
+            ModelsStarted?.TrySetResult();
+            if (ModelsBlocker is not null) await ModelsBlocker.Task.ConfigureAwait(false);
+            return Models;
+        }
 
         public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken cancellationToken = default)
         {

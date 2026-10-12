@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Mcp;
@@ -59,12 +60,48 @@ internal static class DesktopPlugins
     /// Whether the user reviews the commands of the sessions. Such a host gives no session the tools that drive
     /// the window: a session could answer the review itself.
     /// </param>
+    /// <param name="journals">
+    /// The journals of the session store of this instance. The Statistics plugin of the window reads them to keep the
+    /// statistics of every session; without them it keeps the cards of the timeline and reads nothing.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="ui"/> or <paramref name="sessions"/> is null.</exception>
-    internal static IReadOnlyList<BuiltInPluginDefinition> ForWindow(Ui.IDesktopUi ui, Ui.DesktopUiSessions sessions, bool reviewsCommands)
+    /// <param name="archives">The dedicated archive of the owning StateRoot, borrowed by the same Statistics plugin.</param>
+    internal static IReadOnlyList<BuiltInPluginDefinition> ForWindow(Ui.IDesktopUi ui, Ui.DesktopUiSessions sessions, bool reviewsCommands,
+        ISessionJournalCatalog? journals = null, CodeAlta.Catalog.StatisticsArchiveStore? archives = null)
     {
         ArgumentNullException.ThrowIfNull(ui);
         ArgumentNullException.ThrowIfNull(sessions);
-        return reviewsCommands ? BuiltIns : [.. BuiltIns, Ui.DesktopUiPlugin.Definition(ui, sessions)];
+        var builtIns = journals is null ? BuiltIns : [.. BuiltIns.Select(definition => definition.Id == "statistics" ? StatisticsDefinition(journals, archives) : definition)];
+        // The landing page is the window's: the terminal application has no such plugin.
+        builtIns = [.. builtIns, DesktopLandingPlugin.Definition()];
+        return reviewsCommands ? builtIns : [.. builtIns, Ui.DesktopUiPlugin.Definition(ui, sessions)];
+    }
+
+    /// <summary>The Statistics plugin that keeps the statistics of the sessions of the journals it is given.</summary>
+    /// <param name="journals">The journals of the session store of this instance.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="journals"/> is null.</exception>
+    internal static BuiltInPluginDefinition StatisticsDefinition(ISessionJournalCatalog journals)
+        => StatisticsDefinition(journals, null);
+
+    private static BuiltInPluginDefinition StatisticsDefinition(ISessionJournalCatalog journals, CodeAlta.Catalog.StatisticsArchiveStore? archives)
+    {
+        ArgumentNullException.ThrowIfNull(journals);
+        return new()
+        {
+            Id = "statistics", DisplayName = "Statistics",
+            Description = "Projects transient per-turn and session statistics from normalized agent events, and keeps the statistics of every session.",
+            PluginType = typeof(StatisticsPlugin), Factory = () => archives is null
+                ? StatisticsPlugin.CreateForDesktop(journals) : StatisticsPlugin.CreateForDesktop(journals, archives),
+        };
+    }
+
+    /// <summary>The journals of the session store of an instance: the folder its sessions are written to.</summary>
+    /// <param name="catalog">The folders of the instance; the developer instance has a state root of its own.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="catalog"/> is null.</exception>
+    internal static ISessionJournalCatalog CreateJournalCatalog(CodeAlta.Catalog.CatalogOptions catalog)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        return new CodeAlta.Agent.Runtime.FileSystemSessionJournalCatalog(new CodeAlta.Agent.Runtime.AgentRuntimePathLayout(catalog.StateRoot));
     }
 
     /// <summary>
@@ -142,7 +179,7 @@ internal static class DesktopPlugins
 /// pane where a plugin command was started; outside both there is none, and a plugin uses the project its
 /// operation context carries.
 /// </remarks>
-internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPluginUi ui) : IPluginServices
+internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPluginUi ui, DesktopCanvases? canvases = null) : IPluginServices
 {
     private readonly NoopPluginServices _inner = NoopPluginServices.Create();
     private readonly DesktopPluginUi _ui = ui ?? throw new ArgumentNullException(nameof(ui));
@@ -152,6 +189,8 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
     public IPluginUiService Ui => _ui;
 
     public IPluginStateStore State => _inner.State;
+
+    public IPluginDatabase Database => _inner.Database;
 
     public IPluginWorkspaceService Workspace { get; } = new RunWorkspace(ui);
 
@@ -165,11 +204,16 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
 
     public IPluginAltaService Alta { get; } = alta;
 
+    // The tabs plugins provide; a host started without them has no window to show any.
+    public IPluginCanvasService Canvases { get; } = (IPluginCanvasService?)canvases ?? NoopPluginCanvasService.Instance;
+
     private sealed class RunWorkspace(DesktopPluginUi ui) : IPluginWorkspaceService
     {
         public string? SelectedProjectId => PluginOrchestrationBridge.CurrentToolOperation?.ProjectId ?? ui.Scope?.ProjectId;
 
         public string? SelectedProjectPath => PluginOrchestrationBridge.CurrentToolOperation?.ProjectPath ?? ui.Scope?.ProjectPath;
+
+        public string? SelectedSpaceId => ui.Scope?.SpaceId;
 
         public IReadOnlyList<string> ProjectPaths => SelectedProjectPath is { } path ? [path] : [];
 

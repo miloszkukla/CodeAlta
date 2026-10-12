@@ -12,10 +12,11 @@ import { createNextSendSelectionStore } from "./nextSendSelection";
 
 const never = () => { window.nativePanelCalls++; throw new Error("A passive native panel must not call the host."); };
 
-declare global { interface Window { nativePanelCalls: number; } }
+declare global { interface Window { nativePanelCalls: number; nativePanelAdmit: boolean; } }
 window.nativePanelCalls = 0;
+window.nativePanelAdmit = true;
 createRoot(document.getElementById("app")!).render(createElement(OwnedSessionPanel, {
-  nativeChild: true, sessionId: "native-child", epoch: "epoch", observing: false,
+  nativeChild: true, canAdmit: () => window.nativePanelAdmit, sessionId: "native-child", epoch: "epoch", observing: false,
   submissions: createOwnedSubmissions(never, never), capability: createMutationCapability("epoch"),
   steering: createSteeringSubmissions(never), compaction: createCompactionSubmissions(never),
   abortRuns: createAbortRunSubmissions(never), queue: createQueueSubmissions(never, never),

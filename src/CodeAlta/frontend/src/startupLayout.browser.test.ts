@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "./browserTarget";
 
 const edge = browserExecutable;
 
@@ -35,18 +35,13 @@ test("empty owned startup opens usable provider settings and a guide without Res
     const styles = ["../node_modules/normalize.css/normalize.css", "../node_modules/@blueprintjs/core/lib/css/blueprint.css",
       "../node_modules/flexlayout-react/style/light.css", "../node_modules/@xterm/xterm/css/xterm.css", "./style.css",
       "./editor/editor.css", "./explorer/explorer.css", "./terminal/terminal.css", "./automations/automations.css",
-      "./workItems/workItems.css", "./issues/issues.css", "./worktrees/worktrees.css", "./mcpHost/mcpHost.css", "./spaces/spaces.css"];
+      "./workItems/workItems.css", "./issues/issues.css", "./worktrees/worktrees.css", "./mcpHost/mcpHost.css", "./spaces/spaces.css", "./canvases/canvases.css"];
     await writeFile(join(root, "style.css"), styles.map(path => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n"));
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
     browser = spawn(edge!, [...browserBaseArgs, "--allow-file-access-from-files",
-      `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore", windowsHide: true });
-    let port = "";
-    for (let i = 0; i < 100 && !port; i++) {
-      try { port = (await readFile(join(root, "profile", "DevToolsActivePort"), "utf8")).split(/\r?\n/)[0]; }
-      catch { await new Promise(resolve => setTimeout(resolve, 50)); }
-    }
-    assert.match(port, /^\d+$/);
+      `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type?: string; webSocketDebuggerUrl?: string }[];
     const tab = pages.find(tab => tab.type === "page");
     assert.ok(tab?.webSocketDebuggerUrl);
@@ -78,9 +73,12 @@ test("empty owned startup opens usable provider settings and a guide without Res
     const wait = (condition: string) => evaluate(`new Promise(resolve=>{const end=Date.now()+7000;const tick=()=>{if(${condition})resolve(true);else if(Date.now()>end)resolve({settings:document.querySelector('.settings-dialog')?.open,focus:document.activeElement?.outerHTML.slice(0,200),prompt:document.querySelector('#catalog-prompt .view-lines')?.textContent,errors:window.startupErrors});else setTimeout(tick,25)};tick()})`);
     const frames = () => evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))");
     const stable = async (stage: string) => {
-      // Blueprint's opening/closing transition deliberately moves the guide card for 300ms.
-      // Do not confuse that finite animation with unsettled dock geometry.
-      await new Promise(resolve => setTimeout(resolve, 400));
+      // Under load the browser can start Blueprint's transition after a Node-side delay has elapsed.
+      // Observe its completion, excluding the spotlight's intentional infinite pulse, before sampling.
+      await frames();
+      assert.equal(await wait(`!document.querySelector('.guided-tour .bp6-popover-enter,.guided-tour .bp6-popover-appear,.guided-tour .bp6-popover-exit') &&
+        [...document.querySelectorAll('.guided-tour')].every(element=>element.getAnimations({subtree:true})
+          .every(animation=>animation.playState==='finished'||animation.effect?.getComputedTiming().iterations===Infinity))`), true, `${stage}: guide transitions must finish`);
       await frames();
       const samples = await evaluate(`new Promise(resolve=>{const samples=[];const sample=()=>{
         const boxes=[...document.querySelectorAll('.flexlayout__tabset_tabbar_outer,.flexlayout__tab,.session-workspace,.composer-region,.settings-dialog .app-window,.guided-tour-card')]

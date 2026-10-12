@@ -18,7 +18,7 @@ namespace CodeAlta.Agent.Runtime;
 /// Shared session implementation for provider-backed local raw-API agents.
 /// </summary>
 public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvider, IAgentIdleCompactionProvider, IAgentTargetedAbortProvider, IAgentProviderInitiatedRuns,
-    IAgentBackgroundTaskProvider, IAgentPermissionModeProvider
+    IAgentBackgroundTaskProvider, IAgentPermissionModeProvider, IAgentRemoteControlProvider
 {
     private const string UserMessageEventType = "local.userMessage";
     private const string AssistantMessageEventType = "local.assistantMessage";
@@ -58,6 +58,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private readonly object? _providerAttachment;
     private readonly SemaphoreSlim _nativeInputGate = new(1, 1);
     private readonly Queue<AgentProviderAcceptedInput> _acceptedNativeInputs = new();
+    private readonly IDisposable? _remoteControlRegistration;
     private readonly SemaphoreSlim _stateGate = new(initialCount: 1, maxCount: 1);
     private readonly List<AgentEvent> _history;
     private readonly List<AgentConversationMessage> _conversation;
@@ -152,6 +153,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         _providerAttachment = attachProvider && turnExecutor is IAgentProviderAttachments attachments
             ? attachments.AttachSession(new(providerId, provider, summary, _state, history, store, options) { PublishEvents = PublishProviderEvents }) : null;
         // A provider that goes on working outside the runs says so to those who listen to the session.
+        _remoteControlRegistration = attachProvider && turnExecutor is IAgentProviderRemoteControl remote
+            ? remote.OnRemoteControlChanged(summary.SessionId, PublishRemoteControl)
+            : null;
         _backgroundTasksRegistration = attachProvider && turnExecutor is IAgentProviderBackgroundTasks background
             ? background.OnBackgroundTasksChanged(summary.SessionId, PublishBackgroundTasks)
             : null;
@@ -221,6 +225,63 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     // The tasks are the state of a provider that runs now: they are told to those who listen and are neither
     // kept in the history of the session nor recorded, so that a session read again later shows none. The
     // event names no run: the tasks go on outside the runs.
+    /// <inheritdoc />
+    public bool SupportsRemoteControl => _turnExecutor is IAgentProviderRemoteControl;
+
+    /// <inheritdoc />
+    public AgentRemoteControl RemoteControl
+        => !_disposed && _turnExecutor is IAgentProviderRemoteControl provider ? provider.GetRemoteControl(SessionId) : AgentRemoteControl.Off;
+
+    /// <inheritdoc />
+    public async Task<AgentRemoteControl> SetRemoteControlAsync(bool enabled, string? name, CancellationToken cancellationToken = default)
+    {
+        using var operation = EnterOperation();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_turnExecutor is not IAgentProviderRemoteControl provider)
+        {
+            throw new NotSupportedException("The provider of this session has no remote control.");
+        }
+
+        // The request a turn would have, without its prompt nor its tools, as for a compaction: the provider
+        // starts its process from it when none runs. A run that goes on keeps what it started with.
+        AgentTurnRequest request;
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var instructionBundle = AgentInstructionComposer.Compose(_options, _state.LoadedSkills);
+            // Remote control may be changed during a run: like its status, warnings are live feedback,
+            // not concurrent writes to the run-owned history.
+            foreach (var diagnostic in instructionBundle.Diagnostics)
+            {
+                Publish(new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, null,
+                    AgentSessionUpdateKind.Warning, diagnostic.Message));
+            }
+            var modelInfo = await ResolveModelInfoAsync(cancellationToken).ConfigureAwait(false);
+            request = CreateTurnRequest(
+                new AgentRunId($"provider-remote-control:{Guid.CreateVersion7()}"),
+                instructionBundle.SystemMessage,
+                CombineDeveloperInstructions(instructionBundle.DeveloperInstructions, instructionBundle.RuntimeContext),
+                modelInfo,
+                tools: []);
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+
+        return await provider.SetRemoteControlAsync(request, enabled, NormalizeOptionalText(name), cancellationToken).ConfigureAwait(false);
+    }
+
+    // Like the background tasks, the remote control is the state of a provider that runs now: told, never recorded.
+    private void PublishRemoteControl(AgentRemoteControl remoteControl)
+    {
+        if (!_disposed)
+        {
+            Publish(new AgentRemoteControlEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, remoteControl));
+        }
+    }
+
     private void PublishBackgroundTasks(IReadOnlyList<AgentBackgroundTask> tasks, IReadOnlyList<AgentBackgroundTaskEnd> ended)
     {
         if (!_disposed)
@@ -337,6 +398,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 throw new InvalidOperationException($"The git worktree this session works in, '{_summary.WorktreeDirectory}', no longer exists.");
             var fileChangeTracker = new AgentTurnFileChangeTracker(_summary.ExecutionDirectory);
             var instructionBundle = AgentInstructionComposer.Compose(_options, GetPromptIntegratedLoadedSkills());
+            await AppendInstructionWarningsAsync(instructionBundle, runId, linkedCts.Token).ConfigureAwait(false);
             var requestDeveloperInstructions = CombineDeveloperInstructions(
                 instructionBundle.DeveloperInstructions,
                 instructionBundle.RuntimeContext);
@@ -928,6 +990,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private async Task<AgentCompactionOutcome> CompactGateHeldAsync(CancellationToken cancellationToken)
     {
         var instructionBundle = AgentInstructionComposer.Compose(_options, _state.LoadedSkills);
+        await AppendInstructionWarningsAsync(instructionBundle, null, cancellationToken).ConfigureAwait(false);
         var modelInfo = await ResolveModelInfoAsync(cancellationToken).ConfigureAwait(false);
         if (_turnExecutor is IAgentProviderCompaction providerCompaction)
         {
@@ -955,6 +1018,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             PreCompactionTokens: outcome.PreCompactionTokens,
             PostCompactionTokens: outcome.PostCompactionTokens);
     }
+
+    private Task AppendInstructionWarningsAsync(AgentInstructionBundle instructions, AgentRunId? runId, CancellationToken cancellationToken)
+        => instructions.Diagnostics.Count == 0 ? Task.CompletedTask : AppendEventsAsync(
+            instructions.Diagnostics.Select(diagnostic => (AgentEvent)new AgentSessionUpdateEvent(
+                ProviderId, SessionId, DateTimeOffset.UtcNow, runId, AgentSessionUpdateKind.Warning, diagnostic.Message)).ToArray(),
+            cancellationToken);
 
     // The provider keeps the context of the session: it compacts it, and the journal keeps every message.
     private async Task<AgentCompactionOutcome> CompactProviderContextAsync(
@@ -1054,6 +1123,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         finally { _stateGate.Release(); }
         run?.SignalCancellation();
         _backgroundTasksRegistration?.Dispose();
+        _remoteControlRegistration?.Dispose();
         List<Exception> failures = [];
         // Start cancellation before joining operation scopes, which include actual hooks and all
         // registration/traversal disposal. No new operation can enter after _disposed was published.

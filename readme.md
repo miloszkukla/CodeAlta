@@ -1,6 +1,8 @@
 # CodeAlta [![ci](https://github.com/CodeAlta/CodeAlta/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeAlta/CodeAlta/actions/workflows/ci.yml) [![NuGet](https://img.shields.io/nuget/v/CodeAlta.svg?label=CodeAlta)](https://www.nuget.org/packages/CodeAlta/) [![NuGet](https://img.shields.io/nuget/v/CodeAlta.Tui.svg?label=CodeAlta.Tui)](https://www.nuget.org/packages/CodeAlta.Tui/)
 
-CodeAlta is a desktop workspace for agentic coding on your local projects. A terminal UI is available too.
+CodeAlta is an open-source workspace for AI coding agents, local code, terminals and Git. It runs on Windows, macOS and Linux, with a desktop app and a terminal UI.
+
+**No telemetry:** CodeAlta does not send usage analytics to its developers.
 
 <p align="center">
   <img src="site/img/alta-desktop-split-three.webp" alt="CodeAlta Desktop with a parent session and its two child sessions in three panes" width="920">
@@ -15,7 +17,7 @@ dotnet tool install -g CodeAlta
 alta
 ```
 
-CodeAlta TUI runs the same agents in a terminal. You can install both:
+CodeAlta TUI shares your profile, providers and sessions. Install both and continue your work in either:
 
 ```sh
 dotnet tool install -g CodeAlta.Tui
@@ -28,15 +30,27 @@ See [Getting Started](https://codealta.github.io/docs/getting-started/) for requ
 
 ## ✨ Features
 
-- **A desktop app, and a terminal UI**: CodeAlta Desktop has session tabs you can drag and split, a code editor, terminals and git changes for your projects, and every setting in one window. CodeAlta TUI is a keyboard-first terminal UI. Both share the `~/.alta` profile, so a session started in one can be continued in the other. See [how they compare](https://codealta.github.io/docs/desktop-and-tui/).
-- **Sessions on your projects**: sessions are saved on disk. Queue prompts, steer a running turn, and let a session delegate tasks to child sessions.
-- **Spaces**: in CodeAlta Desktop, group your projects into spaces such as Work and Personal. The window shows one space at a time, each with its own tabs.
-- **Worktrees**: a session can work in its own git worktree, on its own branch, so that several sessions change the same project at the same time.
-- **Automations**: in CodeAlta Desktop, a prompt can run on a schedule, when an issue or a pull request is opened, when a command succeeds, or on demand.
-- **UI tools and MCP server**: in CodeAlta Desktop, an agent sees and drives the window, and other applications do the same through its MCP server.
-- **The models you already have**: subscriptions and API keys for OpenAI, Anthropic, Google, Mistral, xAI, Azure OpenAI, and OpenAI-compatible servers, and Claude Code or Codex App Server through the CLI you installed. The existing Codex provider keeps CodeAlta’s agent loop; Codex App Server runs Codex’s own harness.
-- **Everything the agent does**: tool calls, file diffs, and context usage are in the timeline. In CodeAlta Desktop a tool call opens with its output in a live terminal, or with the file or the diff it worked on. Web links in assistant messages open in your default browser.
-- **Extensions**: agent prompts, MCP servers, skills, and trusted local .NET plugins, which an agent can write and reload while CodeAlta Desktop runs.
+CodeAlta Desktop brings together:
+
+- **Sessions & delegation**: run agents in split panes; resume, queue, steer and delegate work.
+- **Code & Git**: search and edit files, run terminals and inspect diffs.
+- **Worktrees**: give sessions separate checkouts and branches; manage and clean them up.
+- **Work items**: review agent-proposed tasks and plans; start, defer or dismiss them.
+- **Issues & pull requests**: browse issues and PRs on GitHub, GitLab, Azure DevOps or Bitbucket, plus Jira issues; start sessions and open PRs.
+- **Automations**: start sessions on a schedule, issue/PR events or on demand.
+- **Canvases**: use interactive boards, checklists and custom tools beside your conversations.
+- **Plugins**: ask agents to build trusted local .NET canvases, dialogs, tools, commands and buttons for one project or the whole workspace.
+- **Local statistics**: track activity, models, tokens, costs and tool use by project, session or sub-agent, all on your computer.
+- **Spaces**: group projects and tab layouts; switch spaces while agents keep working.
+- **Welcome page**: jump back to recent projects and sessions, with useful shortcuts.
+- **Built-in documentation**: read the guide beside your work, or ask an agent to help.
+- **Model choice**: use Claude Code, Codex or GitHub Copilot subscriptions, or APIs; choose provider, model and reasoning effort per session. Codex App Server runs Codex’s own harness; the existing Codex provider keeps CodeAlta’s agent loop.
+- **Permissions & visibility**: set each session to ask first, accept edits or run freely; inspect tool inputs, outputs, file changes and live commands.
+- **Agent prompts**: plan, build, review or define your own roles.
+- **Skills & MCP**: bring in skills, tools and services.
+- **Copilot compatibility**: reuse `.github` instructions, skills and agents unchanged.
+- **UI automation**: let agents see and drive CodeAlta through built-in tools or MCP.
+- **Storage**: manage [local disk usage and cleanup](https://codealta.github.io/docs/workspace/#storage).
 
 <p align="center">
   <img src="site/img/alta-home.png" alt="CodeAlta TUI with the projects sidebar, a session timeline, and the prompt editor" width="920">
@@ -44,16 +58,9 @@ See [Getting Started](https://codealta.github.io/docs/getting-started/) for requ
 
 ## 📖 Documentation
 
-The user guide is at <https://codealta.github.io>:
+Visit the [website](https://codealta.github.io/) for the feature tour and [user guide](https://codealta.github.io/docs/getting-started/), including [model providers](https://codealta.github.io/docs/model-providers/) and [how Desktop and TUI compare](https://codealta.github.io/docs/desktop-and-tui/).
 
-- [Getting started](https://codealta.github.io/docs/getting-started/)
-- [Desktop and TUI](https://codealta.github.io/docs/desktop-and-tui/)
-- [Model providers](https://codealta.github.io/docs/model-providers/)
-- [Sessions and delegation](https://codealta.github.io/docs/sessions/)
-- [Prompts](https://codealta.github.io/docs/prompts/)
-- [Plugins and MCP servers](https://codealta.github.io/docs/plugins/)
-
-Maintainer notes are in [doc/readme.md](doc/readme.md).
+For architecture and contributor guidance, see the [developer documentation](doc/readme.md).
 
 ## 🪪 License
 

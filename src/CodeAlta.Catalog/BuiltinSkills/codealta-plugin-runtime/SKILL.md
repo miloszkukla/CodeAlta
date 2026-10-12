@@ -119,7 +119,9 @@ Override only what the plugin needs.
 | Method | Adds | Desktop | TUI |
 |---|---|---|---|
 | `GetCommands()` | Commands: the palette, `/name` in the prompt, shortcuts | yes | yes |
-| `GetUiContributions()` | Status items and content around the prompt | yes | yes |
+| `GetUiContributions()` | Status items and content around the prompt; buttons in the window (`PluginUi.Button`) | yes | yes (no buttons) |
+| `GetCanvases()` | Tabs the plugin provides, which users and agents open, filled by HTML or by a script (see "Canvases") | yes | no |
+| `GetLandingCards()` | Cards pinned on the landing page (see "Cards on the landing page") | yes | no |
 | `GetPromptPickers()` | A picker opened by a character typed in the prompt | yes | yes |
 | `GetSessionEventProjections()` | Cards in the timeline of a session | yes | yes |
 | `GetAgentTools()` | Tools the model can call | yes | yes |
@@ -179,7 +181,7 @@ var response = await context.Ui.ShowDialogForResultAsync(request, cancellationTo
 
 ## HTML on the desktop
 
-The window of CodeAlta Desktop is made with React and Blueprint. **A plugin runs no JavaScript in it**, and creates no React or Blueprint component: its code is C#. Where a plugin shows its own content it returns an HTML fragment, and the window gives its elements the look of the Blueprint components:
+The window of CodeAlta Desktop is made with React and Blueprint. **A fragment of HTML runs nothing**: where a plugin shows its own content it returns an HTML fragment, and the window gives its elements the look of the Blueprint components. A plugin that wants its own JavaScript (a board, a dashboard) gives a script next to the fragment: see "Canvases and script" below.
 
 | Write | Shown as |
 |---|---|
@@ -193,12 +195,13 @@ The window of CodeAlta Desktop is made with React and Blueprint. **A plugin runs
 | `class="alta-grow"` | In a row, takes the space that is left: a field beside a button |
 | `<label class="alta-field">Title <input name="title"></label>` | A label above its field, which takes the width |
 | `class="alta-card"` | Blueprint card: a bordered block |
+| `PluginHtml.Stat("128", "Sessions")` (`class="alta-stat"`) | One figure above its label; several in an `alta-row` make a line of figures |
 | `class="alta-muted"`, or a tone class on text | Muted or colored text |
 | `PluginHtml.Markdown(text)` | The text rendered as Markdown by the window, as in the timeline: headings, lists, tables, links |
 | `PluginHtml.Code(code, "csharp")` | Source code with the colors of its language (`csharp`, `json`, `diff`, `bash`, `typescript`, ...) |
 | `PluginHtml.Diagram(text)` | A Mermaid diagram: `flowchart`, `sequenceDiagram`, `pie`, `gantt`, ... |
 
-**What a fragment uses of the window.** A fragment cannot load or call a library, and it does not need to for these three: the Markdown renderer, the code highlighter and Mermaid are those of the window, reached through `PluginHtml.Markdown`, `Code` and `Diagram`. Each helper writes `<div class="alta-markdown">` with Markdown as its text, encoded; you can write that element yourself, and the indentation its lines share is not part of the Markdown. See `samples/report-dialog`.
+**What a fragment uses of the window.** A fragment cannot load or call a library, and it does not need to for these four: a chart too (`PluginHtml.Chart(optionJson, label)`, a JSON option of data only), and the Markdown renderer, the code highlighter and Mermaid are those of the window, reached through `PluginHtml.Markdown`, `Code` and `Diagram`. Each helper writes `<div class="alta-markdown">` with Markdown as its text, encoded; you can write that element yourself, and the indentation its lines share is not part of the Markdown. See `samples/report-dialog`.
 
 ```csharp
 private static string BuildHtml(string report, string failingTest) => $"""
@@ -246,6 +249,61 @@ private string BuildHtml() => $"""
 
 Write every text of the user with `PluginHtml.Encode(text)`. `PluginHtml.CommandButton(command, label)` and `PluginHtml.ActionButton(action, label)` write the two kinds of buttons. CodeAlta TUI ignores HTML: give it Markdown, text, or a terminal control.
 
+## Canvases and script
+
+A canvas is a tab that a plugin provides (`GetCanvases()`): the plugin declares it, holds its state, and the tab is a view of it (`PluginCanvasContribution`: `Id`, `Title`, `Scope`, `Open`; `Services.Canvases.OpenAsync("id")` or `alta` commands ask the window for the tab). Without script a tab shows an HTML fragment, as above. With script it is drawn by a JavaScript module of the plugin:
+
+```csharp
+// a file of the package folder, or the module as text: PluginScript.Inline(code) / PluginHtml.Script(code)
+yield return new PluginCanvasContribution
+{
+    Id = "board", Title = "Board", Open = (canvas, _) => ValueTask.FromResult(
+        PluginCanvasView.Html("<p class=\"alta-muted\">Loading…</p>") with { Script = PluginScript.File("ui/board.js") }),
+};
+```
+
+A script also goes with a dialog (`PluginDialogRequest.Script`), content around the prompt (`PluginRenderResult.Script`) and a card of the timeline (`PluginDerivedSessionEvent.Script`). It is given **next to** the HTML: a `<script>` or an `onclick` in an HTML string is removed. The module has one of two forms:
+
+```js
+import { Button, Tab, Tabs } from "@blueprintjs/core";
+import { Chart, Markdown, html, useAlta, useVisible } from "codealta";
+
+export default function Board() {                    // a React component, drawn by the window in its own tree
+    const alta = useAlta();
+    return html`<${Button} onClick=${() => alta.host.notify("Hello")}>Hello<//>`;
+}
+// or: export async function mount(root, alta) { ...fill root...; return () => { /* cleanup */ }; }
+```
+
+- **Libraries.** The application lends **its own** `react`, `react-dom`, `@blueprintjs/core`, `@blueprintjs/table`, `flexlayout-react` and `lucide-react`, the very instances it runs (React 19, Blueprint 6, FlexLayout 0.11), so import them by their names and ship nothing. There is no build step: write plain JavaScript, with `html` of `codealta` instead of JSX (or `React.createElement`). Use `PopoverNext`, not `Popover`. A script depends on these versions (`alta.versions`); the HTML vocabulary and `codealta` are what stays stable.
+- **`codealta`** gives `html`, `useAlta`, `useVisible`, `useTheme`, `Markdown`, `Code`, `Diagram`, `Icon`, `BrandIcon`, `FileLink`, `SessionLink` and the charts (`Chart`, `Sparkline`, `StatTile`, `CalendarHeatmap`, `WeekdayHourHeatmap`, `histogram`…).
+- **`alta`** (the argument of `mount`, and `useAlta()`): `alta.context` (project, session, key, the `input` the canvas was opened with), `alta.visible` (pause timers and reads while it is false), `alta.closed` (an `AbortSignal`: end what the script started), `alta.host` (`openFile`, `openDiff`, `openSession`, `openCanvas`, `openDocumentation`, `openLink`, `notify`, `runCommand`, `setTitle`, `setStatus`, `setBadge`), `alta.theme` (the colors as values), `alta.html(text)` (a string cleaned as fragments are: the only way to put a string in `innerHTML`), `alta.versions`. `alta.rpc` (the script of a canvas calls the C# of its own plugin, below).
+- Effects run twice in development (strict mode): write them so they can run again. A reload of the plugin, or an edit of a module, is a new address; the tab mounts the new module and the old one is released by `alta.closed`.
+- An error in a module is shown in its tab, with a button that copies it; read it, fix the file, and `alta plugin reload` again.
+
+**Talking to the plugin.** A script reads and changes the state of its plugin with `alta.rpc`. Register the handlers in the `Open` handler of the canvas, before it returns the view:
+
+```csharp
+canvas.Rpc.Handle<GetBoard, Board>("board.get", (request, ct) => ValueTask.FromResult(_board.Read()));   // result
+canvas.Rpc.Handle<MoveCard>("board.move", async (request, ct) => await _board.MoveAsync(request, ct));    // no result
+canvas.Rpc.Stream<WatchBoard, BoardChange>("board.watch", (request, ct) => _board.WatchAsync(ct));        // IAsyncEnumerable: one item at a time
+await canvas.Rpc.PublishAsync("board.changed", new BoardChanged(1));                                      // an event (not kept)
+```
+
+```js
+const board = await alta.rpc.invoke("board.get", {});           // or useRpc("board.get", {}) in a component
+for await (const change of await alta.rpc.stream("board.watch", {}, { signal: alta.closed })) draw(change);   // or useStream("board.watch")
+const stop = await alta.rpc.subscribe("board.changed", change => refresh());
+```
+
+- Requests and results are ordinary records, in camelCase JSON (`canvas.Rpc.JsonOptions` to change). Names are `a-z0-9._-`, at most 64, unique; they cannot be added after `Open` returns.
+- Throw `PluginRpcException("not_found", "No such card.")` for an error the script should test (`error.code`, `error.retryable`). Anything else becomes `internal_error` for the script and is logged by the plugin's logger; a stream cannot carry a code, so put expected failures in an item.
+- Every handler gets a token cancelled when the script cancels, the call times out (30 s), the connection ends, or the instance closes or the plugin reloads: pass it on. Limits: 1 MiB a frame, 8 calls, 8 streams and 8 subscriptions at once, about 200 calls a second.
+- A hidden tab pauses its streams; `useRpc` reads again when the tab is shown or the connection is made again; a call is never replayed by the window.
+- Only the script of a canvas has `alta.rpc`; dialogs, prompt content and cards get `rpc_unavailable`.
+
+`samples/canvas-board` is a complete React canvas (Blueprint tabs and menu, a chart, Markdown, a file link, `alta.host`) whose module is a file of the package and whose board lives in the plugin (a call, a stream, an event, errors, `alta board add --title ...`); `samples/canvas-checklist` is a canvas without script. Look at the result in the window as described in "Look at the window".
+
 ## Status items and content around the prompt
 
 ```csharp
@@ -269,6 +327,50 @@ public override IEnumerable<PluginUiContribution> GetUiContributions()
 - For a terminal control instead of text: `PluginTui.Visual(region, _ => new Markup("[dim]3 notes[/]"), _ => PluginRenderResult.FromHtml(...), "name")`.
 - These callbacks run every few seconds and after each command of the plugin: read a field, never a file or the network.
 - A callback gets the project it is shown for in `context.ProjectPath` (null without a project). What takes time to compute (a git branch) is computed by background work and kept in a field. Background work has no selected project: a project plugin has its project in `Context.ScopeProjectPath`.
+
+## Buttons in the window
+
+CodeAlta Desktop draws buttons that a plugin returns from `GetUiContributions()`. A button has an icon and a label, and it runs a command of the plugin or opens a canvas of the plugin; CodeAlta TUI draws none (the command stays in its palette).
+
+```csharp
+yield return PluginUi.Button(PluginButtonPlace.TitleBar, "notes", icon: "notebook-pen", label: "Notes") with
+{
+    Command = "notes",                                                      // a command of this plugin; or Canvas = "board" to open a canvas
+    GetState = _ => new PluginButtonState { Badge = _open.Count },          // a number, PluginButtonBadge.Dot or PluginButtonBadge.Busy; Tone, Hidden, Disabled, Tooltip
+};
+```
+
+- Places: `TitleBar` (top right, before the space switch; 2 for a plugin), `Rail` (after Issues; 1), `ProjectMenu` and `SessionMenu` (a line in the menu of a row, asked about that row; 6). A button over its limit, with an invalid identifier, or naming neither or both of `Command` and `Canvas` is left out with a warning in `alta plugin status`.
+- The command runs for the context of the button: the project and session of the row (`context.ProjectId`, `context.SessionId`) and `context.Workspace.SelectedSpaceId`. A `Canvas` opens with that context and runs no handler; a canvas about a project or a session disables the button where there is none.
+- `GetState` takes a `PluginButtonContext` (place, space, project, session). It is synchronous and runs each time the window reads the buttons, so read a field. The window reads them when the selection changes, when a command of the plugin ends, and when you call `Services.Ui.InvalidateButtons()` after a change. Do not poll.
+- `Icon`: a Lucide icon name (`chart-column`), a brand logo name, or an SVG file of the package (`icons/notes.svg`, 32 KiB at most, drawn in the color of the text). A missing icon shows a neutral one. A canvas takes the same icons.
+- A person can hide a button with a right click and turn it on again in Settings > Plugins, so a plugin does not rely on a button being there. The buttons fold into a menu in a narrow window.
+
+## Cards on the landing page
+
+CodeAlta Desktop has a landing page (`/landing`, `alta landing open`), and a plugin pins a card on it with `GetLandingCards()`: a title, an icon, a short HTML fragment and up to three actions. CodeAlta TUI has no landing page. See `samples/landing-card`.
+
+```csharp
+public override IEnumerable<PluginLandingCardContribution> GetLandingCards()
+{
+    yield return new PluginLandingCardContribution
+    {
+        Id = "notes", Title = "Notes", Icon = "notebook-pen",
+        GetCard = (context, cancellationToken) => ValueTask.FromResult<PluginLandingCard?>(_notes.Count == 0
+            ? null                                                                       // nothing to say: the card is left out
+            : PluginLandingCard.Of($"<p>{PluginHtml.Encode(_notes[^1])}</p>",            // a fragment, as in a dialog or a canvas
+                PluginLandingCardAction.OpenCanvas("Open", "notes") with { Primary = true },   // a canvas of this plugin
+                PluginLandingCardAction.RunCommand("Add", "notes-add")) with { Status = $"{_notes.Count} notes" }),
+    };
+}
+```
+
+- A plugin pins 2 cards at most. A card over the limit, with an invalid identifier or without a title, is left out with a warning in `alta plugin status`.
+- The fragment is sanitized like every fragment: `data-alta-command` runs a command of the plugin, `PluginHtml.Stat("128", "Sessions")` writes a figure above its label (put several in a `<div class="alta-row">`), `PluginHtml.Markdown` and `PluginHtml.Chart` work. A card has no script and no `data-alta-action`: what it does is a command or a canvas of the plugin.
+- An action names exactly one of a command and a canvas of the plugin (`RunCommand`, `OpenCanvas` with an optional key). One that names something the plugin does not have is left out; one that needs a project or a session the page does not have is disabled.
+- `context.SpaceId` is the space the page is shown in. `context.ProjectId` is the project of a project plugin (null for a user plugin): the card of a project plugin is shown only in the spaces that have its project, and its commands run for that project.
+- `GetCard` is asynchronous and may read a file or a database, within 5 seconds. It is called when the page is shown, when a command of the plugin ends, and when you call `Services.Ui.InvalidateLandingCards()` after a change. Do not poll.
+- A card that throws or is too slow is shown as a card that could not be loaded; the page and the other cards are not affected.
 
 ## Prompt pickers
 
@@ -308,6 +410,33 @@ What `context.Events` holds:
 - To see the events a session really has, read its journal, one JSON event per line: `~/.alta/sessions/<year>/<month>/<day>/<session-id>.jsonl` (`~/.alta/dev/sessions/` when CodeAlta runs with `--dev`). `alta session current` gives the id of your session.
 
 A card appears after the next turn of a session, or when the session is opened again.
+
+## Canvases
+
+A canvas is a tab of CodeAlta Desktop that the plugin provides: a checklist, a board, a report. The plugin declares it with `GetCanvases()` and holds its state; the tab is a view of that state, opened by the user or by an agent, and it comes back at the next start. Nothing is shown until someone opens it. See `samples/canvas-checklist`, a complete one: a checklist of the application, of a project and of a session.
+
+```csharp
+public override IEnumerable<PluginCanvasContribution> GetCanvases()
+{
+    yield return new PluginCanvasContribution
+    {
+        Id = "release", Title = "Release checklist", Description = "The steps of a release and who owns them.",
+        Icon = "list-checks", Scope = PluginCanvasScope.Project,   // Application, Project or Session: what one tab is about
+        Open = (canvas, ct) => ValueTask.FromResult(PluginCanvasView.Rendered((c, _) => ValueTask.FromResult(Render(c)), OnActionAsync)),
+        Describe = (canvas, ct) => ValueTask.FromResult<string?>(Markdown(canvas)),   // what it shows now, for agents
+        Actions = [ new PluginCanvasActionContribution { Name = "tick", Description = "Ticks a step.", InputSchema = "{...JSON Schema...}", Handler = TickAsync } ],
+    };
+}
+```
+
+- The id is 1 to 64 letters, digits, `-`, `_` or `.`. The description is written for agents: it is what they read to decide whether to use the canvas.
+- The user finds the canvas without anything more from the plugin: the Canvases page, the search (`Open canvas: <title>`), the menu of a project row (scope Project) or of a session row (scope Session), and Settings > Plugins list what the plugin declares.
+- An agent uses the `alta canvas` commands. Read them from `alta canvas --help` when you need the options:
+  - `alta canvas list` lists the canvases that plugins declare (`ref` is `plugin-key/canvas-id`), `alta canvas list --open` the tabs that are open.
+  - `alta canvas show <id> [--project <project>]` prints the actions with their schemas and, when the canvas has a `Describe` handler, what it shows now. Prefer it to a picture.
+  - `alta canvas invoke <id> <action> --stdin` runs an action with JSON input and prints its JSON result. It works whether the tab is open or not, since the state is the plugin's.
+  - `alta canvas open <id> --project <project>` shows the tab to the user; `focus` and `close` act on a tab that is open. The window shows one space at a time: a request for another space adds the tab there and the answer says `shown: false`. Tell the user, and run `alta space switch` only when they ask to see it.
+- To create one: `alta plugin create`, write `GetCanvases()` in `plugin.cs`, `alta plugin build`, `alta plugin reload`, then `alta canvas open <id>` (and `alta canvas invoke` for an action) to try it in the same turn.
 
 ## Agent tools
 
@@ -380,6 +509,7 @@ A dynamic text is asked for each prompt of each session; return null to add noth
   await Services.State.WriteJsonAsync(PluginStateScope.User, "notes", _notes, cancellationToken);
   ```
   `PluginStateScope.User` is one file for the user, in `~/.alta/plugin-data/`. `PluginStateScope.Project` is one file per project, in `<project>/.alta/plugin-data/`; it needs a project, so use it in a command or a tool, not when the plugin starts. Store public types with public properties. Do not put secrets in the source of a plugin.
+- **Tables.** For data that is queried or grows, `Services.Database` gives the plugin tables in the SQLite database of CodeAlta. Name every table with `Services.Database.TablePrefix`, create them in `MigrateAsync(version, (connection, from, to, token) => ...)`, which runs once per version, and use `ReadAsync` and `WriteAsync` (one short transaction, in turn with the other writers). Check `HasDatabase` first when the plugin may run in a host without one.
 - **Background work.** Start it with `Tasks.Run("name", async token => { ... })`, in `OnActivatedAsync`. CodeAlta cancels the token when the plugin is reloaded. Do not start an untracked `Task.Run`.
 - **Other commands of CodeAlta.** `await Services.Alta.InvokeAsync(["session", "list"])` runs an `alta` command; the result has `ExitCode` and `TranscriptJsonl`, its JSON lines.
 - **Logs.** With `using XenoAtom.Logging;`, `Logger.Info("...")` writes to the log of the application: Settings > Application Logs on the desktop, `~/.alta/logs/codealta.log` for the terminal.
@@ -411,6 +541,9 @@ Each folder under `samples/` is a complete plugin that the tests of CodeAlta bui
 | `hello-command` | A command |
 | `desktop-and-terminal` | One plugin for both applications: commands with a shortcut, an HTML dialog with actions, a status item, content above the prompt, a prompt picker |
 | `saved-data` | Data kept between runs with `Services.State` |
+| `canvas-checklist` | A tab that the plugin provides: a checklist of the application, of a project and of a session, ticked from the page, a command or an agent; buttons in the title bar and in the menu of a project |
+| `canvas-board` | A tab drawn by a script of the package folder: a React component with Blueprint tabs and menus, a chart, Markdown, links and `alta.host` |
+| `landing-card` | A card pinned on the landing page: a fragment, a status, two commands and a canvas |
 | `report-dialog` | A dialog with Markdown, a Mermaid diagram and highlighted code |
 | `agent-tool` | A tool the model calls |
 | `alta-command` | A command of the `alta` tool |

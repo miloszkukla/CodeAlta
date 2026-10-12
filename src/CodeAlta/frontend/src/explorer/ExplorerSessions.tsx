@@ -2,11 +2,13 @@ import { SubAgentBadge } from "../SessionReference";
 import type { WorkspaceSession } from "#neoastra";
 import { useContext, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AppIcon } from "../AppIcon";
+import { usePluginMenuEntries } from "../pluginButtons/pluginMenu";
 import { ProviderBrandsContext, ProviderIcon, useProviderBrand } from "../ProviderIcon";
-import { SessionTabMenu } from "../SessionTabMenu";
+import { SessionTabMenu, type SessionMenuEntry } from "../SessionTabMenu";
 import type { SessionHierarchyRow } from "../sessionHierarchy";
 import { isSessionContextKey, isSessionDeleteKey, type SessionAction } from "../sessionRowActions";
 import { plainTitle } from "../sessionTitle";
+import { providerHasRemoteControl } from "../remoteControl";
 import { useShellLanguage } from "../shellLanguage";
 import type { SessionListEntry } from "./sessionTree";
 
@@ -65,21 +67,28 @@ export function SubAgentDisclosure({ entry, onMore, onFewer }: { entry: Extract<
 /**
  * The sessions of an open scope of the Explorer that is not the selected one. A row opens its session, which
  * makes its scope the selected one; renaming and deleting do the same first, as they act on the selected session.
+ * The lines that plugins add to the menu of a row are those of that row: they are read and they act for its session
+ * and the project of its scope, and they select nothing. So do the lines the window adds for a row (`menuEntries`: the
+ * canvases about a session).
  */
-export function ExplorerSessions({ entries, global, more, extended, access, marks, onAction, deleteAsks = true, onMore, onFewer, tree }: {
+export function ExplorerSessions({ entries, global, projectId, more, extended, access, marks, onAction, menuEntries, deleteAsks = true, onMore, onFewer, tree }: {
   /** The sessions listed, and what stands for the sub-agents that are not. */
   entries: readonly SessionListEntry[];
   /** Whether the scope is the global sessions, and not a project. */
   global: boolean;
+  /** The project of the scope, which the lines of plugins in the menu of a row are asked about; null for the global sessions. */
+  projectId: string | null;
   /** How many more sessions the scope has than the ones listed. */
   more: number;
   /** Whether more rows than at first are shown. */
   extended: boolean;
   /** Whether a session can be renamed and deleted. */
-  access: (session: WorkspaceSession) => Readonly<{ rename: boolean; delete: boolean }>;
+  access: (session: WorkspaceSession) => Readonly<{ rename: boolean; delete: boolean; "remote-control"?: boolean }>;
   /** What follows the title of a row: its marks and when it was updated. */
   marks: (session: WorkspaceSession) => ReactNode;
   onAction: (session: WorkspaceSession, action: SessionAction) => void;
+  /** What the menu of a row has after its own lines and before those of plugins, for the session of that row. */
+  menuEntries?: (session: WorkspaceSession) => SessionMenuEntry[];
   /** Whether deleting a session asks first, which its menu says. */
   deleteAsks?: boolean;
   onMore: () => void;
@@ -88,8 +97,11 @@ export function ExplorerSessions({ entries, global, more, extended, access, mark
   tree: Readonly<{ toggle: (session: WorkspaceSession, collapsed: boolean) => void; more: (sessionId: string) => void; fewer: (sessionId: string) => void }>;
 }) {
   const { t } = useShellLanguage();
+  const brands = useContext(ProviderBrandsContext);
   const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const show = (id: string, anchor: HTMLElement | null) => setMenu(current => !anchor || current?.id === id ? null : { id, anchor });
+  // One menu is open at a time: its row is what plugins are asked about, whatever project and session are selected.
+  const pluginEntries = usePluginMenuEntries("SessionMenu", menu ? { projectId, sessionId: menu.id } : null);
   return <div className="session-rail"><div className="session-list">
     {entries.map(entry => {
       if (entry.kind === "more") return <SubAgentDisclosure key={`more:${entry.parentId}`} entry={entry}
@@ -127,7 +139,11 @@ export function ExplorerSessions({ entries, global, more, extended, access, mark
           items={[
             { key: "open", label: t("Open session"), icon: "open", onSelect: () => onAction(session, "open") },
             { key: "rename", label: t("Rename…"), icon: "edit", disabled: !allowed.rename, onSelect: () => onAction(session, "rename") },
+            ...(providerHasRemoteControl(brands.get(session.providerKey?.toLowerCase() ?? "")?.type)
+              ? [{ key: "remote-control", label: t("Remote Control…"), icon: "remote" as const, disabled: !allowed["remote-control"], onSelect: () => onAction(session, "remote-control") }] : []),
             { key: "delete", label: deleteAsks ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true, disabled: !allowed.delete, onSelect: () => onAction(session, "delete") },
+            ...(menuEntries?.(session) ?? []),
+            ...pluginEntries,
           ]} />}
       </div>;
     })}

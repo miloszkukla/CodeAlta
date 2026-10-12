@@ -1,4 +1,4 @@
-import { Button, Classes, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext } from "@blueprintjs/core";
+import { Button, Classes, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
 import { connect, onDiagnostic } from "@neoastra/client";
 import { rpcFailureCode } from "./rpcDiagnostics";
 import { StrictMode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ContextType, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
@@ -16,10 +16,10 @@ import { CloseWindowDialog } from "./CloseWindowDialog";
 import { closeBehavior, entryAddedGuide, entryAddedNotice, type CloseBehavior } from "./desktopShell";
 import { EntryAddedDialog } from "./EntryAddedDialog";
 import { showToast } from "./appToaster";
-import { availableUpdate, installedNotice, updateCheckInterval, updateToAnnounce, UpdateNotice } from "./UpdateNotice";
+import { availableUpdate, installedNotice, updateCheckInterval, updateToAnnounce, updateNotification, UpdateToaster, type AvailableUpdate } from "./UpdateNotice";
 import {
   boot, configuration, applicationLogs, modelCatalog, reminder, workspace as workspaceApi, spaces as spacesApi, sessionDisplay, sessionRuntimeState, sessionPermissions, sessionOperations,
-  sessionAsks, sessionNotes, sessionPluginEvents, projectFiles, projectGit, promptImages, toolCalls, composerStatus, pluginUi, sessionUserInput, type BootStatus,
+  sessionAsks, sessionNotes, sessionPluginEvents, projectFiles, projectGit, promptImages, toolCalls, composerStatus, pluginUi, sessionUserInput, type BootStatus, type CanvasItem, canvases as canvasesApi, documentation as documentationApi, plugins as pluginsApi,
   type ReminderListRequest,
   type ReminderListResponse,
   type ReminderDetailRequest,
@@ -46,7 +46,7 @@ import { createRuntimeObservations, maximumRuntimeRows, runtimeTarget } from "./
 import { archiveScopeCurrent, createProjectArchive, type ArchiveScope } from "./projectArchive";
 import { browserActivation } from "./sessionBrowser";
 import { closeSessionTab, emptySessionTabs, openSessionTab, persistSessionTabs, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionTabsKey, tabKey, type SessionTab, type SessionTabs as SessionTabsState } from "./sessionTabs";
-import { activateFileTab, automationsTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, cycleTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, type FileTab, type FileTabs, type TabKind, type TabPosition } from "./fileTabs";
+import { activateFileTab, automationsTab, canvasTab, canvasesTab, documentationTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, cycleTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, type FileTab, type FileTabs, type TabKind, type TabPosition } from "./fileTabs";
 import { createFileEditors } from "./editor/fileEditors";
 import { adoptLegacyFiles, editorStorageKey } from "./editor/editorWorkbench";
 import { OpenFileDialog } from "./editor/OpenFileDialog";
@@ -118,9 +118,10 @@ import { ConfirmPopover } from "./ConfirmPopover";
 import { RenamePopover } from "./RenamePopover";
 import { createProjectRename, projectNameVisible, projectRenameMessage, projectRenameSelectionCurrent, type ProjectNameTarget } from "./projectRename";
 import { sessionHierarchy } from "./sessionHierarchy";
-import { SessionTabMenu } from "./SessionTabMenu";
+import type { SessionMenuEntry } from "./SessionTabMenu";
 import { plainTitle } from "./sessionTitle";
 import { isSessionContextKey, isSessionDeleteKey, restoreSessionMenuFocus, sessionActionAccess, type SessionAction, type SessionMenuTarget } from "./sessionRowActions";
+import { providerHasRemoteControl, type RemoteControlOpenRequest } from "./remoteControl";
 import { projectRailProjection } from "./explorer/projectRail";
 import { ProjectRailRows } from "./explorer/ProjectRailRows";
 import { createTerminalWorkspace } from "./terminal/terminalWorkspace";
@@ -154,15 +155,22 @@ import { collapseAllScopes, emptyProjectTree, expandScope, globalScope, isCollap
 import { defaultIdeWidth, maximumIdeWidth, minimumIdeWidth, parseIdeWidth, persistIdeWidth, resizeIdeWidth } from "./ideWidth";
 import { focusVisibleProject, projectRailVisible, restoreProjectRailFocus } from "./explorer/projectRailVisibility";
 import { nextTheme, themeLabel, useWindowPreferences } from "./windowPreferences";
-import { themeIcons } from "./GeneralSettings";
+import { AppearanceSettings, themeIcons } from "./AppearanceSettings";
+import { StorageSettings } from "./storage/StorageSettings";
+import { useStorageMaintenance } from "./storage/useStorageMaintenance";
+import { storage } from "#neoastra";
 import { GeneralSettings } from "./GeneralSettings";
 import { createHostLiveness, hostPingInterval, hostPingTimeout } from "./hostLiveness";
+import { collectSessionRetention, createSessionRetention } from "./sessionRetention";
+import { publishSessionRetention, watchSessionRetention } from "./sessionRetentionRpc";
+import { SessionRetentionGate } from "./SessionRetentionGate";
 import { reloadsAfterClose, rpcSessionClosed, sessionRecoveryKey } from "./sessionRecovery";
 import { installKeyboardClickGuard } from "./keyboardClickGuard";
 import { closeApplicationWindow, logoUrl, useWindowTitleBar, WindowBrand, WindowControls } from "./windowChrome";
 import { WindowZoom, zoomWindow } from "./WindowZoom";
 import { createPluginEventsRead } from "./pluginEvents";
 import { ProjectContext } from "./ProjectContext";
+import { WorktreeManager } from "./worktrees/WorktreeManager";
 import { WorktreeSettings } from "./worktrees/WorktreeSettings";
 import { McpHostSettings } from "./mcpHost/McpHostSettings";
 import { createSpacesHub } from "./spaces/spacesHub";
@@ -177,7 +185,7 @@ import { ShellLanguageContext, useLanguagePreference, useShellLanguage } from ".
 import { workflowNotice, type WorkflowNotice } from "./workflowNotice";
 import { translate, type MessageKey } from "./localization";
 import { ApplicationLogsPanel } from "./ApplicationLogsPanel";
-import { AboutSettings } from "./AboutDialog";
+import { aboutFacts, AboutSettings } from "./AboutDialog";
 import type { ProjectDetailsContext } from "./ProjectDetailsEntry";
 import { createApplicationLogClearActions } from "./applicationLogClear";
 import { SessionInfoDialog, type SessionInfoLifetime } from "./SessionInfoDialog";
@@ -185,10 +193,12 @@ import { selectedSessionInfoAvailable, selectedSessionInfoSelection, sessionInfo
 import { GlobalSearch, type SearchChoice, type SearchStart } from "./search/GlobalSearch";
 import { PluginUiHost } from "./PluginUiHost";
 import { PluginRegionSlot } from "./PluginRegions";
-import { askPluginComposer, noPluginContributions, pluginCommandAvailable, pluginContributions, pluginKeymap, PluginUiContext, resolvePluginKey,
+import { askPluginComposer, noPluginContributions, pluginCommandAvailable, pluginContributions, pluginKeymap, PluginPaneContext, PluginUiContext, resolvePluginKey,
   findPluginCommand, type PluginComposerRequest, type PluginContributionsView, type PluginPane, type PluginUiValue, pluginsChangedEvent } from "./pluginUi";
 import { CommandHelp } from "./CommandHelp";
-import { resolveCommandKey, type CommandId } from "./commandRegistry";
+import { commandDefinitions, resolveCommandKey, type CommandId } from "./commandRegistry";
+import { landingCanvasId, landingPluginKey, LandingShellContext } from "./landing/landingShell";
+import { useLandingAtStartup, useLandingShell } from "./landing/landingWindow";
 import { createPaletteFocusRestoration } from "./paletteActions";
 import "normalize.css";
 import "@blueprintjs/core/lib/css/blueprint.css";
@@ -200,10 +210,29 @@ import "./explorer/explorer.css";
 import "./terminal/terminal.css";
 import "./automations/automations.css";
 import "./workItems/workItems.css";
+import "./charts/charts.css";
+// The Statistics canvas is a module the application loads when a tab shows it, and a module brings no stylesheet with it: the sheet is part of the page.
+import "./statistics/statistics.css";
 import "./issues/issues.css";
 import "./worktrees/worktrees.css";
 import "./mcpHost/mcpHost.css";
 import "./spaces/spaces.css";
+import "./canvases/canvases.css";
+import "./landing/landing.css";
+import "./documentation/documentation.css";
+import { DocumentationPanel } from "./documentation/DocumentationPanel";
+import { createDocumentationHub } from "./documentation/documentationHub";
+import "./pluginButtons/pluginButtons.css";
+import { CanvasPanel } from "./canvases/CanvasPanel";
+import { PluginHostBridgeContext, type PluginHostBridge } from "./pluginScript/hostBridge";
+import { createCanvasHub, type CanvasClosedInstance, type CanvasOpenRequest } from "./canvases/canvasHub";
+import { createCanvasInstances } from "./canvases/canvasInstances";
+import { CanvasesPanel } from "./canvases/CanvasesPanel";
+import { addCanvasTabToSpace, bringCanvasTab, canvasMenuItems, canvasRequestSpace, canvasStatusKey, canvasTabOf, closedCanvasTab, defaultCanvasTarget, newCanvasPrompt, removeCanvasTabFromSpace, sessionCanvasMenuEntries, withCanvasStatus, type CanvasScopeProject, type CanvasSelection, type CanvasTarget } from "./canvases/canvasPages";
+import { createCanvasPluginControl, type CanvasPluginControl } from "./canvases/canvasPlugin";
+import { PluginButtons } from "./pluginButtons/PluginButtons";
+import { SessionRowMenu } from "./pluginButtons/pluginMenu";
+import { PluginButtonsActiveContext, PluginButtonsContext, createHiddenButtons, type PluginButtonContext, type PluginButtonView, type PluginButtonsHost } from "./pluginButtons/pluginButtonModel";
 import { dismissDialogsOnOutsidePress, modalDialogOpen } from "./modalDialogs";
 
 type TimelineCommand = Readonly<{ sessionId: string; projectId: string | null; epoch: string | null;
@@ -211,7 +240,7 @@ type TimelineCommand = Readonly<{ sessionId: string; projectId: string | null; e
   latestReady: () => boolean; latest: () => void; cancelLatest: () => void }>;
 
 const demoMode = import.meta.env.VITE_DEMO_MODE === "true";
-type View = "workspace" | "appearance" | "spaces" | "providers" | "models" | "prompts" | "mcp" | "logs" | "skills" | "plugins" | "about" | "config" | "worktrees" | "workItems" | "pullRequests" | "mcpHost" | "permissions";
+type View = "workspace" | "appearance" | "general" | "spaces" | "providers" | "models" | "prompts" | "mcp" | "logs" | "skills" | "plugins" | "about" | "config" | "worktrees" | "workItems" | "pullRequests" | "mcpHost" | "permissions" | "storage";
 type SettingsSection = Exclude<View, "workspace">;
 
 function App() {
@@ -223,6 +252,10 @@ function App() {
   // whole, and the window is given what the shown space has of it, so that everything it lists and opens
   // (the Explorer, the tabs, the search, the work items) is the space's.
   const [spacesHub] = useState(() => createSpacesHub(spacesApi));
+  // The tabs that plugins provide: what they declare, what they ask of the window, and what they push to their tabs.
+  const [canvasHub] = useState(() => createCanvasHub(canvasesApi));
+  // The buttons of plugins that the user hid are a view state of this window, as its open tabs are.
+  const [hiddenPluginButtons] = useState(() => createHiddenButtons(typeof localStorage === "undefined" ? null : localStorage));
   const spacesState = useSyncExternalStore(spacesHub.subscribe, spacesHub.getSnapshot);
   const [spaceId, writeSpaceId] = useState(() => restoreShownSpace(() => localStorage.getItem(shownSpaceKey)));
   const shownSpace = useRef(spaceId);
@@ -305,8 +338,29 @@ function App() {
   }, []);
   const [projectId, writeProjectId] = useState<string | null>(null);
   const [sessionId, writeSessionId] = useState<string | null>(null);
+  const [submissions] = useState(() => createOwnedSubmissions(sessionOperations.send, sessionOperations.abort));
+  // Read ALL persisted spaces before presentation restoration can reconcile or overwrite any of them.
+  const [retention] = useState(() => createSessionRetention(publishSessionRetention,
+    () => collectSessionRetention(() => localStorage, submissions.imageDrafts.retentionKeys())));
+  useSyncExternalStore(retention.subscribe, retention.getSnapshot);
+  const [retentionLifetime, setRetentionLifetime] = useState<string | null>(null);
   const [restoredTabs] = useState(() => restoreSessionTabs(() => localStorage.getItem(spaceStorageKey(sessionTabsKey, spaceId))));
-  const [tabs, setTabs] = useState(restoredTabs ?? emptySessionTabs);
+  const [tabs, writeTabs] = useState(emptySessionTabs);
+  const retentionNavigation = useRef(0);
+  // All shell routes, including recovery callbacks, use these admission boundaries. A newer navigation
+  // invalidates an older held acknowledgement; a catalog/host/lifetime change cannot revive it either.
+  function protectNavigation(ids: readonly string[], expose: () => void): boolean {
+    const generation = ++retentionNavigation.current;
+    const epoch = currentHostEpoch.current;
+    if (!currentHostAvailable.current) { if (status && !status.hostAvailable) { expose(); return true; } return false; }
+    if (!epoch || hostSilent || !creationAlive.current) return false;
+    if (ids.every(id => retention.hasClaim(epoch, id))) { expose(); return true; }
+    const revision = browserRevision.current, catalog = currentSnapshot.current;
+    void retention.admit(epoch, ids, () => generation === retentionNavigation.current && creationAlive.current
+      && currentHostEpoch.current === epoch && browserRevision.current === revision && currentSnapshot.current === catalog, expose);
+    return false;
+  }
+  function setTabs(next: SessionTabsState) { protectNavigation(next.open.map(tab => tab.sessionId), () => writeTabs(next)); }
   const [tabsReady, setTabsReady] = useState(false);
   // File editor tabs share the strip with the sessions. An active file is shown over the session selection,
   // which stays as it is; selecting a session, a project or the new-session tab leaves the file.
@@ -353,7 +407,11 @@ function App() {
   }
   const tabFocusPending = useRef(false);
   function setProjectId(value: string | null) { advanceBrowserRevision(); invalidateCreation(); writeProjectId(value); activateFile(null); }
-  function setSessionId(value: string | null) { advanceBrowserRevision(); invalidateCreation(); writeSessionId(value); activateFile(null); }
+  function setSessionId(value: string | null) {
+    protectNavigation(value ? [value] : [], () => {
+      advanceBrowserRevision(); invalidateCreation(); selectedSessionId.current = value; writeSessionId(value); activateFile(null);
+    });
+  }
   const [composerHeights, setComposerHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [view, setView] = useState<View>("workspace");
   const currentView = useRef<View>(view);
@@ -435,13 +493,16 @@ function App() {
     fewer: (id: string) => setSubAgentExtra(id, 0),
   };
   const [notesVisible, setNotesVisible] = useState(true);
-  const [dialog, writeDialog] = useState<"project" | "help" | "sessions" | "reminders" | "file" | null>(null);
+  const [dialog, writeDialog] = useState<"project" | "help" | "sessions" | "reminders" | "file" | "worktrees" | null>(null);
+  // The project whose git worktrees the window of the worktrees shows; it lasts as long as that window.
+  const [worktreesProject, setWorktreesProject] = useState<Readonly<{ id: string; name: string; path: string }> | null>(null);
   // The folder chosen with "+" that the Open project window opens on; it lasts as long as that window.
   const [projectFolder, setProjectFolder] = useState<string | null>(null);
   const addingFolder = useRef(false);
   function setDialog(value: typeof dialog) {
     batchDeletion.invalidate(); invalidateCreation(); writeDialog(value);
     if (value !== "project") setProjectFolder(null);
+    if (value !== "worktrees") setWorktreesProject(null);
   }
   const helpOrigin = useRef<{ element: HTMLElement | null; view: View; sessionId: string | null; scope: string | null } | null>(null);
   // The search of the window: where it starts while it is open, and what was chosen in it, which runs once it has closed.
@@ -465,6 +526,7 @@ function App() {
     void connect().then(connection => {
       if (lifetime.signal.aborted) return;
       const closed = () => {
+        retention.invalidate();
         console.warn("[CodeAlta RPC] connection closed; inspect receipts before any explicit retry. No automatic replay.", { reason: connection.closeReason ?? null });
         // The host closed this document's session and nothing answers any more: only a reload opens a new one.
         if (connection.closeReason !== rpcSessionClosed) return;
@@ -476,10 +538,9 @@ function App() {
       };
       if (connection.closed.aborted) closed();
       else connection.closed.addEventListener("abort", closed, { once: true, signal: lifetime.signal });
-    }).catch(error => { if (!lifetime.signal.aborted) console.warn("[CodeAlta RPC] connection unavailable", { code: rpcFailureCode(error) }); });
+    }).catch(error => { if (!lifetime.signal.aborted) { retention.invalidate(); console.warn("[CodeAlta RPC] connection unavailable", { code: rpcFailureCode(error) }); } });
     return () => { lifetime.abort(); unsubscribe(); };
   }, []);
-  const [submissions] = useState(() => createOwnedSubmissions(sessionOperations.send, sessionOperations.abort));
   const [timelineImages] = useState(() => createTimelineImageCache(promptImages.read));
   const [toolRecords] = useState(() => ({ records: createToolCallCache(toolCalls.read), outputs: createToolOutputStore(toolCalls.observe) }));
   const reminderCapability = useRef<ReturnType<typeof createMutationCapability> | undefined>(undefined);
@@ -669,6 +730,38 @@ function App() {
   // The spaces are read once the host answered, and again each time it says they changed.
   const spacesEpoch = status?.hostAvailable ? status.hostEpoch ?? null : null;
   useEffect(() => {
+    retention.invalidate();
+    setRetentionLifetime(null);
+    if (!spacesEpoch || hostSilent) { retention.invalidate(); return; }
+    const lifetime = new AbortController();
+    void (async () => {
+      try {
+        for await (const reply of await watchSessionRetention({ expectedEpoch: spacesEpoch, pageId: retention.pageId }, lifetime.signal)) {
+          if (lifetime.signal.aborted || !reply.accepted) break;
+          // Keep reading the lifetime while publication is held: stream closure must revoke the
+          // owner immediately, not wait for that unrelated RPC to settle and expose stale work.
+          void retention.connect(spacesEpoch).then(accepted => {
+            if (accepted && !lifetime.signal.aborted) setRetentionLifetime(spacesEpoch);
+          });
+        }
+      } catch { /* An unknown transport lifetime cannot authorize restoration or further edits. */ }
+      finally {
+        if (!lifetime.signal.aborted) { lifetime.abort(); retention.invalidate(); setRetentionLifetime(null); }
+      }
+    })();
+    const refresh = () => { void retention.publish(spacesEpoch); };
+    // Native window registration owns disconnect safety; an unload RPC is never a release.
+    const leaving = () => { lifetime.abort(); retention.invalidate(); setRetentionLifetime(null); };
+    window.addEventListener("storage", refresh);
+    window.addEventListener("pagehide", leaving);
+    const unsubscribeImages = submissions.imageDrafts.subscribe(refresh);
+    const unsubscribeDrafts = draftIndicators.subscribe(refresh);
+    return () => {
+      window.removeEventListener("storage", refresh); window.removeEventListener("pagehide", leaving);
+      unsubscribeImages(); unsubscribeDrafts(); lifetime.abort(); retention.invalidate();
+    };
+  }, [retention, spacesEpoch, hostSilent, submissions, draftIndicators]);
+  useEffect(() => {
     if (spacesEpoch) return spacesHub.connect(spacesEpoch);
     if (hostAnswered) spacesHub.unavailable();
     return undefined;
@@ -712,29 +805,35 @@ function App() {
         }
       }
     } catch { /* Storage that cannot be read keeps what it has. */ }
-    for (const id of [...spaceTabs.current.keys()]) if (!spacesState.spaces.some(space => space.id === id)) { spaceTabs.current.delete(id); spaceLayouts.current.delete(id); }
+    for (const id of [...spaceTabs.current.keys()]) if (!spacesState.spaces.some(space => space.id === id)) { spaceTabs.current.delete(id); spaceLayouts.current.delete(id); void canvasHub.closeSpace(id); }
   }, [spacesState.loaded, spacesState.available, spacesState.spaces, spaceId, tabsReady]);
   useEffect(() => {
-    if (!snapshot || initialSelectionMade.current) return;
-    initialSelectionMade.current = true;
-    setTabsReady(true);
-    try {
-      if (restoredTabs) {
-        applyTabState(reconcileSessionTabs(restoredTabs, snapshot));
-        return;
-      }
-      const firstSession = snapshot.sessions[0];
-      if (!firstSession) return;
-      const project = snapshot.projects.find(value => value.path === sessionScopePath(firstSession));
-      selectedScope.current = project?.id ?? null;
-      setProjectId(project?.id ?? null);
-      setSessionId(firstSession.id);
-      selectedSessionId.current = firstSession.id;
-    } finally {
-      // After the session selection above, which leaves any file: the restored file tab stays active.
+    if (!snapshot || !status || hostSilent || status.hostAvailable && (!spacesEpoch || retentionLifetime !== spacesEpoch)) return;
+    let current = true;
+    const initial = !initialSelectionMade.current;
+    // Initial restoration is the mount-time intent, not a new intent when its prerequisites finally
+    // answer. A row/space selection made even before this effect first runs must win over saved state.
+    const navigation = initial ? 0 : retentionNavigation.current, revision = browserRevision.current;
+    const first = snapshot.sessions[0];
+    const next = initial ? restoredTabs ? reconcileSessionTabs(restoredTabs, snapshot)
+      : first ? openSessionTab(emptySessionTabs(), { sessionId: first.id,
+        projectId: snapshot.projects.find(project => project.path === sessionScopePath(first))?.id ?? null, path: sessionScopePath(first) })
+        : emptySessionTabs() : tabs;
+    const expose = () => {
+      if (!initial) return;
+      initialSelectionMade.current = true;
+      setTabsReady(true);
+      // Restoration is allowed to finish protection after the user navigates, but never to undo that
+      // newer selection/settings action merely because its original acknowledgement arrived late.
+      if (navigation !== retentionNavigation.current || revision !== browserRevision.current) return;
+      applyTabState(next);
       if (restoredFileTabs) setFileTabs(reconcileFileTabs(restoredFileTabs, snapshot));
-    }
-  }, [snapshot]);
+    };
+    if (spacesEpoch) void retention.restore(spacesEpoch, next.open.map(tab => tab.sessionId),
+      () => current && creationAlive.current && snapshot === currentSnapshot.current, expose);
+    else expose();
+    return () => { current = false; };
+  }, [snapshot, spacesEpoch, hostSilent, retentionLifetime]);
 
   useEffect(() => {
     if (!snapshot || !tabsReady) return;
@@ -770,11 +869,14 @@ function App() {
   }, [projectId, tabsReady]);
 
   function applyTabState(next: SessionTabsState) {
-    setTabs(next);
+    protectNavigation(next.open.map(tab => tab.sessionId), () => applyAdmittedTabState(next));
+  }
+  function applyAdmittedTabState(next: SessionTabsState) {
+    writeTabs(next);
     const target = next.active;
     setMenuTarget(null);
     if (target && selectedScope.current !== target.projectId) selectProject(target.projectId, target.sessionId);
-    else { selectedSessionId.current = target?.sessionId ?? null; setSessionId(target?.sessionId ?? null); }
+    else setSessionId(target?.sessionId ?? null);
   }
   function selectSessionTab(tab: SessionTab) {
     if (!snapshot || snapshot !== currentSnapshot.current || !resolveSessionTab(snapshot, tab)) return;
@@ -801,6 +903,15 @@ function App() {
    * and the window asks what to do with them).
    */
   function showSpace(id: string, target?: SpaceTarget, discard = false): boolean {
+    const next = findSpace(spacesHub.getSnapshot().spaces, id).id;
+    const entering = spaceTabs.current.get(next)?.tabs ?? restoreSessionTabs(() => localStorage.getItem(spaceStorageKey(sessionTabsKey, next)));
+    const ids = entering?.open.map(tab => tab.sessionId) ?? [];
+    if (target?.sessionId) ids.push(target.sessionId);
+    let shown = false;
+    protectNavigation(ids, () => { shown = showAdmittedSpace(id, target, discard); });
+    return shown;
+  }
+  function showAdmittedSpace(id: string, target?: SpaceTarget, discard = false): boolean {
     const known = spacesHub.getSnapshot().spaces;
     const next = findSpace(known, id).id;
     if (next === shownSpace.current) {
@@ -863,9 +974,10 @@ function App() {
         if (fresh.configured) publishWorkspaceState({ kind: "ready", snapshot: fresh });
       } catch { /* The space is shown all the same: its Explorer has the session once it is listed. */ }
     }
-    showSpace(id, catalog.current?.sessions.some(session => session.id === target.sessionId) ? target : undefined);
+    showSpaceLatest.current(id, catalog.current?.sessions.some(session => session.id === target.sessionId) ? target : undefined);
     focusPromptSoon();
   }
+  const openSpaceSessionLatest = useRef(openSpaceSession); openSpaceSessionLatest.current = openSpaceSession;
   // A project that another space has joins the one shown, and is selected there.
   async function joinShownSpace(id: string) {
     const outcome = await spacesHub.assign(id, [shownSpace.current]);
@@ -891,7 +1003,7 @@ function App() {
       if (said.sessions.has(call.sessionId)) continue;
       showToast({ intent: "warning", icon: "help", timeout: 12_000,
         message: translate(shownLocale.current, "{title} waits for you in {space}", { title: call.title || translate(shownLocale.current, "A session"), space: call.space.name }),
-        action: { text: translate(shownLocale.current, "Show"), onClick: () => void openSpaceSession(call.space.id, call) } });
+        action: { text: translate(shownLocale.current, "Show"), onClick: () => void openSpaceSessionLatest.current(call.space.id, call) } });
     }
   }, [calls, spaceId]);
   // The sessions that wait for the user (a question, a command to allow, a form): marked in the Explorer and on their
@@ -1007,11 +1119,133 @@ function App() {
     })();
     return () => abort.abort();
   }, [status?.hostEpoch]);
+  // The canvases that plugins provide. The status each gave its tab is shown beside its title; the instance each tab shows is
+  // kept so that closing the tab closes it (a tab that is only taken out of the page, with its space, stays open).
+  const [canvasStatuses, setCanvasStatuses] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const canvasTabsOf = useRef<(space: string) => readonly FileTab[]>(() => []);
+  canvasTabsOf.current = space => space === shownSpace.current ? fileTabs.open : spaceTabs.current.get(space)?.files.open ?? [];
+  const [canvasInstances] = useState(() => createCanvasInstances(canvasHub, space => canvasTabsOf.current(space)));
+  const changeCanvasLook = useCallback((tab: FileTab, space: string, look: Readonly<{ title?: string; status?: string | null; icon?: string; plugin?: string }>) => {
+    if (look.title !== undefined || look.icon !== undefined || look.plugin !== undefined) setFileTabs(state => refreshCanvasTab(state, tab, { title: look.title, icon: look.icon, plugin: look.plugin }));
+    // The same canvas in another space has an instance of its own: the status is the one of the tab of this space.
+    if (look.status !== undefined) setCanvasStatuses(current => withCanvasStatus(current, tab, space, look.status ?? null));
+  }, []);
+  // What a tab that shows a plugin that is not running can do: its folder is known from the tab.
+  const canvasControls = useRef(new Map<string, CanvasPluginControl | null>());
+  const canvasControl = (tab: FileTab) => {
+    const key = `${pluginEpoch}\n${tab.plugin ?? ""}`;
+    if (!canvasControls.current.has(key)) canvasControls.current.set(key, createCanvasPluginControl(pluginsApi, pluginEpoch, tab.plugin));
+    return canvasControls.current.get(key) ?? null;
+  };
+  // A plugin asks for a tab: it opens in the space the window shows, or joins the tabs of the space it names without moving the window.
+  function openCanvasRequest(request: CanvasOpenRequest) {
+    const full = catalog.current ?? currentSnapshot.current;
+    if (!full) return;
+    const session = request.sessionId ? full.sessions.find(candidate => candidate.id === request.sessionId) : undefined;
+    const projectId = request.projectId ?? (session?.scopeKind === "project" ? session.projectId : null);
+    const project = projectId ? full.projects.find(candidate => candidate.id === projectId && !candidate.archived) : undefined;
+    if (projectId && !project) return;
+    // The space the plugin names when the window has it and it shows the project; else the space that is shown, when it does.
+    const space = canvasRequestSpace(spacesHub.getSnapshot().spaces, request.spaceId, shownSpace.current, projectId);
+    if (!space) return;
+    const tab = canvasTab({ pluginKey: request.pluginKey, canvasId: request.canvasId, project: project ? { id: project.id, path: project.path } : null, sessionId: request.sessionId, key: request.key },
+      { title: request.title, icon: request.icon, plugin: request.plugin });
+    const keep = (value: FileTab) => fileEditors.dirty(fileTabKey(value));
+    if (space === shownSpace.current) { setFileTabs(state => bringCanvasTab(state, tab, request.focus, keep)); return; }
+    // Another space: its tabs, in memory when the window left it in this run and in storage otherwise. The window stays where it is.
+    const kept = spaceTabs.current.get(space);
+    const next = addCanvasTabToSpace({ kept: kept?.files, read: () => localStorage.getItem(spaceStorageKey(fileTabsKey, space)),
+      write: value => localStorage.setItem(spaceStorageKey(fileTabsKey, space), value), closed: removed => canvasInstances.closed(removed, space) }, tab, request.focus, keep);
+    if (kept) spaceTabs.current.set(space, { ...kept, files: next });
+  }
+  // A plugin closed an instance that no tab listened to: its tab goes with it, wherever it is. The tab of a space that is not shown is
+  // taken out of the tabs of that space, in memory when the window left it in this run and in storage otherwise.
+  function closeCanvasRequest(closed: CanvasClosedInstance) {
+    const tab = closedCanvasTab(closed), space = closed.spaceId ?? shownSpace.current;
+    if (space !== shownSpace.current) {
+      const kept = spaceTabs.current.get(space);
+      const next = removeCanvasTabFromSpace({ kept: kept?.files, read: () => localStorage.getItem(spaceStorageKey(fileTabsKey, space)),
+        write: value => localStorage.setItem(spaceStorageKey(fileTabsKey, space), value) }, tab);
+      if (kept && next) spaceTabs.current.set(space, { ...kept, files: next });
+      return;
+    }
+    // In the space that is shown the tab asked for its instance and has no answer yet, or has not asked.
+    const open = fileTabs.open.find(value => sameFileTab(value, tab));
+    if (open) closeFile(open, true);
+    // The tabs of a space that was just shown are not drawn yet: the tab leaves them all the same.
+    else setFileTabs(state => { const late = state.open.find(value => sameFileTab(value, tab)); return late ? closeFileTab(state, late) : state; });
+  }
+  // The canvases the plugins declare now, read again whenever the plugins change.
+  const canvasCatalog = useSyncExternalStore(canvasHub.subscribeCatalog, canvasHub.getCatalog);
+  // Opens the tab of a canvas in the space that is shown: one tab for each canvas, project, session and key.
+  function openCanvas(item: CanvasItem, target: CanvasTarget) {
+    if (!owned) return;
+    openFile(canvasTabOf(item, target));
+  }
+  // What the menu of a session row offers of the plugins: their canvases about a session, a few lines and then the page of the canvases.
+  // `scopeProject` is the project of the scope the row is listed under: the selected one, or the one of an open scope that is not
+  // selected, whose sessions never borrow the project in front.
+  function sessionCanvasEntries(session: WorkspaceSession, scopeProject: CanvasScopeProject | null | undefined): SessionMenuEntry[] {
+    return sessionCanvasMenuEntries(owned ? canvasCatalog : [], session, scopeProject, {
+      label: title => t("Open {title}", { title }), more: t("More…"),
+      open: (item, target) => { dismissSessionMenu(false); openCanvas(item, target); },
+      openPage: () => { dismissSessionMenu(false); openFile(canvasesTab); },
+    });
+  }
+  // Opens a canvas for what is selected: the search, the palette and the menus of rows do not ask which project.
+  function openCanvasHere(item: CanvasItem) {
+    const target = defaultCanvasTarget(item, canvasSelection);
+    if (target) openCanvas(item, target);
+  }
+  // Asks an agent for a canvas: the new-session prompt of the project in front holds the request, which the user completes and sends.
+  function newCanvas() {
+    const project = canvasSelection.project;
+    if (!owned || !project) return;
+    const scope = `local-draft:${JSON.stringify(project.id)}`, key = `codealta.desktop.localPrompt.${JSON.stringify(project.id)}`;
+    // What is already written there belongs to the user: it is shown, not replaced.
+    if (!localDrafts.get(scope, () => restoreDraft(() => localStorage.getItem(key), scope)).text.trim()) {
+      localDrafts.edit(scope, newCanvasPrompt);
+      persistDraft((_key, value) => localStorage.setItem(key, value), () => localStorage.removeItem(key), scope, newCanvasPrompt);
+    }
+    selectProject(project.id);
+    focusPromptSoon();
+  }
+  // The sessions a canvas of a session can be opened for: the ones of the space that is shown, the ones used last first.
+  const canvasSessions = useMemo(() => [...(snapshot?.sessions ?? [])].sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt)).slice(0, 200)
+    .map(session => { const project = session.scopeKind === "project" ? snapshot?.projects.find(value => value.id === session.projectId && !value.archived) : undefined;
+      return { id: session.id, title: plainTitle(session.title), project: project ? { id: project.id, path: project.path } : null, projectName: project?.name ?? null }; }), [snapshot]);
+  const canvasProjects = useMemo(() => (snapshot?.projects ?? []).filter(value => !value.archived).map(value => ({ id: value.id, path: value.path, name: value.name })), [snapshot]);
+  const openCanvasLatest = useRef(openCanvasRequest); openCanvasLatest.current = openCanvasRequest;
+  const closeCanvasLatest = useRef(closeCanvasRequest); closeCanvasLatest.current = closeCanvasRequest;
+  // What the script of a plugin asks of the shell (`alta.host`): another canvas, and the changes of a project.
+  const pluginHostBridge = useMemo<PluginHostBridge>(() => ({
+    openCanvas: request => {
+      const declared = canvasHub.getCatalog().find(item => item.pluginKey === request.pluginKey && item.id === request.canvasId);
+      if (!declared) return;
+      openCanvasLatest.current({ ...request, spaceId: shownSpace.current, plugin: declared.package, focus: true, title: declared.title, icon: declared.icon });
+    },
+    showChanges: projectId => {
+      const project = projectId ? (catalog.current ?? currentSnapshot.current)?.projects.find(candidate => candidate.id === projectId && !candidate.archived) : undefined;
+      if (project) showChangesLatest.current({ id: project.id, path: project.path });
+    },
+    openDocumentation: (page, anchor) => openDocumentationLatest.current(page, anchor),
+  }), [canvasHub]);
+  useEffect(() => {
+    if (!tabsReady) return;
+    canvasHub.onOpenRequest(request => openCanvasLatest.current(request), closed => closeCanvasLatest.current(closed));
+    return () => canvasHub.onOpenRequest(null);
+  }, [canvasHub, tabsReady]);
   function closeFile(tab: FileTab, discard = false) {
     if (!discard && fileEditors.dirty(fileTabKey(tab))) { activateFile(tab); setFileClosing({ tab, busy: false }); return; }
     setFileClosing(null);
     // What was asked of a closed editor is not asked again when it is reopened.
     if (isEditorTab(tab)) setEditorRequests(current => { const next = new Map(current); next.delete(tab.projectId); return next; });
+    if (isCanvasTab(tab)) {
+      // The tab is closed, not only taken out of the page: the instance closes and the plugin lets go of what it held for it.
+      const space = shownSpace.current;
+      canvasInstances.closed(tab, space);
+      setCanvasStatuses(current => withCanvasStatus(current, tab, space, null));
+    }
     closedTabKinds.current = [...closedTabKinds.current, "file" as const].slice(-64);
     tabFocusPending.current = true;
     setFileTabs(state => closeFileTab(state, tab));
@@ -1026,6 +1260,7 @@ function App() {
     setExiting(current => current?.busy ? current : { tabs: unsaved, busy: false });
   }
   const requestExit = useRef(exitApplication);
+  const nativeCloseTab = useRef<() => void>(() => {});
   requestExit.current = exitApplication;
   async function saveAllAndExit(unsaved: FileTab[]) {
     setExiting({ tabs: unsaved, busy: true });
@@ -1059,7 +1294,9 @@ function App() {
   // application stays open, or in the notification area, for days. A newer version is announced once, with the
   // command that installs it; Settings > About keeps the result.
   const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateResponse | null>(null);
-  const announcedUpdate = useRef<string | null>(null);
+  const [updateNotice, setUpdateNotice] = useState<ToastProps | null>(null);
+  const announcedUpdates = useRef(new Set<string>());
+  const pendingUpdate = useRef<AvailableUpdate | null>(null);
   const updateChecked = useRef(false);
   // Update and restart: the host hands the update to a helper and exits as it does for Exit. An exit the
   // user cancels (unsaved files, running sessions) calls the update off.
@@ -1079,6 +1316,12 @@ function App() {
     void appUpdate.cancelInstallation({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The helper gives up by itself after its wait. */ });
   }
   function openReleaseNotes() { void appUpdate.openReleaseNotes({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The address is in the toast's command line. */ }); }
+  function announceUpdate() {
+    const available = updateToAnnounce(announcedUpdates.current, pendingUpdate.current, document.visibilityState === "visible");
+    if (!available) return;
+    announcedUpdates.current.add(available.version);
+    setUpdateNotice(updateNotification(available, shownLocale.current, openReleaseNotes, installUpdate));
+  }
   // Asks the host, which looks at nuget.org again only when its last look is old enough; `refresh` is the
   // About page, where a look of a few minutes ago is made again.
   function checkForUpdate(refresh: boolean, signal: AbortSignal) {
@@ -1091,11 +1334,8 @@ function App() {
       const installed = first ? installedNotice(value) : null;
       if (installed) showToast({ intent: installed.intent, icon: installed.intent === "success" ? "tick" : "error", timeout: 12_000,
         message: translate(shownLocale.current, installed.key, installed.parameters) });
-      const available = updateToAnnounce(announcedUpdate.current, availableUpdate(value));
-      if (!available) return;
-      announcedUpdate.current = available.version;
-      showToast({ intent: "primary", icon: "automatic-updates", timeout: 20_000,
-        message: <UpdateNotice update={available} locale={shownLocale.current} onOpenReleaseNotes={openReleaseNotes} onInstall={installUpdate} /> });
+      pendingUpdate.current = availableUpdate(value);
+      announceUpdate();
     }, () => {
       // A later question that gets no answer leaves what the page knows.
       if (!signal.aborted && !updateChecked.current) setAppUpdateResult({ status: "failed", packageId: "CodeAlta", currentVersion: "", latestVersion: null, command: null, releaseNotes: null, canInstall: false, installed: null });
@@ -1105,9 +1345,9 @@ function App() {
     if (!status?.hostEpoch) return;
     const abort = new AbortController();
     checkForUpdate(false, abort.signal);
-    // Again as time passes, and when the window comes back after a while: a hidden page may run no timer.
-    let asked = Date.now();
-    const again = () => { if (document.visibilityState === "visible" && Date.now() - asked >= updateCheckInterval) { asked = Date.now(); checkForUpdate(false, abort.signal); } };
+    // The host checks even while hidden. On return read its result without waiting for the next page tick,
+    // and show any notice deferred while hidden. Frequent focus events reuse the host's cached check.
+    const again = () => { if (document.visibilityState === "visible") { announceUpdate(); checkForUpdate(false, abort.signal); } };
     const timer = window.setInterval(again, updateCheckInterval);
     document.addEventListener("visibilitychange", again);
     window.addEventListener("focus", again);
@@ -1152,6 +1392,7 @@ function App() {
           if (abort.signal.aborted) return;
           if (notice.kind === "entry-added") { if (currentPlatform.current) announceEntry(currentPlatform.current); else entryPending.current = true; }
           else if (notice.kind === "exit-requested") requestExit.current();
+          else if (notice.kind === "close-tab") nativeCloseTab.current();
           else if (notice.kind === "confirm-exit") setExitQuestionFor({ sessions: notice.runningSessions, terminals: notice.busyTerminals });
           else if (notice.kind === "confirm-close" && !exitPending.current) setCloseQuestion(true);
           // An application that drives CodeAlta through its MCP server creates sessions without the window asking.
@@ -1177,6 +1418,11 @@ function App() {
       .catch(() => { /* The window shows what was asked. */ });
   });
   const sessionWidthControl = useMemo<SessionWidthControl>(() => ({ width: sessionWidth, widths: sessionWidths, setWidth: setSessionWidth }), [sessionWidth, sessionWidths, setSessionWidth]);
+  function setReconnectRemoteControl(reconnect: boolean) {
+    setShellPreferences(current => current && { ...current, reconnectRemoteControl: reconnect });
+    void desktopShell.setReconnectRemoteControl({ reconnect }, { timeoutMilliseconds: 8_000 })
+      .then(value => { if (value.status === "ok") setShellPreferences(value); }, () => { /* The setting shows what was asked. */ });
+  }
   function setReviewPermissions(review: boolean) {
     // The requests the sessions show do not follow it: a send started with review on still asks until it ends.
     setShellPreferences(current => current && { ...current, reviewPermissions: review });
@@ -1233,6 +1479,12 @@ function App() {
   function openProjectEditor(project: Readonly<{ id: string; path: string }> | null = editedProject()) {
     if (!owned || !project || currentView.current !== "workspace") return;
     openEditor(project, { path: null, line: null, column: null, explorer: true });
+  }
+  // The window of the git worktrees of a project: `/worktree`, and the menu of a project.
+  function openWorktrees(project: Readonly<{ id: string; name: string; path: string }> | null = editedProject()) {
+    if (!owned || !project || dialog || searchOpen || currentView.current !== "workspace" || modalDialogOpen()) return;
+    setDialog("worktrees");
+    setWorktreesProject({ id: project.id, name: project.name, path: project.path });
   }
   function captureTabLifetime() {
     const revision = browserRevision.current;
@@ -1325,6 +1577,9 @@ function App() {
       else applyTabState({ ...valid, active: null });
     }
   }
+  // The macOS menu consumes Cmd+W before the webview. Use the current tab state and the same close path
+  // as the keyboard, including dirty-editor handling and the unclosable prompt tab. Never close behind a dialog.
+  nativeCloseTab.current = () => { if (!searchOpen && !dialog && !modalDialogOpen()) tabCommand("closeTab"); };
   // After opening a project or creating, switching or closing a tab, typing goes to the prompt now shown.
   // Two frames let the newly active pane render its prompt; a file tab focuses its own editor.
   // The operating system's folder dialog exists where a host owns the window and folders can be added.
@@ -1417,6 +1672,12 @@ function App() {
   const selectedSession = snapshot && tabs.active?.sessionId === sessionId && !resolveSessionTab(snapshot, tabs.active)
     ? undefined : snapshot?.sessions.find(value => value.id === sessionId);
   const selectedProject = snapshot?.projects.find(value => value.id === projectId);
+  // What a canvas that is opened without a choice is about: the project in front, and the session in front with its project.
+  const canvasSelection: CanvasSelection = {
+    project: selectedProject && !selectedProject.archived ? { id: selectedProject.id, path: selectedProject.path } : null,
+    session: selectedSession ? { id: selectedSession.id, project: selectedSession.scopeKind === "project" && selectedSession.projectId
+      ? (catalog.current ?? snapshot)?.projects.filter(value => value.id === selectedSession.projectId && !value.archived).map(value => ({ id: value.id, path: value.path }))[0] ?? null : null } : null,
+  };
   function currentProjectDetailsContext(): ProjectDetailsContext {
     return { snapshot: currentSnapshot.current, projectId: selectedScope.current, sessionId: selectedSessionId.current,
       hostEpoch: currentHostEpoch.current ?? null, hostAvailable: currentHostAvailable.current,
@@ -1436,6 +1697,7 @@ function App() {
   useEffect(() => { if (menuTarget && !activeMenu) setMenuTarget(null); }, [menuTarget, activeMenu]);
   const notice = snapshot ? workspaceNotice(snapshot) : null;
   const owned = !!(status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch);
+  const storageMaintenance = useStorageMaintenance(storage, owned ? status!.hostEpoch : null, language.locale, !hostSilent);
   // The terminals belong to the application: this window lists them, and shows in tabs those it was asked to.
   // A terminal runs with or without a tab, and its tab goes when it does.
   const [terminalWorkspace] = useState(() => createTerminalWorkspace(address => {
@@ -1455,6 +1717,28 @@ function App() {
   // The automations belong to the application too: this window lists them and is told when they change.
   const [automationsHub] = useState(() => createAutomationsHub(automations));
   useEffect(() => terminalEpoch ? automationsHub.connect(terminalEpoch) : undefined, [automationsHub, terminalEpoch]);
+  // The user guide that ships with the application: its tab keeps its page while it is closed, and opens at the page
+  // a command, a link of a message or `alta documentation open` names.
+  const [documentationHub] = useState(() => createDocumentationHub(documentationApi));
+  useEffect(() => terminalEpoch ? documentationHub.connect(terminalEpoch) : undefined, [documentationHub, terminalEpoch]);
+  function openDocumentation(page: string | null = null, anchor: string | null = null) {
+    documentationHub.show(page, anchor);
+    openFile(documentationTab);
+  }
+  const openDocumentationLatest = useRef(openDocumentation); openDocumentationLatest.current = openDocumentation;
+  useEffect(() => {
+    if (!terminalEpoch) return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        for await (const request of await documentationApi.watch({ expectedEpoch: terminalEpoch }, { signal: abort.signal })) {
+          if (abort.signal.aborted) return;
+          openDocumentationLatest.current(request.page, request.anchor);
+        }
+      } catch { /* The bridge is gone: the guide still opens from its icon. */ }
+    })();
+    return () => abort.abort();
+  }, [terminalEpoch]);
   const automationState = useSyncExternalStore(automationsHub.subscribe, automationsHub.getSnapshot);
   // An automation starts a session without the window asking: the sessions are read again when its runs change.
   const automationRuns = automationState.runs.map(run => `${run.id}:${run.status}:${run.sessionId ?? ""}`).join("|");
@@ -1517,6 +1801,11 @@ function App() {
     const key = workItemKey(item);
     setWorkBusy(value => new Set(value).add(key));
     try {
+      if (session) {
+        const epoch = currentHostEpoch.current, revision = browserRevision.current;
+        if (!epoch || !await retention.admit(epoch, [session.id], () => currentHostEpoch.current === epoch
+          && currentHostAvailable.current && revision === browserRevision.current, () => {})) return false;
+      }
       return await startWorkItem({ hub: workHub, composer: (kind, id, text, agent) => askPluginComposer(kind, id, text ?? null, agent ?? null),
         openSession: id => void openAutomationSession(id),
         refuse: (message, detail) => showToast({ message: message ? t(message) : detail ?? t("The work did not start."), intent: "danger", icon: "error", timeout: 8000 }) }, item, start, session, runsWith);
@@ -1683,12 +1972,17 @@ function App() {
       case "project": setProjectTree(current => expandScope(current, choice.id)); selectProject(choice.id); focusPromptSoon(); break;
       case "session": selectProject(choice.projectId, choice.id); focusPromptSoon(); break;
       case "file": openEditor(choice.project, { path: choice.path, line: null, column: null, explorer: null }); break;
+      case "canvas": { const item = canvasCatalog.find(value => value.pluginKey === choice.pluginKey && value.id === choice.id); if (item) openCanvasHere(item); break; }
     }
   });
 
   // What plugins contribute for the selected project: their commands and shortcuts, and their prompt pickers.
   const pluginEpoch = owned ? status?.hostEpoch ?? null : null;
+  // What plugins ask of the window for their tabs, and push to them, is read from the host that runs them.
+  useEffect(() => pluginEpoch ? canvasHub.connect(pluginEpoch) : undefined, [canvasHub, pluginEpoch]);
   const pluginProjectId = projectId ?? null;
+  // What the buttons of plugins in the title bar and the rail are asked about: the selected project and session.
+  const pluginButtonContext = useMemo<PluginButtonContext>(() => ({ projectId: projectId ?? null, sessionId: sessionId ?? null }), [projectId, sessionId]);
   const [pluginRevision, setPluginRevision] = useState(0);
   useEffect(() => {
     if (!pluginEpoch) { setPluginContributed(noPluginContributions); return; }
@@ -1711,7 +2005,7 @@ function App() {
     const unavailable = () => showToast({ message: t("The command /{name} is not available here.", { name: command.name }), intent: "warning", icon: "warning-sign", timeout: 6000 });
     if (!pluginCommandAvailable(command, target)) { unavailable(); return; }
     void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId, projectId: target.projectId, sessionId: target.sessionId,
-      sessionBusy: target.busy, draftText: target.draftText }, { timeoutMilliseconds: 8000 })
+      sessionBusy: target.busy, draftText: target.draftText, spaceId: shownSpace.current }, { timeoutMilliseconds: 8000 })
       .then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
   }
   const pluginKeys = useMemo(() => pluginKeymap(pluginContributed.commands), [pluginContributed]);
@@ -1726,6 +2020,40 @@ function App() {
     },
   }), [pluginEpoch, pluginProjectId, pluginContributed]);
 
+  // A button of a plugin runs its command or opens its canvas for the context of the button: the project of a row, not the selected one.
+  function activatePluginButton(button: PluginButtonView, context: PluginButtonContext) {
+    if (!pluginEpoch || button.disabled) return;
+    const unavailable = () => showToast({ message: t("{name} is not available here.", { name: button.label }), intent: "warning", icon: "warning-sign", timeout: 6000 });
+    if (button.canvas) {
+      const item = canvasHub.getCatalog().find(candidate => candidate.pluginKey === button.pluginKey && candidate.id === button.canvas);
+      const session = context.sessionId ? (catalog.current ?? currentSnapshot.current)?.sessions.find(candidate => candidate.id === context.sessionId) : undefined;
+      const project = button.canvasScope === "Application" ? null : context.projectId ?? (session?.scopeKind === "project" ? session.projectId : null);
+      // The tab of a canvas the window lists is made the way the Canvases page makes it.
+      const known = project ? (catalog.current ?? currentSnapshot.current)?.projects.find(candidate => candidate.id === project && !candidate.archived) : undefined;
+      if (item && (!project || known)) { openCanvas(item, { project: known ? { id: known.id, path: known.path } : null, sessionId: context.sessionId }); return; }
+      openCanvasRequest({ pluginKey: button.pluginKey, canvasId: button.canvas, spaceId: shownSpace.current, projectId: project,
+        sessionId: button.canvasScope === "Session" ? context.sessionId : null, key: null, plugin: item?.package ?? null, focus: true,
+        title: item?.title ?? button.label, icon: item?.icon ?? button.icon });
+      return;
+    }
+    const composer = context.sessionId ? askPluginComposer("state", context.sessionId).state : null;
+    void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId: button.commandId!, projectId: context.projectId, sessionId: context.sessionId,
+      sessionBusy: composer?.busy ?? false, draftText: composer?.draftText ?? null, spaceId: shownSpace.current }, { timeoutMilliseconds: 8000 })
+      .then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
+  }
+  // A button that opens a canvas is marked while that canvas is the tab in front, as the Issues button is.
+  function pluginButtonActive(button: PluginButtonView, context: PluginButtonContext): boolean {
+    const tab = fileTabs.active;
+    if (!button.canvas || !tab || !isCanvasTab(tab) || tab.pluginKey !== button.pluginKey || tab.canvasId !== button.canvas) return false;
+    return button.canvasScope === "Application" || (button.canvasScope === "Project" ? tab.projectId === context.projectId : tab.sessionId === context.sessionId);
+  }
+  const pluginButtonsLatest = useRef({ activate: activatePluginButton, active: pluginButtonActive }); pluginButtonsLatest.current = { activate: activatePluginButton, active: pluginButtonActive };
+  const pluginButtonsHost = useMemo<PluginButtonsHost>(() => ({
+    epoch: pluginEpoch, spaceId, api: pluginUi, hidden: hiddenPluginButtons,
+    activate: (button, context) => pluginButtonsLatest.current.activate(button, context),
+    isActive: (button, context) => pluginButtonsLatest.current.active(button, context),
+  }), [pluginEpoch, spaceId, hiddenPluginButtons]);
+
   // Session-scoped commands need an open session that is not behind a file tab; everything else is always offered.
   function commandAvailable(command: CommandId): boolean {
     const session = view === "workspace" && !!selectedSession && !fileTabs.active;
@@ -1737,9 +2065,9 @@ function App() {
       case "focusAskFile": return session && !!visibleAsk(".ask-file-review");
       case "closeTab": case "previousTab": case "nextTab": return tabs.open.length + fileTabs.open.length > 0;
       case "reopenTab": return tabs.closed.length + fileTabs.closed.length > 0;
-      case "editFile": case "projectEditor": return view === "workspace" && !!editedProject();
+      case "editFile": case "projectEditor": case "worktrees": return view === "workspace" && !!editedProject();
       case "newTerminal": return view === "workspace" && !!terminalOrigin();
-      case "automations": case "workItems": case "issues": return owned;
+      case "automations": case "workItems": case "issues": case "canvases": case "documentation": return owned;
       case "spaces": case "newSpace": return owned && spacesState.available;
       case "goToSpace": return spacesState.available;
       case "previousSpace": case "nextSpace": return spacesState.available && spacesState.spaces.length > 1;
@@ -1777,10 +2105,13 @@ function App() {
       case "openProject": setDialog("project"); break;
       case "editFile": openFilePicker(); break;
       case "projectEditor": openProjectEditor(); break;
+      case "worktrees": openWorktrees(); break;
       case "newTerminal": { const origin = terminalOrigin(); if (origin) void createTerminal(origin.projectId, origin.sessionId); break; }
       case "automations": openAutomations(); break;
       case "workItems": openWorkItems(); break;
       case "issues": openFile(issuesTab); break;
+      case "canvases": openFile(canvasesTab); break;
+      case "documentation": openDocumentation(); break;
       case "newSpace": setSpaceDialog(true); break;
       case "goToSpace": setSpaceMenuRequest(value => value + 1); break;
       case "previousSpace": case "nextSpace":
@@ -1800,6 +2131,29 @@ function App() {
       default: runShortcut(command as ShortcutAction);
     }
   }
+
+  // What the landing page asks of the shell. A command is named as it is after a slash: one of the window first, then one of a plugin.
+  function runNamedCommand(name: string): boolean {
+    const builtIn = commandDefinitions.find(command => command.name === name);
+    if (builtIn) { if (!commandAvailable(builtIn.id)) return false; runCommand(builtIn.id); return true; }
+    const contributed = findPluginCommand(pluginContributed.commands, name, null);
+    if (!contributed || !pluginEpoch) return false;
+    runPluginCommand(contributed.id);
+    return true;
+  }
+  const landingUnavailable = (label: string) => showToast({ message: t("{name} is not available here.", { name: label }), intent: "warning", icon: "warning-sign", timeout: 6000 });
+  // The command of a card runs for the project of its plugin, whatever is selected. The host checks the project and the command, as for a button of a plugin.
+  function runLandingCardCommand(commandId: string, cardProjectId: string | null, label: string) {
+    if (!pluginEpoch) return;
+    const unavailable = () => landingUnavailable(label);
+    void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId, projectId: cardProjectId, sessionId: null, sessionBusy: false, draftText: null, spaceId: shownSpace.current },
+      { timeoutMilliseconds: 8000 }).then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
+  }
+  const landingCommand = pluginContributed.commands.find(command => command.pluginKey === landingPluginKey && command.name === "landing");
+  const landingShell = useLandingShell({ epoch: pluginEpoch, version: aboutFacts(status, !!error, demoMode).version,
+    space: findSpace(spacesState.spaces, spaceId), snapshot, run: runNamedCommand, notifyUnavailable: landingUnavailable,
+    openProject: id => { selectProject(id); focusPromptSoon(); }, openSession: id => void openAutomationSession(id), runCardCommand: runLandingCardCommand });
+  useLandingAtStartup(owned && tabsReady, canvasCatalog, openCanvasHere);
 
   useEffect(() => {
     // Capture phase: the prompt editor (Monaco) must not see keys that belong to a command.
@@ -1927,7 +2281,6 @@ function App() {
       setMenuTarget(null);
       const index = Math.max(0, visibleSessions.findIndex(session => session.id === sessionId));
       const next = visibleSessions[(index + (action === "nextSession" ? 1 : -1) + visibleSessions.length) % visibleSessions.length].id;
-      selectedSessionId.current = next;
       setSessionId(next);
     }
   }
@@ -1986,6 +2339,9 @@ function App() {
   }
 
   function selectProject(nextProjectId: string | null, selectedId?: string | null) {
+    protectNavigation(selectedId ? [selectedId] : [], () => selectAdmittedProject(nextProjectId, selectedId));
+  }
+  function selectAdmittedProject(nextProjectId: string | null, selectedId?: string | null) {
     setMenuTarget(null);
     projectRenameGeneration.current++;
     setProjectRenameTarget(null);
@@ -1995,7 +2351,6 @@ function App() {
     setProjectId(nextProjectId);
     const nextSessionId = selectedId ?? null;
     setSessionId(nextSessionId);
-    selectedSessionId.current = nextSessionId;
     setRenamingId(null);
     setRenamingMessage("");
     setDeletingId(null);
@@ -2009,9 +2364,18 @@ function App() {
   // A session of an open scope that is not the selected one. Opening it makes its scope the selected one; renaming
   // and deleting act on the selected session, so they open it first and start once it is the one selected.
   const pendingSessionAction = useRef<{ projectId: string | null; sessionId: string; action: SessionAction } | null>(null);
+  // The Actions menu of a session asks its composer to show its Remote Control: the session is selected, and its
+  // panel opens it when it sees the request.
+  const [remoteControlAsk, setRemoteControlAsk] = useState<{ sessionId: string; request: RemoteControlOpenRequest } | null>(null);
+  function askRemoteControl(sessionId: string) {
+    const ask = { sessionId, request: { done: () => setRemoteControlAsk(current => current === ask ? null : current) } };
+    setRemoteControlAsk(ask);
+  }
   function openScopeSession(scope: string | null, session: WorkspaceSession, action: SessionAction) {
-    pendingSessionAction.current = { projectId: scope, sessionId: session.id, action };
-    selectProject(scope, session.id);
+    protectNavigation([session.id], () => {
+      pendingSessionAction.current = { projectId: scope, sessionId: session.id, action };
+      selectProject(scope, session.id);
+    });
   }
   useLayoutEffect(() => {
     const pending = pendingSessionAction.current;
@@ -2022,6 +2386,7 @@ function App() {
     if (!modalDialogOpen()) button?.focus({ preventScroll: true });
     button?.scrollIntoView({ block: "nearest" });
     if (pending.action === "open") return;
+    if (pending.action === "remote-control") { askRemoteControl(pending.sessionId); return; }
     const rows = snapshot?.sessions.filter(session => session.id === pending.sessionId) ?? [];
     if (rows.length !== 1) return;
     const access = sessionActionAccess(rows[0], { id: pending.sessionId, projectId, hostEpoch: status?.hostEpoch ?? null }, pending.sessionId,
@@ -2049,12 +2414,12 @@ function App() {
     if (!shown || !snapshot) return null;
     const project = scope === null ? undefined : snapshot.projects.find(value => value.id === scope);
     const extra = sessionExtras.get(scopeKey(scope)) ?? 0;
-    return <ExplorerSessions entries={shown.entries} global={scope === null} more={shown.more} extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)}
+    return <ExplorerSessions entries={shown.entries} global={scope === null} projectId={scope} more={shown.more} extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)}
       access={session => sessionActionAccess(session, { id: session.id, projectId: scope, hostEpoch: status?.hostEpoch ?? null }, session.id, scope, project,
         currentHostEpoch.current ?? null, owned, mutation?.capability.canMutate() ?? false,
         batchDeletion.locked() || renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
         renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current)}
-      onAction={(session, action) => openScopeSession(scope, session, action)} deleteAsks={confirms.sessionDelete}
+      onAction={(session, action) => openScopeSession(scope, session, action)} menuEntries={session => sessionCanvasEntries(session, project)} deleteAsks={confirms.sessionDelete}
       onMore={() => setSessionExtra(scope, extra + recentSessionCount)} onFewer={() => setSessionExtra(scope, 0)} />;
   }
 
@@ -2089,6 +2454,9 @@ function App() {
 
   // Delete on the row of a session does what **Delete** of its menu does.
   function deleteSessionFromRow(row: WorkspaceSession) {
+    protectNavigation([row.id], () => deleteAdmittedSessionFromRow(row));
+  }
+  function deleteAdmittedSessionFromRow(row: WorkspaceSession) {
     if (snapshot?.sessions.filter(session => session.id === row.id).length !== 1 || currentSnapshot.current !== snapshot
       || settingsVisible.current || dialog || modalDialogOpen()) return;
     if (!sessionActionAccess(row, { id: row.id, projectId, hostEpoch: status?.hostEpoch ?? null }, row.id,
@@ -2096,12 +2464,15 @@ function App() {
       mutation?.capability.canMutate() ?? false, batchDeletion.locked() || renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
       renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current).delete) return;
     setMenuTarget(null);
-    if (selectedSessionId.current !== row.id) { selectedSessionId.current = row.id; setSessionId(row.id); setRenamingMessage(""); }
+    if (selectedSessionId.current !== row.id) { setSessionId(row.id); setRenamingMessage(""); }
     setRenamingId(null);
     beginSessionDelete(row);
   }
 
   function runSessionMenuAction(action: SessionAction, row: WorkspaceSession, target: SessionMenuTarget) {
+    protectNavigation([row.id], () => runAdmittedSessionMenuAction(action, row, target));
+  }
+  function runAdmittedSessionMenuAction(action: SessionAction, row: WorkspaceSession, target: SessionMenuTarget) {
     if (!activeMenu || activeMenu !== target || currentSnapshot.current !== menuSnapshot.current
       || snapshot?.sessions.filter(session => session.id === row.id).length !== 1
       || snapshot.sessions.find(session => session.id === row.id) !== row
@@ -2114,8 +2485,9 @@ function App() {
     if (!access.open) return;
     if (action === "rename" && !access.rename || action === "delete" && !access.delete) return;
     const switching = selectedSessionId.current !== row.id;
-    if (switching) { selectedSessionId.current = row.id; setSessionId(row.id); }
+    if (switching) setSessionId(row.id);
     if (action === "open") { dismissSessionMenu(false); menuOrigin.current?.closest<HTMLElement>(".session-row")?.querySelector<HTMLButtonElement>(":scope > button:first-child")?.focus(); return; }
+    if (action === "remote-control") { dismissSessionMenu(false); if (access["remote-control"]) askRemoteControl(row.id); return; }
     dismissSessionMenu(false);
     if (switching) { setRenamingMessage(""); setDeletingMessage(""); }
     if (action === "rename") {
@@ -2336,6 +2708,9 @@ function App() {
         const candidate = fresh && createdSessionSelection(fresh, result);
         const selection = candidate && fresh && selectedTab(fresh, candidate.projectId, candidate.sessionId) ? candidate : undefined;
         if (fresh && selection && isCurrent()) {
+          if (!await retention.admit(epoch!, [selection.sessionId], isCurrent, () => {}) || !isCurrent()) {
+            setCreatingMessage(completedElsewhere); recordHandoff(completedElsewhere + " Original draft retained; nothing sent."); return;
+          }
           if (handoff) {
             // Revalidate preferences against this newly verified session's choices, never
             // manufacture session authority from the pre-creation catalog DTOs.
@@ -2501,7 +2876,6 @@ function App() {
         const recovered = fresh && deletedSessionRecovery(fresh, result);
         if (recovered && capability.canMutate()) {
           if (deleteSelectionCurrent(result, selectedScope.current, selectedSessionId.current)) {
-            selectedSessionId.current = recovered.sessionId;
             setSessionId(recovered.sessionId);
           }
           setDeletingId(null);
@@ -2530,7 +2904,6 @@ function App() {
       uncertainDelete.current = null;
       setDeleteLocked(false);
       if (deleteSelectionCurrent(captured, selectedScope.current, selectedSessionId.current)) {
-        selectedSessionId.current = recovered.sessionId;
         setSessionId(recovered.sessionId);
       }
       setDeletingId(null);
@@ -2611,7 +2984,7 @@ function App() {
     ? { expectedEpoch: referenceEpoch, projectId: referenceProject, projectPath: referencePath, sessionId, lifetime: referenceLifetime,
       capturePopup: captureReferencePopup, observe: observeReference } : null,
   [referenceAvailable, referenceEpoch, referenceProject, referencePath, sessionId, referenceLifetime, captureReferencePopup, observeReference]);
-  return <ShellLanguageContext.Provider value={language}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><div className="app-shell ide-shell">
+  return <ShellLanguageContext.Provider value={language}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><div className="app-shell ide-shell">
     {(hostSilent || !widthSaved) && <div className="shell-notices" data-neoastra-no-drag>
       {hostSilent && <div className="shell-notice" role="alert">{t("CodeAlta is not responding.")}
         <Button size="small" intent="danger" onClick={() => window.location.reload()}>{t("Reload")}</Button></div>}
@@ -2637,12 +3010,21 @@ function App() {
               {work.some(item => item.stage === "todo") && <span className="activity-work-dot" aria-hidden="true" />}</Button>
             <Button variant="minimal" size="small" icon={<AppIcon name="issueOpen" size={16} />} className="activity-issues" disabled={!owned}
               active={!!fileTabs.active && isIssuesTab(fileTabs.active)} aria-label={t("Issues")} title={`${t("Issues")} (Ctrl+G, Ctrl+B)`} onClick={() => openFile(issuesTab)} />
+            <Button variant="minimal" size="small" icon={<AppIcon name="canvases" size={16} />} className="activity-canvases" disabled={!owned}
+              active={!!fileTabs.active && isCanvasesTab(fileTabs.active)} aria-label={t("Canvases")} title={t("Canvases")} onClick={() => openFile(canvasesTab)} />
+            <PluginButtons place="Rail" context={pluginButtonContext} />
             <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={16} />} className="activity-settings" aria-label={t("Settings & extensions")} title={t("Settings & extensions")} onClick={() => navigate("appearance")} />
           </nav>
         </WindowBrand>
         <div className="window-actions">
+          <PluginButtons place="TitleBar" context={pluginButtonContext} />
           {spacesState.available && <SpaceSwitch spaces={spacesState.spaces} shownId={spaceId} activity={spacesState.activity} canEdit={owned} request={spaceMenuRequest}
             onShow={id => { if (showSpace(id)) focusPromptSoon(); }} onCreate={() => setSpaceDialog(true)} onOrganize={() => navigate("spaces")} />}
+          <Button variant="minimal" size="small" className="home-open" icon={<AppIcon name="home" size={16} />} disabled={!owned || !landingCommand}
+            active={!!fileTabs.active && isCanvasTab(fileTabs.active) && fileTabs.active.pluginKey === landingPluginKey && fileTabs.active.canvasId === landingCanvasId}
+            aria-label={t("Home")} title={t("Home")} onClick={() => { if (landingCommand) runPluginCommand(landingCommand.id); }} />
+          <Button variant="minimal" size="small" className="documentation-open" icon={<AppIcon name="documentation" size={16} />} disabled={!owned}
+            active={!!fileTabs.active && isDocumentationTab(fileTabs.active)} aria-label={t("Documentation")} title={t("Documentation")} onClick={() => openDocumentation()} />
           {shellPreferences && <WindowZoom zoom={shellPreferences.zoom} run={runCommand} />}
           <Button variant="minimal" size="small" className="theme-switch" icon={<AppIcon name={themeIcons[theme]} size={16} />}
             aria-label={t("Theme: {theme}", { theme: t(themeLabel(theme)) })} title={t("Theme: {theme}", { theme: t(themeLabel(theme)) })} onClick={() => setTheme(nextTheme(theme))} />
@@ -2712,6 +3094,9 @@ function App() {
               locked: projectRenamePending.current || !!uncertainProjectRename.current || projectRenameLocked
                 || !!projectRenameTarget || projectArchive.locked || !!projectOpening.getSnapshot() }),
               open: selectProject, rename: () => void beginProjectRename(), archive: beginProjectArchive, archiveAsks: confirms.projectArchive,
+              worktrees: owned ? project => openWorktrees(project) : undefined,
+              canvases: owned ? { list: () => canvasMenuItems(canvasCatalog, "Project"), open: (item, project) => openCanvas(item, { project: { id: project.id, path: project.path }, sessionId: null }),
+                all: () => openFile(canvasesTab) } : undefined,
               sessions: { canCreate: scopeCanCreateSession, create: id => scopeSessionAction(id, "create"),
                 search: id => scopeSessionAction(id, "search"), browse: id => scopeSessionAction(id, "browse") } }}
             editor={owned ? { open: id => fileTabs.open.some(tab => isEditorTab(tab) && tab.projectId === id),
@@ -2783,7 +3168,7 @@ function App() {
                 }}>
               <button type="button" aria-pressed={sessionId === session.id} aria-expanded={twist && !twist.collapsed} aria-describedby={`session-tooltip-${index}`} title={tooltip}
                 style={{ paddingLeft: sessionRowIndent(depth) }} onKeyDown={event => sessionTwistKey(event, twist)}
-                onClick={() => { setMenuTarget(null); selectedSessionId.current = session.id; setSessionId(session.id); setRenamingId(null); setRenamingMessage(""); setDeletingId(null); setDeletingMessage(""); }}>
+                onClick={() => protectNavigation([session.id], () => { setMenuTarget(null); setSessionId(session.id); setRenamingId(null); setRenamingMessage(""); setDeletingId(null); setDeletingMessage(""); })}>
                 <SessionRowTitle session={session} depth={depth} diagnostic={diagnostic} subAgents={subAgents} twist={twist} />{sessionMarks(session, projectId)}
               </button>
               <span id={`session-tooltip-${index}`} role="tooltip" className="session-tooltip"
@@ -2791,14 +3176,18 @@ function App() {
               <button type="button" className="icon-button session-actions-trigger" aria-label={t("Actions for {title} (ID: {id})", { title: session.title, id: session.id })}
                 aria-haspopup="menu" aria-expanded={!!menu}
                 onClick={event => openSessionMenu(session.id, event.currentTarget)}><AppIcon name="ellipsis" size={16} /></button>
-              {menu && access.open && menuOrigin.current && <SessionTabMenu anchor={menuOrigin.current} container={document.body}
+              {menu && access.open && menuOrigin.current && <SessionRowMenu anchor={menuOrigin.current} container={document.body}
+                context={{ projectId: menu.projectId, sessionId: menu.id }}
                 title={t("Session actions for {title}", { title: session.title })} current={() => true}
                 // The menu closes before it runs the chosen entry; clear the target afterwards so the entry still sees it.
                 onClose={() => queueMicrotask(() => setMenuTarget(value => value === menu ? null : value))}
                 items={[
                   { key: "open", label: t("Open session"), icon: "open", onSelect: () => runSessionMenuAction("open", session, menu) },
                   { key: "rename", label: t("Rename…"), icon: "edit", disabled: !access.rename, onSelect: () => runSessionMenuAction("rename", session, menu) },
+                  ...(providerHasRemoteControl(providerLogos.get(session.providerKey?.toLowerCase() ?? "")?.type)
+                    ? [{ key: "remote-control", label: t("Remote Control…"), icon: "remote" as const, disabled: !access["remote-control"], onSelect: () => runSessionMenuAction("remote-control", session, menu) }] : []),
                   { key: "delete", label: confirms.sessionDelete ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true, disabled: !access.delete, onSelect: () => runSessionMenuAction("delete", session, menu) },
+                  ...sessionCanvasEntries(session, selectedProject),
                 ]} />}
               {renamingId === session.id && <RenamePopover label={t("Session title")} value={renamingTitle} onChange={setRenamingTitle}
                 busy={renamingBusy} disabled={!owned || renameLocked} error={renamingMessage ? workflowNotice(language.locale, renamingMessage) : null}
@@ -2826,13 +3215,18 @@ function App() {
               if (!row) return <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
                 description={t("This session is no longer in the catalog. Close the tab or refresh the projects.")} />;
               const ownerKey = JSON.stringify([status?.hostEpoch, tabKey(tab), row.createdAt]);
+              const admitted = () => !!status && (currentHostAvailable.current
+                ? !!status.hostEpoch && currentHostEpoch.current === status.hostEpoch && retention.hasClaim(status.hostEpoch, row.id)
+                : !status.hostAvailable);
               let owners = sessionPaneOwners.get(ownerKey);
               if (!owners) { owners = createSessionPaneOwners(); sessionPaneOwners.set(ownerKey, owners); }
-              return <ProjectReferenceContext.Provider key={ownerKey} value={owned && status?.hostEpoch && tab.projectId !== null
+              return <SessionRetentionGate key={ownerKey} available={admitted()}
+                fallback={<NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")} />}>
+                <ProjectReferenceContext.Provider value={admitted() && owned && status?.hostEpoch && tab.projectId !== null
                 && snapshot.projects.some(project => project.id === tab.projectId && project.path === tab.path && !project.archived)
                 ? owners.reference({ expectedEpoch: status.hostEpoch, projectId: tab.projectId, projectPath: tab.path!, sessionId: row.id,
                   lifetime: creationGeneration.current, capturePopup: captureReferencePopup, observe: observeReference }) : null}>
-              <SessionWorkspace session={row} snapshot={snapshot} selectedProjectId={tab.projectId}
+              <SessionWorkspace session={row} canAdmit={admitted} remoteControlRequest={remoteControlAsk?.sessionId === row.id ? remoteControlAsk.request : null} snapshot={snapshot} selectedProjectId={tab.projectId}
                 origin={row.automationId ? (() => {
                   const origin = sessionOrigin(row.id, row.automationId, automationState.items, automationState.runs, t);
                   return <SessionOrigin name={origin.name} summary={origin.summary} onOpen={owned ? () => openAutomations(origin.id) : undefined} />;
@@ -2844,7 +3238,7 @@ function App() {
                 active={tab.sessionId === sessionId} notesToggle={notesVisible} onActivate={() => { if (sessionId !== tab.sessionId || fileTabs.active) selectSessionTab(tab); }}
                 infoTrigger={sessionInfoTrigger} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger}
                 infoLifetime={{ revision: 0, current: () => !!currentSnapshot.current && !!resolveSessionTab(currentSnapshot.current, tab)
-                  && currentView.current === "workspace" && !settingsVisible.current && currentHostEpoch.current === status?.hostEpoch }}
+                  && admitted() && currentView.current === "workspace" && !settingsVisible.current && currentHostEpoch.current === status?.hostEpoch }}
                 preferredComposerHeight={composerHeights.get(composerSizeKey(status?.hostEpoch ?? null, tab.projectId, row.id))}
                 onComposerHeight={height => setComposerHeights(sizes => rememberComposerHeight(sizes, composerSizeKey(status?.hostEpoch ?? null, tab.projectId, row.id), height))}
                 onOpenCatalog={navigate} onOpenReminders={openSelectedReminders} onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
@@ -2854,7 +3248,7 @@ function App() {
                 submissions={submissions} timelineImages={timelineImages} toolRecords={toolRecords} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} draftIndicators={draftIndicators}
                 askActions={askActions} display={owners.display} scrollMemory={scrollMemory} runtimeReader={owners.runtimeReader}
                 permissionReviewer={owners.permissionReviewer} inputReviewer={owners.inputReviewer} configuration={configurationState.snapshot}
-                selections={nextSendSelections} timelineCommand={timelineCommand} /></ProjectReferenceContext.Provider>;
+                selections={nextSendSelections} timelineCommand={timelineCommand} /></ProjectReferenceContext.Provider></SessionRetentionGate>;
             }}
             capture={captureTabLifetime} drafts={tabDrafts} observations={runtimeObservationControls()} waiting={waitingSessions}
             onSessionTabClick={focusPromptSoon}
@@ -2868,9 +3262,23 @@ function App() {
               const file = fileTabs.active;
               if (tabs.active && tabKey(tabs.active) === tabKey(tab)) { applyTabState(next); if (file) activateFile(file); } else setTabs(next);
             }} reopen={() => tabCommand("reopenTab")}
-            files={fileTabs} fileDirty={tab => fileEditors.dirty(fileTabKey(tab))} selectFile={activateFile} closeFile={tab => closeFile(tab)}
+            files={fileTabs} fileDirty={tab => fileEditors.dirty(fileTabKey(tab))} fileStatus={tab => canvasStatuses.get(canvasStatusKey(tab, spaceId))} selectFile={activateFile} closeFile={tab => closeFile(tab)}
             terminal={id => terminalList.find(terminal => terminal.id === id)}
-            renderFile={(tab, visible) => isIssuesTab(tab)
+            renderFile={(tab, visible) => isCanvasTab(tab)
+              ? <LandingShellContext.Provider key={fileTabKey(tab)} value={landingShell}><CanvasPanel tab={tab} spaceId={spaceId} hub={canvasHub} visible={visible && view === "workspace" && !settingsOpen}
+                active={visible && sameFileTab(fileTabs.active, tab)} onActivate={() => activateFile(tab)} onLook={look => changeCanvasLook(tab, spaceId, look)}
+                onInstance={instance => instance ? canvasInstances.opened(tab, spaceId, instance) : canvasInstances.released(tab, spaceId)}
+                onAbandoned={(instance, space) => canvasInstances.abandoned(tab, space ?? spaceId, instance)}
+                onClose={() => closeFile(tab)} control={canvasControl(tab)}
+                onOpenSource={folder => openPluginEditor(folder, { path: "plugin.cs", line: null, column: null, explorer: true })} /></LandingShellContext.Provider>
+              : isCanvasesTab(tab)
+              ? <CanvasesPanel key={fileTabKey(tab)} hub={canvasHub} tabs={fileTabs.open} projects={canvasProjects} sessions={canvasSessions} selection={canvasSelection}
+                visible={visible && view === "workspace" && !settingsOpen} onActivate={() => activateFile(tab)} onOpen={openCanvas} onNew={owned && canvasSelection.project ? newCanvas : null} />
+              : isDocumentationTab(tab)
+              ? <DocumentationPanel key={fileTabKey(tab)} hub={documentationHub} visible={visible && view === "workspace" && !settingsOpen} onActivate={() => activateFile(tab)}
+                onOpenSession={id => void openAutomationSession(id)} onProviders={() => navigate("providers")}
+                onNotice={message => showToast({ message, intent: "warning", icon: "info-sign", timeout: 5000 })} />
+              : isIssuesTab(tab)
               ? <IssuesPanel key={fileTabKey(tab)} api={issuesApi} epoch={!status ? undefined : owned ? status.hostEpoch : null}
                 projects={snapshot?.projects.filter(project => !project.archived) ?? []} projectId={selectedProject && !selectedProject.archived ? selectedProject.id : null}
                 visible={visible && view === "workspace" && !settingsOpen} preferredStart={workState.settings.start} onActivate={() => activateFile(tab)}
@@ -2943,16 +3351,18 @@ function App() {
       {settingsSection === "appearance" ? <ConfigurationPanel preferences={{ theme, setTheme, darker, setDarker,
         schemes: { colorScheme, setColorScheme, shownScheme, variant, customSchemes, library: schemeLibrary, preview: appearancePreview, platform: demoMode ? null : shellPreferences?.platform ?? null,
           onOpenFolder: owned ? openColorSchemeFolder : undefined }, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: value => { batchDeletion.invalidate(); setRecentSessionCount(value); }, subAgentCount, setSubAgentCount,
-        sessionWidth, setSessionWidth, confirms: { ...confirms, set: setConfirm },
-        closing: shellPreferences?.canKeepRunning ? { behavior: closeBehavior(shellPreferences.onClose), platform: shellPreferences.platform, trayIcon: shellPreferences.trayIcon, set: setOnClose } : null }} />
-      : settingsSection === "permissions" ? <PermissionSettings
+        sessionWidth, setSessionWidth }} />
+      : settingsSection === "general" ? <GeneralSettings
+        remoteControl={owned && shellPreferences ? { reconnect: shellPreferences.reconnectRemoteControl === true, set: setReconnectRemoteControl } : null}
+        closing={shellPreferences?.canKeepRunning ? { behavior: closeBehavior(shellPreferences.onClose), platform: shellPreferences.platform, trayIcon: shellPreferences.trayIcon, set: setOnClose } : null} />
+      : settingsSection === "permissions" ? <PermissionSettings confirms={{ ...confirms, set: setConfirm }}
         permissions={owned && shellPreferences ? { review: shellPreferences.reviewPermissions, set: setReviewPermissions,
           inherit: shellPreferences.inheritPermissions, setInherit: setInheritPermissions } : null} />
       : settingsSection === "spaces" ? <SpaceSettings hub={spacesHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         activity={spacesState.activity} canEdit={owned && !!mutation?.capability.canMutate()} onShow={id => { showSpace(id); }} onCreate={() => setSpaceDialog(true)} />
       : settingsSection === "about" ? <AboutSettings status={status} bootError={!!error} demo={demoMode} logo={logoUrl}
         update={owned ? appUpdateResult : undefined} onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} />
-      : settingsSection === "plugins" ? <PluginSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject} revision={pluginRevision}
+      : settingsSection === "plugins" ? <PluginSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject} revision={pluginRevision} canvases={canvasCatalog}
         onEdit={owned ? folder => { closeSettings(); openPluginEditor(folder, { path: "plugin.cs", line: null, column: null, explorer: true }); } : undefined}
         onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "worktrees" ? <WorktreeSettings epoch={owned ? status!.hostEpoch : null}
@@ -2964,6 +3374,8 @@ function App() {
           project={selectedProject && !selectedProject.archived ? { id: selectedProject.id, name: selectedProject.name } : null}
           onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "mcpHost" ? <McpHostSettings epoch={owned ? status!.hostEpoch : null} developer={status?.developerMode ?? false} />
+      : settingsSection === "storage" ? <StorageSettings api={storage} epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined}
+          maintenance={storageMaintenance.maintenance} retention={storageMaintenance.retention} />
       : settingsSection === "skills" ? <SkillSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject}
         onEdit={owned ? folder => { closeSettings(); openSkillEditor(folder); } : undefined} onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "mcp" ? <McpServerSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject} onOpenFile={owned ? closeSettings : undefined} />
@@ -3027,7 +3439,6 @@ function App() {
         selectedScope.current = id;
         setProjectId(id);
         const nextSession = sessionsForProject(fresh, id)[0]?.id ?? null;
-        selectedSessionId.current = nextSession;
         setSessionId(nextSession);
         navigate("workspace");
         focusPromptSoon();
@@ -3040,6 +3451,9 @@ function App() {
       onSave={() => void saveAndLeaveSpace(leavingSpace)} onDiscard={() => showSpace(leavingSpace.spaceId, leavingSpace.target, true)}
       onCancel={() => { if (!leavingSpace.busy) setLeavingSpace(null); }} />}
     {dialog === "help" && <CommandHelp onClose={closeHelp} pluginCommands={pluginContributed.commands} />}
+    {dialog === "worktrees" && worktreesProject && owned && status?.hostEpoch && <WorktreeManager epoch={status.hostEpoch} project={worktreesProject}
+      onClose={() => setDialog(null)} onChanged={refreshSessionList}
+      onShowChanges={row => { const project = worktreesProject; setDialog(null); showChanges(project, null, row.project ? null : row.folder); }} />}
     {dialog === "file" && filePickerProject && <OpenFileDialog epoch={status!.hostEpoch!} project={filePickerProject}
       observe={value => mutation?.capability.observe(value)} onClose={() => setDialog(null)}
       // A file picked for a project whose editor is not open opens it on that file alone, without the files of the project.
@@ -3048,6 +3462,7 @@ function App() {
     {/* A first start also opens the settings of the providers, with their own guide: this one waits for them to close. */}
     {entryGuide && !settingsOpen && <EntryAddedDialog onClose={() => setEntryGuide(false)}
       onShowInFinder={() => { void desktopShell.revealEntry({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The folder is named in the dialog. */ }); }} />}
+    <UpdateToaster notification={updateNotice} />
     {closeQuestion && <CloseWindowDialog platform={shellPreferences?.platform ?? "windows"} trayIcon={shellPreferences?.trayIcon} onKeepRunning={keepRunning} onExit={exitOnClose}
       onCancel={() => setCloseQuestion(false)} />}
     {exiting && <UnsavedExitDialog names={exiting.tabs.flatMap(tab => fileEditors.unsaved(fileTabKey(tab)))} busy={exiting.busy}
@@ -3068,15 +3483,20 @@ function App() {
     {searchStart && <GlobalSearch snapshot={snapshot ?? null} favorites={projectTree.favorites} start={searchStart} files={searchedFiles()} note={notice}
       available={commandAvailable} onCommand={id => chooseSearch({ kind: "command", id })}
       pluginCommands={pluginContributed.commands} onPluginCommand={id => chooseSearch({ kind: "plugin", id })}
+      canvases={owned ? canvasCatalog : []} canvasAvailable={item => !!defaultCanvasTarget(item, canvasSelection)}
+      onCanvas={item => chooseSearch({ kind: "canvas", pluginKey: item.pluginKey, id: item.id })}
       onProject={project => chooseSearch({ kind: "project", id: project.id })}
       onSession={session => chooseSearch({ kind: "session", projectId: session.projectId, id: session.id })}
       onFile={(project, path) => chooseSearch({ kind: "file", project, path })}
       onClose={dismissSearch} />}
     <PluginUiHost epoch={pluginEpoch}
-      onPrompt={request => ["send", "enqueue", "steer", "compact"].includes(request.mode ?? "")
-        && askPluginComposer(request.mode as PluginComposerRequest["kind"], request.sessionId ?? null, request.text ?? null).result}
+      onPrompt={(request, signal) => {
+        if (!["send", "enqueue", "steer", "compact"].includes(request.mode ?? "") || signal.aborted) return false;
+        const command = askPluginComposer(request.mode as PluginComposerRequest["kind"], request.sessionId ?? null, request.text ?? null, null, signal);
+        return command.completion ?? command.result;
+      }}
       onDraft={request => { askPluginComposer("draft", request.sessionId ?? null, request.text ?? ""); }} />
-  </div></SessionListRefreshContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MessageLinksContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></ShellLanguageContext.Provider>;
+  </div></SessionListRefreshContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MessageLinksContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // Native modal matches the other shell dialogs: showModal supplies inert background,
@@ -3088,12 +3508,12 @@ function SettingsOverlay({ section, onSection, onClose, children }: {
   const { t } = useShellLanguage();
   const composingEscape = useRef(false);
   const destinations: readonly [MessageKey, readonly [SettingsSection, MessageKey, IconName][]][] = [
-    ["Personalization", [["appearance", "Appearance", "palette"], ["spaces", "Spaces", "space"]]],
+    ["Personalization", [["appearance", "Appearance", "palette"], ["general", "General", "settings"], ["spaces", "Spaces", "space"]]],
     ["Agent & models", [["providers", "Providers", "provider"], ["models", "Models", "model"], ["prompts", "Agent prompts", "assistant"], ["skills", "Skills", "skill"],
       ["permissions", "Permissions", "shield"],
       ["worktrees", "Worktrees", "worktree"], ["workItems", "Work items", "task"], ["pullRequests", "Pull requests", "pullRequest"]]],
     ["Extensions", [["plugins", "Plugins", "plugin"], ["mcp", "MCP Servers", "server"]]],
-    ["Advanced", [["config", "Configuration file", "config"], ["mcpHost", "CodeAlta MCP", "remote"]]],
+    ["Advanced", [["config", "Configuration file", "config"], ["storage", "Storage", "database"], ["mcpHost", "CodeAlta MCP", "remote"]]],
     ["Diagnostics", [["logs", "Application Logs", "logs"], ["about", "About", "info"]]],
   ];
   return <AppWindow storageKey="codealta.desktop.window.settings.v1" className="settings-dialog" titleId="settings-title" title={t("Settings")}
@@ -3206,9 +3626,12 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
   }, [epoch, id, name, path, archived, sessionId, regions, showChanges, openTerminal, refreshSessions, openPullRequestSettings, worktreePath, worktreeName, worktreeMissing, place]);
 }
 
-function SessionWorkspace({ session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, active = true, observing = true, notesToggle, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, origin, workCards }: {
+function SessionWorkspace({ canAdmit, remoteControlRequest = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, active = true, observing = true, notesToggle, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, origin, workCards }: {
+  canAdmit: () => boolean;
   /** Reports whether the session is working while its panel watches it, and how many tasks go on in its background. */
   onRunActivity?: (running: boolean | null, background?: number) => void;
+  /** The request of the Actions menu of the session to show its Remote Control, until it is shown. */
+  remoteControlRequest?: RemoteControlOpenRequest | null;
   /** A draft prompt to send once this session's composer holds it. */
   autoSend?: { text: string; consume: () => void } | null;
   /** What started the session when it was not the user, shown above its timeline. */
@@ -3342,6 +3765,8 @@ function SessionWorkspace({ session, snapshot, selectedProjectId, preferredCompo
   const readPluginEvents = useMemo(() => pluginEpoch === null ? undefined
     : createPluginEventsRead(sessionPluginEvents.read, { epoch: pluginEpoch, sessionId: session.id, projectId: selectedProjectId }),
   [pluginEpoch, session.id, selectedProjectId]);
+  // A command of a card of this timeline runs for this session, whatever pane has the keyboard.
+  const timelinePane = useMemo(() => ({ sessionId: session.id, projectId: selectedProjectId }), [session.id, selectedProjectId]);
   // Reading is not sending: the images of an archived project's session are shown too.
   const readImages = useMemo(() => pluginEpoch === null ? undefined : timelineImages.reader(pluginEpoch, session.id),
     [timelineImages, pluginEpoch, session.id]);
@@ -3355,7 +3780,7 @@ function SessionWorkspace({ session, snapshot, selectedProjectId, preferredCompo
     aria-label={t("Session info")} title={`${t("Session info")} (Ctrl+G, Ctrl+T)`} aria-haspopup="dialog" aria-expanded={infoOpen}
     onClick={openInfo} />;
   // A relative link of a message, of the notes or of a tool window of this session starts from the folder it works in.
-  return <MarkdownLinkScopeContext.Provider value={linkScope}><BackgroundCallsContext.Provider value={backgroundCallStates}><div className="session-workspace" data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate}>
+  return <MarkdownLinkScopeContext.Provider value={linkScope}><BackgroundCallsContext.Provider value={backgroundCallStates}><div className="session-workspace" inert={!canAdmit()} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       lifetime={infoLifetime} canRead={() => !!mutation?.capability.canMutate()}
       target={ownedSession && !demoMode && mutation?.capability.canMutate() ? runtimeTarget(snapshot, { sessionId: session.id, projectId: selectedProjectId, path: sessionScopePath(session) }, status?.hostEpoch ?? undefined) : null} />}
@@ -3370,13 +3795,13 @@ function SessionWorkspace({ session, snapshot, selectedProjectId, preferredCompo
           onWheel={event => { newest.cancel(); timeline.wheel(event); }} onKeyDown={timeline.keyDown}
           onPointerDown={event => { newest.cancel(); timeline.pointerDown(event); }}
           onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
-        <History observing={observing} sessionId={session.id} canInspect={() => infoLifetime.current()} onNotesChange={onNotesChange} onUsageChange={setPersistedUsage} onSettled={onHistorySettled}
+        <PluginPaneContext.Provider value={timelinePane}><History observing={observing} sessionId={session.id} canInspect={() => infoLifetime.current()} onNotesChange={onNotesChange} onUsageChange={setPersistedUsage} onSettled={onHistorySettled}
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} onNewerOmitted={setNewerOmitted}
           onNavigationReset={resetMessageNotice} newestRequest={newest.requestRef} onNewestResult={newest.onResult}
           read={readTimeline} readPluginEvents={readPluginEvents} readImages={readImages} readTool={readTool} toolOutputs={toolOutputs}
           outgoing={ownedSession && status?.hostEpoch ? submissions.outgoing(status.hostEpoch, session.id) : noOutgoing}
           onAcknowledgeOutgoing={submissions.acknowledgeOutgoing}
-          live={ownedSession ? live?.snapshot?.session ?? null : null} />
+          live={ownedSession ? live?.snapshot?.session ?? null : null} /></PluginPaneContext.Provider>
         {ownedSession && status?.hostEpoch
         ? <>
           <LiveSessionPanel observing={observing} store={display} hostEpoch={status.hostEpoch} sessionId={session.id} capability={mutation!.capability} />
@@ -3404,12 +3829,12 @@ function SessionWorkspace({ session, snapshot, selectedProjectId, preferredCompo
         <div className="ask-form-slot" ref={setAskFormSlot} hidden={askMode === "none"} />
         <SessionComposerGate snapshot={snapshot} projectId={selectedProjectId} session={session} chrome={chrome}
           epoch={ownedHost ? status!.hostEpoch! : null}
-          owned={status?.hostEpoch && mutation ? <OwnedSessionPanel nativeChild={session.nativeChild} observing={observing} active={active} onRunActivity={(value, background) => {
+          owned={status?.hostEpoch && mutation ? <OwnedSessionPanel nativeChild={session.nativeChild} canAdmit={canAdmit} observing={observing} active={active} onRunActivity={(value, background) => {
             setRunning(value);
             const calls = backgroundCalls(background ?? []);
             setBackgroundCallStates(current => current.size === calls.size && [...calls].every(([call, state]) => current.get(call) === state) ? current : calls);
             onRunActivity?.(value, runningBackgroundTasks(background ?? []).length);
-          }} toolOutputs={toolOutputs} sessionId={session.id} epoch={status.hostEpoch} submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} capability={mutation.capability} runtimeReader={runtimeReader} permissionReviewer={status.commandReviewEnabled ? permissionReviewer : null} configuration={configurationSnapshot} draftIndicators={draftIndicators} selections={selections}
+          }} toolOutputs={toolOutputs} sessionId={session.id} remoteControlRequest={remoteControlRequest} epoch={status.hostEpoch} submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} capability={mutation.capability} runtimeReader={runtimeReader} permissionReviewer={status.commandReviewEnabled ? permissionReviewer : null} configuration={configurationSnapshot} draftIndicators={draftIndicators} selections={selections}
               persistedUsage={persistedUsage} usageTarget={ownedSession && verifiedReminderCountTarget(snapshot, session, selectedProjectId) ? {
                 epoch: status.hostEpoch, sessionId: session.id, scope: selectedProjectId === null ? "global" : "project",
                 projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : sessionScopePath(session) } : null}
@@ -3453,11 +3878,11 @@ function DemoConversation({ session }: { session: WorkspaceSession }) {
   </section>;
 }
 
-function ConfigurationPanel({ preferences }: { preferences: Parameters<typeof GeneralSettings>[0] }) {
+function ConfigurationPanel({ preferences }: { preferences: Parameters<typeof AppearanceSettings>[0] }) {
   const { t } = useShellLanguage();
   return <div className="configuration-page settings-card-page">
     <header className="page-heading"><span className="eyebrow">{t("Personalization")}</span><h1>{t("Appearance")}</h1></header>
-    <div className="settings-grid"><GeneralSettings {...preferences} /></div>
+    <div className="settings-grid"><AppearanceSettings {...preferences} /></div>
   </div>;
 }
 

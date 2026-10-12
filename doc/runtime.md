@@ -421,6 +421,33 @@ selection and deduplication rules remain. Callers without a scope retain the pre
 defaults and full ancestor walk. The runtime constructor and the template provider's original
 constructor remain available.
 
+Project instruction files are optional context, not a prerequisite for loading history or
+sending a prompt. Both the raw-agent composer and `SystemPromptBuilder` use
+`AgentInstructionFileReader` to isolate filesystem I/O, access-denial and security exceptions
+per candidate/file. Metadata is queried directly rather than using `File.Exists`, which hides
+access errors as absence. Ordinary absent candidate names are quiet; a selected file that
+disappears before it can be inspected/read is reported. Other failures, including cancellation
+and invalid inputs, are not suppressed, and filesystem permissions are never changed.
+
+Ancestor order, one-largest-file-per-directory selection, ordinal-ignore-case path tie-breaking,
+deduplication and worktree mapping remain unchanged. A candidate whose metadata is unavailable
+is excluded from selection, leaving accessible siblings eligible. If the selected file cannot
+be read, it is omitted without promoting a smaller sibling; accessible ancestors, descendants
+and other project roots still contribute normally. Successful content, formatting and prompt
+hash inputs are unchanged. Omitted files are not listed as included manifest sources.
+
+Each failed path produces one warning per composition pass, with the path, failing operation
+and error message, explicitly stating that its guidance is unavailable. Orchestration records
+`unreadable_project_context_file` in the prompt bundle/manifest diagnostics and publishes the
+existing `SessionHostEvent` warning during attachment (including history attachment). This is
+host status feedback, not a new durable journal record. Raw-agent composition emits the
+existing persisted `AgentSessionUpdateEvent` warning before a send or manual compaction; remote
+control uses live warning feedback, like its status events, without writing run-owned history.
+A later composition retries normal reads; no permission elevation, persistent
+failure cache or new UI flow is introduced. Windows locked-file regressions exercise real I/O;
+synthetic access/metadata failures exercise the shared policy without changing ACLs and do not
+qualify Linux sandbox behavior.
+
 This is a **lexical discovery policy, not a filesystem sandbox or ownership grant**. It does
 not resolve links/reparse points, bound builtin-skill source lookup or Git configuration
 discovery, isolate plugins/providers/authentication, or authorize tools. A scoped host is not
@@ -705,10 +732,12 @@ behavior, not an inferred exact-run capability. Trusted TUI registrations are un
 Admission requires an exact session and bound provider identity and an `AgentCommandPermissionRequest`
 with complete nonblank command and working directory. `ApprovalId`, `Actions`, `Network`,
 `ProposedExecPolicyAmendment` and `ProposedNetworkPolicyAmendments` must all be null (not empty
-collections). Fields are validated without truncation or normalization: well-formed UTF-16, no
-NUL, and no controls or surrounding whitespace in identity fields. Conservative limits, in UTF-16
-code units, are 128 for session/provider/interaction/run identities, 4,096 for command, 1,024 for
-directory and 1,024 for optional reason. Other typed requests and raw/generic requests deny.
+collections). Fields are validated without normalization: well-formed UTF-16, no NUL, and no
+controls or surrounding whitespace in identity fields. Conservative limits, in UTF-16 code units, are
+128 for session/provider/interaction/run identities and 1,024 for directory and grant root. A command
+longer than 4,096 units, or a reason longer than 1,024, is not denied: the snapshot keeps its start (cut
+without splitting a character) and says so (`SessionPermissionSnapshot.Shortened`), and the card warns
+that allowing it allows more than it shows. Other typed requests and raw/generic requests deny.
 Only **Allow Once**, **Deny** and **Cancel** resolve owned records; the existing trusted
 `ResolveAsync` cannot grant **Allow for Session** on them. Immutable validated scalar snapshots
 are retained rather than mutable request collections.
@@ -920,6 +949,8 @@ A normal prompt follows this path:
 6. Normalized `AgentEvent` values are observed, persisted when applicable, and converted into `SessionRuntimeEvent` values.
 7. The runtime marks the session idle, updates usage/state, and drains at most one queued prompt for that session.
 
+Only a pending queue item (`queued`, `submitting`) needs its text again: it is what the drain submits, and it survives a restart whole. When the state is persisted (`SessionViewJournalStore.CompactForJournal`), a handled item (`submitted`, `failed`) keeps its small fields and its preview in place of its text, only the newest 20 handled items are kept, and `prompt_provenance` is capped at the newest 100 entries (plus those of pending items), so a `codealta.sessionState` record has a size that does not depend on the history of the session.
+
 Busy-session sends are queued when requested by UI or live-tool options. Queue items keep caller attribution and are durable enough for runtime recovery paths that read session state. Steering requests are sent only when a run is active and the provider/runtime supports `SteerAsync`; otherwise CodeAlta falls back to normal send or re-queues according to the caller path.
 
 Those legacy UI/live-tool paths are distinct from volatile owned deferred text execution above;
@@ -938,7 +969,7 @@ A local session:
 - can transfer replayable local history to another compatible configured provider when no exact provider continuation state exists;
 - persists session summary/state snapshots and legacy session-view headers/state into the same JSONL journal.
 
-The journal path is `~/.alta/sessions/yyyy/MM/dd/<session-id>.jsonl`. Startup session listing reads a local projection cache at `~/.alta/cache/cache.sqlite3` first, then reconciles external journal additions/changes after the initial projection; journals remain the source of truth and are used to rebuild a missing or corrupt cache. Optional traces live at `~/.alta/sessions/traces/<session-id>.trace` when protocol tracing is enabled for a provider.
+The journal path is `~/.alta/sessions/yyyy/MM/dd/<session-id>.jsonl`. Startup session listing reads a local projection of the sessions in the application database (`~/.alta/data/alta.sqlite3`, see `catalog-and-config.md`) first, then reconciles external journal additions/changes after the initial projection; journals remain the source of truth and are used to rebuild the projection when its tables are missing, damaged or stale. Optional traces live at `~/.alta/sessions/traces/<session-id>.trace` when protocol tracing is enabled for a provider.
 
 Built-in file mutation tools use `AgentTurnFileChangeTracker` for per-tool and whole-turn diffs.
 Text snapshot capture skips files larger than 1 MiB and retains at most 8,388,608 text characters
@@ -966,6 +997,14 @@ CodeAlta-runtime providers can receive host-injected tools. Current built-ins ar
 - `delete_file_or_dir`
 - `rename_file_or_dir`
 - `apply_patch`
+
+`shell_command.timeoutMs` bounds both shell execution and stdout/stderr collection. A child
+that inherits an output pipe can keep it open after the shell exits; the deadline still applies.
+Omitting the timeout sets no deadline. Caller cancellation is reported as cancellation, not a
+timeout. On either outcome the host stops its output readers and attempts to terminate the
+still-running shell tree; it does not rediscover or terminate orphaned children after the shell
+has exited. Launch long-lived applications with output redirected to their own log files rather
+than inheriting the tool's pipes.
 
 Mutation and shell tools flow through host permission handling. Tool schemas are bridged to provider-specific declarations, including strict-schema normalization where required. `request_user_input` is registered only when the send explicitly sets default-false `EnableUserInputTool` and has a selected user-input callback. A profile may disable it but cannot independently activate it. `OnUserInputRequest` selects a per-send callback or falls back to the session callback when null; a callback alone never enables the tool. Retained definitions keep their original callback selection. Owned input adds the separate run/attachment authority described above; other provider implementations must explicitly support these options.
 
@@ -1080,7 +1119,7 @@ Prompt resources are file-backed under `prompts/` roots:
 - user-global content: `~/.alta/prompts/`;
 - project-local content: `<project>/.alta/prompts/`.
 
-The user guide of the site ships beside each application, in `content/user-guide/`: the pages of `site/docs` (`readme.md` lists them) and, in `img/`, the pictures of that application the pages show (`alta-desktop-*.webp` with CodeAlta Desktop, the `alta-*.png` and `alta-*.gif` of the terminal with CodeAlta TUI). The project files of the two applications copy them (`Content` items linked under `content/user-guide`), so a page added to the site is shipped with the next build. `SystemPromptContentRoots.ShippedUserGuideRoot` is the folder; when it has a `readme.md`, the runtime context of the system prompt names it and tells the agent to answer questions about CodeAlta itself from it.
+The user guide of the site ships beside each application, in `content/user-guide/`: the pages of `site/docs` (`readme.md` lists them) and, in `img/`, the pictures of that application the pages show (`alta-desktop-*.webp` with CodeAlta Desktop, the `alta-*.png` and `alta-*.gif` of the terminal with CodeAlta TUI). The project files of the two applications copy them (`Content` items linked under `content/user-guide`), so a page added to the site is shipped with the next build. CodeAlta Desktop also ships the navigation of the guide (the `menu.yml` of `site/docs` and of each folder that has its own) and shows the guide in its Documentation tab (see "Documentation" in `doc/desktop.md`). `SystemPromptContentRoots.ShippedUserGuideRoot` is the folder; when it has a `readme.md`, the runtime context of the system prompt names it and tells the agent to answer questions about CodeAlta itself from it.
 
 Each root can contain `system/<id>.system-prompt.md` and `agents/<id>.prompt.md`. Source precedence is deterministic: built-in < global < project. A later source with the same id replaces the earlier source by default. Add `mode: append` (or `append: true`) to a system or agent prompt's frontmatter to append its body to the nearest lower-precedence replacement chain instead. Appended agent prompts inherit lower-precedence metadata such as `name`, `description`, `system`, and generated-part options unless the appended file sets those fields.
 

@@ -19,12 +19,14 @@ public sealed class NoopPluginServices : IPluginServices
         Logger = logger;
         Ui = new NoopPluginUiService();
         State = new NoopPluginStateStore();
+        Database = new NoopPluginDatabase();
         Workspace = new NoopPluginWorkspaceService();
         Sessions = new NoopPluginSessionService();
         Prompts = new NoopPluginPromptService();
         Agents = new NoopPluginAgentService();
         Tasks = new NoopPluginTaskService();
         Alta = new NoopPluginAltaService();
+        Canvases = NoopPluginCanvasService.Instance;
     }
 
     /// <inheritdoc />
@@ -35,6 +37,9 @@ public sealed class NoopPluginServices : IPluginServices
 
     /// <inheritdoc />
     public IPluginStateStore State { get; }
+
+    /// <inheritdoc />
+    public IPluginDatabase Database { get; }
 
     /// <inheritdoc />
     public IPluginWorkspaceService Workspace { get; }
@@ -53,6 +58,9 @@ public sealed class NoopPluginServices : IPluginServices
 
     /// <inheritdoc />
     public IPluginAltaService Alta { get; }
+
+    /// <inheritdoc />
+    public IPluginCanvasService Canvases { get; }
 
     /// <summary>
     /// Creates no-op services with a default logger.

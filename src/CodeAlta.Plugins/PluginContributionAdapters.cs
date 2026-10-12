@@ -56,6 +56,21 @@ public sealed record PluginAdapterOperationOptions
 /// <param name="Item">The status item.</param>
 public sealed record PluginStatusEntry(PluginContributionRegistration Registration, PluginStatusItem Item);
 
+/// <summary>A button of a plugin, with its state for a context.</summary>
+/// <param name="Registration">The button contribution.</param>
+/// <param name="Button">The button.</param>
+/// <param name="State">The state the plugin gave for the context, or the default state.</param>
+public sealed record PluginButtonEntry(PluginContributionRegistration Registration, PluginButtonContribution Button, PluginButtonState State);
+
+/// <summary>A card of the landing page, with what its plugin gave for a space.</summary>
+/// <param name="Registration">The card contribution.</param>
+/// <param name="Contribution">The card as the plugin declares it.</param>
+/// <param name="Context">The space and the project the card was asked about.</param>
+/// <param name="Card">What the card shows, or <see langword="null"/> when the plugin leaves it out or could not write it.</param>
+/// <param name="Failed">Whether the plugin threw or did not answer in time: the card is shown as one that could not be read.</param>
+public sealed record PluginLandingCardEntry(PluginContributionRegistration Registration, PluginLandingCardContribution Contribution, PluginLandingCardContext Context,
+    PluginLandingCard? Card, bool Failed);
+
 /// <summary>The content of a UI region and the contribution it comes from.</summary>
 /// <param name="Registration">The content contribution.</param>
 /// <param name="Content">The content.</param>
@@ -182,6 +197,8 @@ public sealed class PluginContributionAdapterService
 {
     private readonly PluginContributionRegistry _registry;
     private readonly PluginRuntimeDiagnosticStore? _diagnostics;
+    // The calls of landing cards that run, by the card as its plugin declared it: a card that is gone with its plugin takes its calls with it.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PluginLandingCardContribution, LandingReads> _landingReads = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PluginContributionAdapterService"/> class.
@@ -210,11 +227,13 @@ public sealed class PluginContributionAdapterService
     /// <summary>
     /// Executes a command contribution by contribution snapshot.
     /// </summary>
+    /// <remarks>Explicit dependency-retention failures propagate with the original task's complete failure graph.</remarks>
     /// <param name="activePlugins">Active plugins used to build operation contexts.</param>
     /// <param name="contribution">The command contribution.</param>
     /// <param name="options">Operation options.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The command result and diagnostics.</returns>
+    /// <exception cref="Exception">The original command reports unconfirmed dependency release.</exception>
     public async ValueTask<(PluginCommandResult Result, IReadOnlyList<PluginRuntimeDiagnostic> Diagnostics)> ExecuteCommandAsync(
         IReadOnlyList<ActivePluginInstance> activePlugins,
         PluginCommandContribution contribution,
@@ -240,11 +259,14 @@ public sealed class PluginContributionAdapterService
             try
             {
                 var context = CreateCommandContext(active, options, cancellationToken);
-                var result = await command.Handler(context, cancellationToken).ConfigureAwait(false);
+                var original = command.Handler(context, cancellationToken).AsTask();
+                PluginCommandResult result;
+                try { result = await original.ConfigureAwait(false); }
+                catch when (original.Exception is { } failure && PluginDependencyRetention.Contains(failure)) { throw failure; }
                 context.Invalidate();
                 return (result, diagnostics);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException && !PluginDependencyRetention.Contains(ex))
             {
                 LogCallbackFailure(active, "Command contribution failed.", ex);
                 diagnostics.Add(AddDiagnostic(CreateCallbackDiagnostic(registration, "Command contribution failed.", ex)));
@@ -527,6 +549,7 @@ public sealed class PluginContributionAdapterService
     }
 
     /// <summary>Runs early startup contribution handlers and returns early resource contributions.</summary>
+    /// <exception cref="Exception">An original startup handler reports unconfirmed dependency release.</exception>
     public async ValueTask<PluginStartupAdapterResult> RunStartupAsync(
         IReadOnlyList<ActivePluginInstance> activePlugins,
         IReadOnlyList<string> rawArguments,
@@ -554,10 +577,12 @@ public sealed class PluginContributionAdapterService
             var context = CreateStartupContext(active, options, rawArguments, cancellationToken);
             try
             {
-                await startup.Handler(context, cancellationToken).ConfigureAwait(false);
+                var original = startup.Handler(context, cancellationToken).AsTask();
+                try { await original.ConfigureAwait(false); }
+                catch when (original.Exception is { } failure && PluginDependencyRetention.Contains(failure)) { throw failure; }
                 context.Invalidate();
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException && !PluginDependencyRetention.Contains(ex))
             {
                 LogCallbackFailure(active, "Startup contribution failed.", ex);
                 diagnostics.Add(AddDiagnostic(CreateCallbackDiagnostic(registration, "Startup contribution failed.", ex)));
@@ -796,6 +821,188 @@ public sealed class PluginContributionAdapterService
         }
 
         return items;
+    }
+
+    /// <summary>Gets the buttons that active plugins put at a place, with their state for a context.</summary>
+    /// <param name="activePlugins">Active plugins used to build operation contexts.</param>
+    /// <param name="place">The place to read, or <see langword="null"/> for every place.</param>
+    /// <param name="spaceId">The shown space, or <see langword="null"/>.</param>
+    /// <param name="options">Operation options: the project and session the buttons are asked about.</param>
+    /// <returns>The buttons in contribution order. A button whose plugin throws from its state callback has the default state and the failure is recorded.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="activePlugins"/> is null.</exception>
+    public IReadOnlyList<PluginButtonEntry> GetButtonEntries(IReadOnlyList<ActivePluginInstance> activePlugins, PluginButtonPlace? place, string? spaceId, PluginAdapterOperationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(activePlugins);
+        if (IsHeadlessOrNonInteractive(options)) return [];
+        var entries = new List<PluginButtonEntry>();
+        foreach (var registration in GetRegistrations(PluginPoint.Ui, options))
+        {
+            if (registration.Contribution is not PluginButtonContribution button || place is { } wanted && button.Place != wanted
+                || !TryGetActivePlugin(activePlugins, registration, out var active))
+            {
+                continue;
+            }
+
+            var state = PluginButtonState.Default;
+            if (button.GetState is { } getState)
+            {
+                try
+                {
+                    state = getState(new PluginButtonContext(button.Place, spaceId, options?.ProjectId, options?.SessionId)) ?? PluginButtonState.Default;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    LogCallbackFailure(active, "Button state callback failed.", ex);
+                    AddDiagnostic(CreateCallbackDiagnostic(registration, "Button state callback failed.", ex));
+                }
+            }
+
+            entries.Add(new PluginButtonEntry(registration, button, state));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// Asks the active plugins for the cards they pin on the landing page of a space. The cards are asked at the same time, each
+    /// with its own time limit: a card that throws or does not answer is returned as failed, and the others are not affected.
+    /// </summary>
+    /// <param name="activePlugins">Active plugins.</param>
+    /// <param name="spaceId">The space the landing page is shown in, or <see langword="null"/>.</param>
+    /// <param name="spaceProjectIds">The eligible projects of that space, or <see langword="null"/> to allow every project. Catalog-backed callers supply only existing, unarchived project IDs, including for the default space.</param>
+    /// <param name="timeout">How long to wait for one card. The activation retains a callback that outlives this wait until it ends.</param>
+    /// <param name="cancellationToken">A token to cancel the reading.</param>
+    /// <returns>The cards in contribution order; a card that its plugin leaves out is not in the list.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="activePlugins"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="timeout"/> is not positive.</exception>
+    public async ValueTask<IReadOnlyList<PluginLandingCardEntry>> GetLandingCardEntriesAsync(IReadOnlyList<ActivePluginInstance> activePlugins, string? spaceId,
+        IReadOnlySet<string>? spaceProjectIds, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(activePlugins);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        var pending = new List<Task<PluginLandingCardEntry?>>();
+        foreach (var registration in _registry.GetSnapshot())
+        {
+            if (registration.Handle.Point != PluginPoint.LandingCard || registration.Contribution is not PluginLandingCardContribution card
+                || !TryGetActivePlugin(activePlugins, registration, out var active))
+            {
+                continue;
+            }
+
+            string? projectId = null;
+            if (registration.Scope != PluginScope.Global)
+            {
+                // A plugin of a project speaks of that project: its card is on the landing page of the spaces the project is in.
+                projectId = registration.ScopeProjectId;
+                if (string.IsNullOrWhiteSpace(projectId) || spaceProjectIds is not null && !spaceProjectIds.Contains(projectId)) continue;
+            }
+
+            pending.Add(ReadLandingCardAsync(registration, card, active, new PluginLandingCardContext(spaceId, projectId), timeout, cancellationToken));
+        }
+
+        var entries = await Task.WhenAll(pending).ConfigureAwait(false);
+        return [.. entries.OfType<PluginLandingCardEntry>()];
+    }
+
+    private async Task<PluginLandingCardEntry?> ReadLandingCardAsync(PluginContributionRegistration registration, PluginLandingCardContribution card, ActivePluginInstance active,
+        PluginLandingCardContext context, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var (reading, started) = StartOrJoinLandingRead(card, active, context, timeout);
+        if (!started)
+        {
+            // A call of the card runs, started before this reading: what it returns may be older than the question. The reading waits for
+            // it to end and asks again, so that calls of a card follow one another. A call that does not end within the limit is not
+            // followed by another one: the card failed, and its handler holds what it holds until it returns.
+            try
+            {
+                await reading.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                if (active.RuntimeContext.LifetimeCancellationToken.IsCancellationRequested) return null;
+                if (!reading.IsCompleted) return new PluginLandingCardEntry(registration, card, context, null, Failed: true);
+            }
+
+            (reading, started) = StartOrJoinLandingRead(card, active, context, timeout);
+        }
+
+        try
+        {
+            // The wait ends at the limit even when the plugin ignores its token: one card never holds the page.
+            var shown = await reading.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            return shown is null ? null : new PluginLandingCardEntry(registration, card, context, shown, Failed: false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // The plugin stopped while it was asked: it has no card any more.
+            if (active.RuntimeContext.LifetimeCancellationToken.IsCancellationRequested) return null;
+            // The failure of one call of the plugin is told once, by the reading that made the call, not by each one that waited for it.
+            if (started)
+            {
+                LogCallbackFailure(active, "Landing card callback failed.", ex);
+                AddDiagnostic(CreateCallbackDiagnostic(registration, ex is TimeoutException or OperationCanceledException ? "Landing card callback did not answer in time." : "Landing card callback failed.", ex));
+            }
+
+            return new PluginLandingCardEntry(registration, card, context, null, Failed: true);
+        }
+    }
+
+    // The call of a card for a space that is running, or a new one. A card is asked once at a time for the same space and project, so a
+    // handler that never returns holds one thread and one token, however often the page asks. Its time limit and plugin lifetime signal
+    // cancellation, but the activation retains the original until it ends; the reader's wait is not the callback's lifetime.
+    private (Task<PluginLandingCard?> Reading, bool Started) StartOrJoinLandingRead(PluginLandingCardContribution card, ActivePluginInstance active, PluginLandingCardContext context, TimeSpan timeout)
+    {
+        var reads = _landingReads.GetValue(card, static _ => new LandingReads());
+        lock (reads.Gate)
+        {
+            // A call that ended is not an answer to a new question, whether or not it was taken out of the table yet.
+            if (reads.Running.TryGetValue(context, out var running) && !running.IsCompleted) return (running, false);
+            var reading = ReadOwnedLandingCardAsync(card, active, context, timeout);
+            reads.Running[context] = reading;
+            // Observe late failures even when no reader remains. Token cleanup is inside activation ownership, before it releases the callback.
+            _ = reading.ContinueWith(task =>
+            {
+                _ = task.Exception;
+                lock (reads.Gate)
+                {
+                    if (reads.Running.TryGetValue(context, out var current) && ReferenceEquals(current, task)) reads.Running.Remove(context);
+                }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            return (reading, true);
+        }
+    }
+
+    private static async Task<PluginLandingCard?> ReadOwnedLandingCardAsync(PluginLandingCardContribution card, ActivePluginInstance active,
+        PluginLandingCardContext context, TimeSpan timeout)
+    {
+        PluginLandingCard? shown = null;
+        // Admission and close share the activation gate. Retain the real callback, not the reader's WaitAsync wrapper, and preserve
+        // the event scope so that a card cannot join its own activation through stop/reload or shutdown.
+        var admission = await active.ObserveOwnedAgentEventAsync(async () =>
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(active.RuntimeContext.LifetimeCancellationToken);
+            limit.CancelAfter(timeout);
+            // Even a synchronous prefix that blocks must stay off the window and inside the admitted original.
+            shown = await Task.Run(() => card.GetCard(context, limit.Token).AsTask(), CancellationToken.None).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+        if (admission == PluginAgentEventAdmission.Capacity)
+            throw new InvalidOperationException("Plugin landing card callback admission is at capacity.");
+        return shown; // Closing admits nothing and leaves the card out.
+    }
+
+    private sealed class LandingReads
+    {
+        public Lock Gate { get; } = new();
+
+        public Dictionary<PluginLandingCardContext, Task<PluginLandingCard?>> Running { get; } = [];
     }
 
     /// <summary>Creates the content of a UI region with the contribution each one comes from.</summary>

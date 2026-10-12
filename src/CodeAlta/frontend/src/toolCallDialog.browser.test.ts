@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "./browserTarget";
 
 const edge = browserExecutable;
 
@@ -35,13 +35,8 @@ test("the window of a tool call follows it: live output, then its record, with a
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body class="bp6-dark"><div id="root"></div><script src="fixture.js"></script></body></html>');
     browser = spawn(edge!, [...browserBaseArgs, "--window-size=1400,1000",
-      `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore", windowsHide: true });
-    let port = "";
-    for (let attempt = 0; attempt < 100 && !port; attempt++) {
-      try { port = (await readFile(join(root, "profile", "DevToolsActivePort"), "utf8")).split(/\r?\n/)[0]; }
-      catch { await new Promise(resolve => setTimeout(resolve, 50)); }
-    }
-    assert.match(port, /^\d+$/);
+      `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages: { type?: string; webSocketDebuggerUrl?: string }[] = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10_000) })).json();
     socket = new WebSocket(pages.find(value => value.type === "page")!.webSocketDebuggerUrl!);
     await new Promise<void>((resolve, reject) => { socket!.addEventListener("open", () => resolve(), { once: true }); socket!.addEventListener("error", () => reject(Error("Browser unavailable")), { once: true }); });
@@ -79,6 +74,12 @@ test("the window of a tool call follows it: live output, then its record, with a
     assert.equal(await evaluate(`${dialog}.querySelector('.tool-command-text').textContent`), "dotnet build\n  -c Release");
     assert.equal(await evaluate(`${dialog}.querySelector('.tool-waiting').textContent`), "Waiting for output…");
     assert.equal(await evaluate(`[...${dialog}.querySelectorAll('.tool-tabs > .bp6-tab-list [role=tab]')].map(tab=>tab.textContent).join('|')`), "Output|Details");
+    // The arrow keys move between the tabs (Blueprint skips them under React 19 unless each Tab says `disabled={false}`).
+    await evaluate(`${dialog}.querySelector('.tool-tabs > .bp6-tab-list [role=tab]').focus(); true`);
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+    assert.equal(await wait(`document.activeElement?.textContent==='Details'`), true, "The arrow key moves from Output to Details.");
+    await evaluate(`${dialog}.querySelector('.tool-tabs > .bp6-tab-list [role=tab]').focus(); true`);
     assert.equal(await wait("toolFixture.state.opened.length===1"), true);
     await evaluate(`toolFixture.push('call',{text:'step 1\\nstep 2\\n',start:'0',total:'14',isReset:true})`);
     assert.equal(await wait(`${terminal}.includes('step 1') && ${terminal}.includes('step 2')`), true, "The terminal shows the live output.");

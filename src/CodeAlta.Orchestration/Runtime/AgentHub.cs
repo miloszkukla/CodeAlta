@@ -11,8 +11,14 @@ namespace CodeAlta.Orchestration.Runtime;
 /// <see cref="AgentHub"/> owns active in-memory session attachments, per-session run/control coordination,
 /// subscriptions, and lifecycle events. Persisted session discovery/listing and model-provider probing are owned by
 /// the session catalog and provider initialization services, not by this facade.
+/// When composed with retention admission, preparation claims precede provider construction and remain owned by
+/// the original attachment until its references, provider callbacks and dependency disposal have completed.
+/// Canceling a waiter cannot release these claims. Resume also requires a currently existing owned journal.
+/// Raw model-provider registrations transfer executor lifetime to <see cref="AgentRuntime"/>; their provider
+/// wrapper must not own independent session work. The executor is disposed by that runtime, not twice through
+/// both runtime and wrapper. Direct session-provider runtimes retain their own disposal ownership.
 /// </remarks>
-public sealed class AgentHub : IAsyncDisposable
+public sealed partial class AgentHub : IAsyncDisposable
 {
     private readonly ModelProviderRegistry _modelProviderRegistry;
     private readonly string? _stateRootPath;
@@ -45,12 +51,27 @@ public sealed class AgentHub : IAsyncDisposable
         ModelProviderRegistry modelProviderRegistry,
         string? stateRootPath = null,
         IAgentSessionProjectionCache? sessionProjectionCache = null)
+        : this(modelProviderRegistry, stateRootPath, sessionProjectionCache, null)
+    {
+    }
+
+    /// <summary>Creates a hub whose preparation and original attachment lifetimes exclude automatic retention.</summary>
+    /// <param name="modelProviderRegistry">Registry used to construct providers, after retention admission.</param>
+    /// <param name="stateRootPath">The owning instance's journal root.</param>
+    /// <param name="sessionProjectionCache">Optional shared journal projection cache.</param>
+    /// <param name="retentionAdmission">The same admission registry used by the host's retirement owner; null disables integration.</param>
+    /// <exception cref="ArgumentNullException">The provider registry is null.</exception>
+    /// <exception cref="ArgumentException">Retention is configured without an explicit journal root.</exception>
+    public AgentHub(ModelProviderRegistry modelProviderRegistry, string? stateRootPath,
+        IAgentSessionProjectionCache? sessionProjectionCache, ISessionRetentionAdmission? retentionAdmission)
     {
         ArgumentNullException.ThrowIfNull(modelProviderRegistry);
+        if (retentionAdmission is not null) ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
 
         _modelProviderRegistry = modelProviderRegistry;
         _stateRootPath = stateRootPath;
         _sessionProjectionCache = sessionProjectionCache;
+        _retentionAdmission = retentionAdmission;
     }
 
     /// <summary>
@@ -70,32 +91,14 @@ public sealed class AgentHub : IAsyncDisposable
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The active session handle.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when no provider key was provided, or when the provider returns a different requested session identifier.</exception>
+    /// <exception cref="InvalidOperationException">No provider key was provided, the provider changed the requested identity, or retirement owns a requested identity.</exception>
     public async Task<AgentSessionHandle> StartSessionAsync(
         AgentSessionCreateOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var providerId = ResolveProviderId(options);
-        var runtime = await CreateStartedProviderRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
-        IAgentSession? session = null;
-        try
-        {
-            session = await runtime.CreateSessionAsync(WithNativeHost(options, providerId, runtime), cancellationToken).ConfigureAwait(false);
-            EnsureRuntimePreservedRequestedSessionId(options.SessionId, session.SessionId);
-            return await AttachSessionAsync(providerId, runtime, session, options.ParentSessionId, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (session is not null)
-            {
-                await session.DisposeAsync().ConfigureAwait(false);
-            }
-
-            await runtime.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
+        return await PrepareSessionAsync(options, null, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -107,7 +110,8 @@ public sealed class AgentHub : IAsyncDisposable
     /// <returns>The active session handle.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="sessionId"/> is empty.</exception>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when no provider key was provided, or when the provider returns a different requested session identifier.</exception>
+    /// <exception cref="InvalidOperationException">No provider key was provided, the provider changed the requested identity, or retirement owns a requested identity.</exception>
+    /// <exception cref="KeyNotFoundException">Retention admission is configured and the session no longer has an owned journal.</exception>
     public async Task<AgentSessionHandle> ResumeSessionAsync(
         string sessionId,
         AgentSessionResumeOptions options,
@@ -117,55 +121,7 @@ public sealed class AgentHub : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         await _nativeResumeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var store = _stateRootPath is null ? null : new FileSystemAgentSessionStore(new(_stateRootPath), _journalFile, _sessionProjectionCache);
-            var summary = store is null ? null : await store.GetSessionSummaryAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            var native = summary?.NativeBinding;
-            var state = store is null ? null : await store.GetStateAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            var providerId = native is null ? ResolveProviderId(options) : new ModelProviderId(native.ProviderKey);
-            if (native is not null && options.ProviderKey is { } requested && requested != native.ProviderKey)
-                throw new NotSupportedException("Native child views cannot change providers.");
-            ProviderSessionRuntimeLease? runtime = null;
-            if (native is not null || state?.ProviderKey == providerId.Value)
-            {
-                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var existing = _sessions.Values.FirstOrDefault(entry => entry.SessionId == sessionId && !entry.Lifetime.DependenciesReleased &&
-                        (native is not null || state is not null && entry.Runtime.OwnsStateOwner(state)));
-                    if (existing is not null) return existing.Handle;
-                    lock (_disposalGate)
-                        runtime = _sessions.Values.Select(entry => entry.Runtime).Concat(_retiredRuntimes.Keys).Distinct()
-                            .FirstOrDefault(candidate => (native is not null ? candidate.OwnsOwner(native.RootOwnerId) : state is not null && candidate.OwnsStateOwner(state)) && candidate.TryAddReference());
-                }
-                finally { _gate.Release(); }
-                if (native is not null && runtime is null && !_modelProviderRegistry.ListProviders().Any(provider => provider.ProviderId.Value == native.ProviderKey && provider.ProviderType == summary!.ProtocolFamily))
-                    return await AttachSessionAsync(providerId, new ProviderSessionRuntimeLease(), new JournalNativeSessionView(providerId, native, store!), native.ParentSessionId, cancellationToken).ConfigureAwait(false);
-            }
-            runtime ??= await CreateStartedProviderRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
-            IAgentSession? session = null;
-            try
-            {
-                session = await runtime.ResumeSessionAsync(sessionId, (AgentSessionResumeOptions)WithNativeHost(options, providerId, runtime), cancellationToken).ConfigureAwait(false);
-                EnsureRuntimePreservedRequestedSessionId(sessionId, session.SessionId);
-                // Cold child attachment may have completed through the host before Resume returned.
-                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var attached = native is null ? null : _sessions.Values.FirstOrDefault(entry => entry.SessionId == sessionId && !entry.Lifetime.DependenciesReleased);
-                    if (attached is not null) { runtime.ReleaseReference(); return attached.Handle; }
-                }
-                finally { _gate.Release(); }
-                return await AttachSessionAsync(providerId, runtime, session, native?.ParentSessionId ?? options.ParentSessionId, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                if (session is not null) await session.DisposeAsync().ConfigureAwait(false);
-                await RetireProviderRuntimeAsync(runtime).ConfigureAwait(false);
-                throw;
-            }
-        }
+        try { return await PrepareSessionAsync(options, sessionId.Trim(), cancellationToken).ConfigureAwait(false); }
         finally { _nativeResumeGate.Release(); }
     }
 
@@ -174,7 +130,19 @@ public sealed class AgentHub : IAsyncDisposable
         if (options.NativeChildren is not { } host) return options;
         var wrapped = new AgentNativeChildHost
         {
-            PrepareAsync = host.PrepareAsync,
+            PrepareAsync = async (binding, token) =>
+            {
+                var protection = new PreparationProtection(_retentionAdmission);
+                try
+                {
+                    protection.Acquire(binding.SessionId, binding.ParentSessionId, binding.RootSessionId);
+                    // Transfer before child context construction or journal access. The original runtime
+                    // retains this claim through descendant/background work and uncertain cleanup.
+                    runtime.RetainProtection(protection);
+                }
+                catch { protection.Dispose(); throw; }
+                return await InvokeOriginalAsync(() => host.PrepareAsync(binding, token)).ConfigureAwait(false);
+            },
             PrepareTurnAsync = host.PrepareTurnAsync,
             TurnClosedAsync = host.TurnClosedAsync,
             AttachedAsync = async (view, summary, token) =>
@@ -183,7 +151,8 @@ public sealed class AgentHub : IAsyncDisposable
                 AgentSessionHandle? handle = null;
                 try
                 {
-                    handle = await AttachSessionAsync(providerId, runtime, view, summary.ParentSessionId, token).ConfigureAwait(false);
+                    var entry = new SessionEntry(new AgentSessionCoordinator(view), runtime, RetireProviderRuntimeAsync);
+                    handle = await AttachSessionAsync(providerId, entry, view, summary.ParentSessionId, token).ConfigureAwait(false);
                     if (host.AttachedAsync is { } attach) await attach(view, summary, token).ConfigureAwait(false);
                 }
                 catch
@@ -237,6 +206,12 @@ public sealed class AgentHub : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
+        return await RunAsync(entry, sessionHandleId, takeOptions, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<AgentRunId> RunAsync(SessionEntry entry, AgentSessionHandleId sessionHandleId,
+        Func<AgentSendOptions?> takeOptions, CancellationToken cancellationToken)
+    {
         var original = entry.Lifetime.RecordRun(() => entry.Coordinator.RunAsync(sessionHandleId, takeOptions, _events, cancellationToken));
         try
         {
@@ -253,11 +228,11 @@ public sealed class AgentHub : IAsyncDisposable
 
     // The provider of the session started a turn by itself (a background command of an agent CLI ended): a run is
     // started for it, in its turn among the runs of the session, so that it is shown and recorded as any other.
-    private async Task RunProviderInitiatedAsync(AgentSessionHandleId sessionHandleId, IAgentProviderInitiatedRuns session)
+    private async Task RunProviderInitiatedAsync(SessionEntry entry, AgentSessionHandleId sessionHandleId, IAgentProviderInitiatedRuns session)
     {
         try
         {
-            await RunAsync(sessionHandleId, session.TakeProviderInitiatedRun, CancellationToken.None).ConfigureAwait(false);
+            await RunAsync(entry, sessionHandleId, session.TakeProviderInitiatedRun, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -282,14 +257,8 @@ public sealed class AgentHub : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await entry.Coordinator.SteerAsync(sessionHandleId, options, _events, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            entry.ReleaseReference();
-        }
+        return await ExecuteReferencedAsync(entry,
+            () => entry.Coordinator.SteerAsync(sessionHandleId, options, _events, cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -309,14 +278,14 @@ public sealed class AgentHub : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(handler);
 
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await entry.Coordinator.SubscribeAsync(handler, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            entry.ReleaseReference();
-        }
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.SubscribeAsync(entry, value =>
+            {
+                if (!entry.TryAddReference()) return;
+                Exception? failure = null;
+                try { handler(value); }
+                catch (Exception ex) { failure = ex; throw; }
+                finally { entry.Lifetime.CompleteReference(failure, handler); }
+            }, cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -331,14 +300,7 @@ public sealed class AgentHub : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await entry.Coordinator.GetHistoryAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            entry.ReleaseReference();
-        }
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.GetHistoryAsync(cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -373,8 +335,25 @@ public sealed class AgentHub : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try { return await entry.Coordinator.StopBackgroundTaskAsync(taskId, cancellationToken).ConfigureAwait(false); }
-        finally { entry.ReleaseReference(); }
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.StopBackgroundTaskAsync(taskId, cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Turns the remote control of an attached session on or off (Claude Code's Remote Control). It does not wait
+    /// for a run: it acts on the provider at once.
+    /// </summary>
+    /// <param name="sessionHandleId">The attached session.</param>
+    /// <param name="enabled">Whether the session is to be controlled remotely.</param>
+    /// <param name="name">The name the session is shown under remotely, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The remote control of the session after the request; null for a session whose provider has none.</returns>
+    /// <exception cref="InvalidOperationException">The handle no longer admits references.</exception>
+    /// <exception cref="OperationCanceledException">The request was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The hub or provider is disposed.</exception>
+    public async Task<AgentRemoteControl?> SetRemoteControlAsync(AgentSessionHandleId sessionHandleId, bool enabled, string? name, CancellationToken cancellationToken = default)
+    {
+        var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.SetRemoteControlAsync(enabled, name, cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>Sets the permission mode the next runs of an attached session request, without attaching it again.</summary>
@@ -388,8 +367,7 @@ public sealed class AgentHub : IAsyncDisposable
     public async Task<bool> SetPermissionModeAsync(AgentSessionHandleId sessionHandleId, string? permissionMode, CancellationToken cancellationToken = default)
     {
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try { return entry.Coordinator.SetPermissionMode(permissionMode); }
-        finally { entry.ReleaseReference(); }
+        return await ExecuteReferencedAsync(entry, () => Task.FromResult(entry.Coordinator.SetPermissionMode(permissionMode))).ConfigureAwait(false);
     }
 
     /// <summary>Signals only the expected run on an existing attachment and joins original cancellation work.</summary>
@@ -408,8 +386,7 @@ public sealed class AgentHub : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRunId.Value);
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try { return await entry.Coordinator.AbortRunAsync(expectedRunId, cancellationToken).ConfigureAwait(false); }
-        finally { entry.ReleaseReference(); }
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.AbortRunAsync(expectedRunId, cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -422,14 +399,8 @@ public sealed class AgentHub : IAsyncDisposable
     public async Task<AgentCompactionOutcome?> CompactAsync(AgentSessionHandleId sessionHandleId, CancellationToken cancellationToken = default)
     {
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await entry.Coordinator.CompactAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            entry.ReleaseReference();
-        }
+        return await ExecuteReferencedAsync(entry,
+            () => entry.Coordinator.CompactAsync(cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>Attempts settled idle compaction on this exact attachment without waiting for run admission.</summary>
@@ -444,8 +415,8 @@ public sealed class AgentHub : IAsyncDisposable
     public async Task<AgentCompactionOutcome?> TryCompactWhenIdleAsync(AgentSessionHandleId sessionHandleId, CancellationToken cancellationToken = default)
     {
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
-        try { return await entry.Coordinator.TryCompactWhenIdleAsync(cancellationToken).ConfigureAwait(false); }
-        finally { entry.ReleaseReference(); }
+        return await ExecuteReferencedAsync(entry,
+            () => entry.Coordinator.TryCompactWhenIdleAsync(cancellationToken)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -501,6 +472,12 @@ public sealed class AgentHub : IAsyncDisposable
     private async Task DisposeCoreAsync(Task launch)
     {
         await launch.ConfigureAwait(false);
+        Task preparations;
+        lock (_disposalGate) preparations = _preparationsIdle?.Task ?? Task.CompletedTask;
+        await preparations.ConfigureAwait(false);
+        lock (_disposalGate)
+            if (_retainedPreparations.Count != 0)
+                throw new AgentDependencyRetentionException("hub", "session preparation", _retainedPreparations.ToArray(), this);
         _events.Complete();
 
         SessionEntry[] sessions;
@@ -540,7 +517,7 @@ public sealed class AgentHub : IAsyncDisposable
 
     private async Task<AgentSessionHandle> AttachSessionAsync(
         ModelProviderId providerId,
-        ProviderSessionRuntimeLease runtime,
+        SessionEntry entry,
         IAgentSession session,
         string? parentSessionId,
         CancellationToken cancellationToken)
@@ -554,7 +531,17 @@ public sealed class AgentHub : IAsyncDisposable
             ProviderId = new ModelProviderId(providerId.Value),
             ParentSessionId = normalizedParentSessionId,
         };
-        var entry = new SessionEntry(handle, session.SessionId, new AgentSessionCoordinator(session), runtime, RetireProviderRuntimeAsync);
+        entry.Handle = handle;
+        if (session is IAgentProviderInitiatedRuns providerRuns)
+        {
+            entry.Coordinator.ObserveProviderRuns(providerRuns.OnProviderInitiatedRun(() =>
+            {
+                // Capture the reference before handing the callback to the scheduler. Stopping the entry
+                // closes admission, but cannot release its protection while this original callback runs.
+                if (entry.TryAddReference())
+                    _ = Task.Run(() => RunProviderInitiatedAsync(entry, handleId, providerRuns));
+            }));
+        }
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -567,13 +554,6 @@ public sealed class AgentHub : IAsyncDisposable
             _gate.Release();
         }
 
-        if (session is IAgentProviderInitiatedRuns providerRuns)
-        {
-            // The handler is called while the provider is read: the run starts elsewhere.
-            entry.Coordinator.ObserveProviderRuns(providerRuns.OnProviderInitiatedRun(
-                () => _ = Task.Run(() => RunProviderInitiatedAsync(handleId, providerRuns))));
-        }
-
         _events.TryPublish(new AgentSessionAttachedEvent(DateTimeOffset.UtcNow, handleId, session.SessionId, new ModelProviderId(providerId.Value), normalizedParentSessionId));
         return handle;
     }
@@ -582,48 +562,68 @@ public sealed class AgentHub : IAsyncDisposable
         ModelProviderId providerId,
         CancellationToken cancellationToken)
     {
-        var providerRuntime = await _modelProviderRegistry.CreateRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
+        var providerRuntime = await InvokeOriginalAsync(() => _modelProviderRegistry.CreateRuntimeAsync(providerId, cancellationToken).AsTask()).ConfigureAwait(false);
         if (providerRuntime is IModelProviderSessionRuntime sessionRuntime)
         {
             var sessionLease = new ProviderSessionRuntimeLease(sessionRuntime);
             try
             {
-                await sessionLease.StartAsync(cancellationToken).ConfigureAwait(false);
+                await InvokeOriginalAsync(() => sessionLease.StartAsync(cancellationToken)).ConfigureAwait(false);
                 return sessionLease;
             }
-            catch
+            catch (Exception failure)
             {
-                await sessionLease.DisposeAsync().ConfigureAwait(false);
+                if (OwnedProviderEventForwarding.HasRetention(failure))
+                    throw new AgentDependencyRetentionException("hub", "provider start", [failure], sessionLease);
+                try { await InvokeOriginalAsync(() => sessionLease.DisposeAsync().AsTask()).ConfigureAwait(false); }
+                catch (Exception cleanupFailure)
+                {
+                    throw new AgentDependencyRetentionException("hub", "provider start cleanup", [failure, cleanupFailure], sessionLease);
+                }
                 throw;
             }
         }
 
         if (providerRuntime is not IAgentModelProviderRuntime agentProviderRuntime)
         {
-            await providerRuntime.DisposeAsync().ConfigureAwait(false);
+            try { await InvokeOriginalAsync(() => providerRuntime.DisposeAsync().AsTask()).ConfigureAwait(false); }
+            catch (Exception cleanupFailure)
+            {
+                throw new AgentDependencyRetentionException("hub", "unsupported provider cleanup", [cleanupFailure], providerRuntime);
+            }
             throw new InvalidOperationException($"Model provider '{providerId.Value}' does not expose an agent session runtime.");
         }
 
-        var runtime = new AgentRuntime(
-            providerId,
-            providerRuntime.Descriptor.DisplayName,
-            new AgentRuntimeOptions
-            {
-                StateRootPath = _stateRootPath,
-                SessionProjectionCache = _sessionProjectionCache,
-                JournalFile = _journalFile,
-                Providers = [agentProviderRuntime.CreateProviderRegistration()],
-            });
+        AgentRuntime? runtime = null;
         try
         {
-            await providerRuntime.StartAsync(cancellationToken).ConfigureAwait(false);
-            await runtime.StartAsync(cancellationToken).ConfigureAwait(false);
+            runtime = new AgentRuntime(
+                providerId,
+                providerRuntime.Descriptor.DisplayName,
+                new AgentRuntimeOptions
+                {
+                    StateRootPath = _stateRootPath,
+                    SessionProjectionCache = _sessionProjectionCache,
+                    JournalFile = _journalFile,
+                    Providers = [agentProviderRuntime.CreateProviderRegistration()],
+                });
+            await InvokeOriginalAsync(() => providerRuntime.StartAsync(cancellationToken)).ConfigureAwait(false);
+            await InvokeOriginalAsync(() => runtime.StartAsync(cancellationToken)).ConfigureAwait(false);
             return new ProviderSessionRuntimeLease(runtime);
         }
-        catch
+        catch (Exception failure)
         {
-            await runtime.DisposeAsync().ConfigureAwait(false);
-            await providerRuntime.DisposeAsync().ConfigureAwait(false);
+            if (OwnedProviderEventForwarding.HasRetention(failure))
+                throw new AgentDependencyRetentionException("hub", "provider preparation", [failure], new { runtime, providerRuntime });
+            try
+            {
+                if (runtime is not null) await InvokeOriginalAsync(() => runtime.DisposeAsync().AsTask()).ConfigureAwait(false);
+                await InvokeOriginalAsync(() => providerRuntime.DisposeAsync().AsTask()).ConfigureAwait(false);
+            }
+            catch (Exception cleanupFailure)
+            {
+                throw new AgentDependencyRetentionException("hub", "provider start cleanup", [failure, cleanupFailure], new { runtime, providerRuntime });
+            }
             throw;
         }
     }
@@ -694,6 +694,7 @@ public sealed class AgentHub : IAsyncDisposable
         if (await runtime.DisposalOriginal.Outcome.ConfigureAwait(false) is not null)
             throw new AgentDependencyRetentionException("provider runtime", "disposal",
                 stopFailure is null ? [runtime.DisposalOriginal.Failure!] : [runtime.StopOriginal.Failure!, runtime.DisposalOriginal.Failure!], runtime);
+        runtime.ReleaseProtections();
         if (stopFailure is not null) ExceptionDispatchInfo.Capture(runtime.StopOriginal.Failure!).Throw();
     }
 
@@ -740,6 +741,23 @@ public sealed class AgentHub : IAsyncDisposable
         private readonly Lock _referenceGate = new();
         private int _references = 1;
         private bool _closing;
+        private readonly List<IDisposable> _protections = [];
+        internal void RetainProtection(IDisposable protection)
+        {
+            lock (_referenceGate)
+            {
+                if (_closing) throw new InvalidOperationException("The original native runtime is retiring.");
+                _protections.Add(protection);
+            }
+        }
+        internal void ReleaseProtections()
+        {
+            lock (_referenceGate)
+            {
+                foreach (var protection in _protections) protection.Dispose();
+                _protections.Clear();
+            }
+        }
         internal bool TryAddReference() { lock (_referenceGate) { if (_closing) return false; _references++; return true; } }
         internal bool ReleaseReference() { lock (_referenceGate) { if (_references <= 0) throw new InvalidOperationException("Runtime reference count is already zero."); return --_references == 0; } }
         internal bool TryClaimDisposal() { lock (_referenceGate) { if (_references != 0 || _closing) return false; _closing = true; return true; } }
@@ -786,6 +804,8 @@ public sealed class AgentHub : IAsyncDisposable
         private readonly SemaphoreSlim _runGate = new(initialCount: 1, maxCount: 1);
         private readonly SemaphoreSlim _controlGate = new(initialCount: 1, maxCount: 1);
         private readonly CoordinatorFailureOwner _failureOwner;
+        private readonly List<EntrySubscription> _subscriptions = [];
+        private readonly object _subscriptionsGate = new();
         private IDisposable? _providerRuns;
 
         public AgentSessionCoordinator(IAgentSession session)
@@ -837,7 +857,7 @@ public sealed class AgentHub : IAsyncDisposable
             await _controlGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var runId = await _session.SteerAsync(options, cancellationToken).ConfigureAwait(false);
+                var runId = await InvokeOriginalAsync(() => _session.SteerAsync(options, cancellationToken)).ConfigureAwait(false);
                 events.TryPublish(new RunStartedEvent(DateTimeOffset.UtcNow, sessionHandleId, runId));
                 events.TryPublish(new RunCompletedEvent(DateTimeOffset.UtcNow, sessionHandleId, runId));
                 return runId;
@@ -853,12 +873,14 @@ public sealed class AgentHub : IAsyncDisposable
             }
         }
 
-        public async Task<IDisposable> SubscribeAsync(Action<AgentEvent> handler, CancellationToken cancellationToken)
+        public async Task<IDisposable> SubscribeAsync(SessionEntry entry, Action<AgentEvent> handler, CancellationToken cancellationToken)
         {
             await _controlGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                return _session.Subscribe(handler);
+                var subscription = new EntrySubscription(entry, _session.Subscribe(handler), RemoveSubscription);
+                lock (_subscriptionsGate) _subscriptions.Add(subscription);
+                return subscription;
             }
             finally
             {
@@ -871,7 +893,7 @@ public sealed class AgentHub : IAsyncDisposable
             await _controlGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                return await _session.GetHistoryAsync(cancellationToken).ConfigureAwait(false);
+                return await InvokeOriginalAsync(() => _session.GetHistoryAsync(cancellationToken)).ConfigureAwait(false);
             }
             finally
             {
@@ -904,6 +926,11 @@ public sealed class AgentHub : IAsyncDisposable
         public Task<bool> StopBackgroundTaskAsync(string taskId, CancellationToken cancellationToken)
             => _session is IAgentBackgroundTaskProvider provider ? provider.StopBackgroundTaskAsync(taskId, cancellationToken) : Task.FromResult(false);
 
+        public async Task<AgentRemoteControl?> SetRemoteControlAsync(bool enabled, string? name, CancellationToken cancellationToken)
+            => _session is IAgentRemoteControlProvider { SupportsRemoteControl: true } provider
+                ? await InvokeOriginalAsync(() => provider.SetRemoteControlAsync(enabled, name, cancellationToken)).ConfigureAwait(false)
+                : null;
+
         public bool SetPermissionMode(string? permissionMode)
         {
             if (_session is not IAgentPermissionModeProvider provider) return false;
@@ -923,10 +950,10 @@ public sealed class AgentHub : IAsyncDisposable
             {
                 if (_session is IAgentCompactionOutcomeProvider compactionOutcomeProvider)
                 {
-                    return await compactionOutcomeProvider.CompactWithOutcomeAsync(cancellationToken).ConfigureAwait(false);
+                    return await InvokeOriginalAsync(() => compactionOutcomeProvider.CompactWithOutcomeAsync(cancellationToken)).ConfigureAwait(false);
                 }
 
-                await _session.CompactAsync(cancellationToken).ConfigureAwait(false);
+                await InvokeOriginalAsync(() => _session.CompactAsync(cancellationToken)).ConfigureAwait(false);
                 return null;
             }
             finally
@@ -942,19 +969,60 @@ public sealed class AgentHub : IAsyncDisposable
             {
                 if (_session is not IAgentIdleCompactionProvider provider)
                     throw new NotSupportedException("The session does not support idle compaction.");
-                return await provider.TryCompactWhenIdleAsync(cancellationToken).ConfigureAwait(false);
+                return await InvokeOriginalAsync(() => provider.TryCompactWhenIdleAsync(cancellationToken)).ConfigureAwait(false);
             }
             finally { _runGate.Release(); }
         }
 
         public async ValueTask DisposeAsync()
         {
-            Interlocked.Exchange(ref _providerRuns, null)?.Dispose();
+            try
+            {
+                Interlocked.Exchange(ref _providerRuns, null)?.Dispose();
+                EntrySubscription[] subscriptions;
+                lock (_subscriptionsGate) subscriptions = _subscriptions.ToArray();
+                foreach (var subscription in subscriptions) subscription.DisposeOriginal();
+            }
+            catch (Exception failure)
+            {
+                throw new AgentDependencyRetentionException("hub coordinator", "subscription cleanup", [failure], this);
+            }
             await _failureOwner.DisposeAsync(_session.DisposeAsync, () =>
             {
                 _runGate.Dispose();
                 _controlGate.Dispose();
             }).ConfigureAwait(false);
+        }
+
+        private void RemoveSubscription(EntrySubscription subscription)
+        {
+            lock (_subscriptionsGate) _subscriptions.Remove(subscription);
+        }
+    }
+
+    private sealed class EntrySubscription(SessionEntry entry, IDisposable registration, Action<EntrySubscription> onDisposed) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            // Once shutdown closes reference admission, the coordinator owns the registration's
+            // disposal. An already admitted unsubscribe remains part of the original entry lifetime.
+            if (!entry.TryAddReference()) return;
+            Exception? failure = null;
+            try { DisposeOriginal(); }
+            catch (Exception ex)
+            {
+                failure = new AgentDependencyRetentionException("hub", "subscription disposal", [ex], this);
+                throw failure;
+            }
+            finally { entry.Lifetime.CompleteReference(failure, this); }
+        }
+
+        internal void DisposeOriginal()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            registration.Dispose();
+            onDisposed(this);
         }
     }
 
@@ -1040,15 +1108,15 @@ public sealed class AgentHub : IAsyncDisposable
 
     private sealed class SessionEntry : IAsyncDisposable
     {
-        public SessionEntry(AgentSessionHandle handle, string sessionId, AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, Func<ProviderSessionRuntimeLease, ValueTask> retireProvider)
+        public SessionEntry(AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, Func<ProviderSessionRuntimeLease, ValueTask> retireProvider)
         {
-            Handle = handle; SessionId = sessionId; Runtime = providerRuntime;
+            Runtime = providerRuntime;
             Coordinator = coordinator;
             Lifetime = new SessionEntryLifetime(this, () => coordinator.IsNativeView ? Task.CompletedTask : coordinator.AbortAsync(CancellationToken.None),
                 coordinator.DisposeAsync, () => retireProvider(providerRuntime));
         }
-        internal AgentSessionHandle Handle { get; }
-        internal string SessionId { get; }
+        internal AgentSessionHandle Handle { get; set; } = null!;
+        internal string SessionId => Handle.SessionId;
         internal ProviderSessionRuntimeLease Runtime { get; }
         public AgentSessionCoordinator Coordinator { get; }
         internal SessionEntryLifetime Lifetime { get; }
@@ -1058,7 +1126,7 @@ public sealed class AgentHub : IAsyncDisposable
     }
 
     internal sealed class SessionEntryLifetime(object dependencies, Func<Task> abort,
-        Func<ValueTask> disposeSession, Func<ValueTask> disposeProvider)
+        Func<ValueTask> disposeSession, Func<ValueTask> disposeProvider, IDisposable? retentionProtection = null)
     {
         private readonly object _gate = new();
         private readonly List<(Exception Failure, object? Original)> _retained = [];
@@ -1154,6 +1222,7 @@ public sealed class AgentHub : IAsyncDisposable
                     throw new AgentDependencyRetentionException("hub entry", "provider release", failures, new { Owner = dependencies, Lifetime = this });
             }
             DependenciesReleased = true;
+            retentionProtection?.Dispose();
             if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
             if (failures.Count > 1) throw new AggregateException(failures);
         }

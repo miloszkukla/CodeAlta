@@ -44,6 +44,8 @@ Queued prompts can be:
 
 Use `Ctrl+Enter` with an empty draft to steer the first queued prompt immediately when queued work exists.
 
+In Desktop, steering accepts text only. Prompts with pasted images stay in the queue for the next turn, with their attachments intact. Their **Steer now** button is disabled; its tooltip explains why. To adjust the running turn now, send a separate text-only steering prompt.
+
 ## Steering
 
 Steering lets you adjust a running turn without waiting for completion.
@@ -68,7 +70,13 @@ A local compaction asks the model for a summary, and the provider bills that req
 
 When you give an agent many instructions at once, such as a list of tasks or numbered steps, it first writes them down in a file under `~/.alta/scratchpad/`. A long session compacts its context; the file keeps your instructions as you wrote them, and the agent reads it again after a compaction and before it reports the work as done.
 
-The file is the agent's own record. It is not part of your project and is never committed.
+The file is the agent's own record. It is not part of your project and is never committed. Scratchpads belong to the running instance: a developer instance (`--dev`) uses `~/.alta/dev/scratchpad/`, while the normal instance keeps `~/.alta/scratchpad/`. Existing files and references in old conversations are not moved or rewritten.
+
+Scratchpads are temporary, not permanent notes. Startup clearing is on by default when its configuration and safety checks permit it; it preserves the scratchpad folder and only removes ordinary contents of that instance. Locked, inaccessible or linked entries are left in place and reported. Sessions do not start until the cleanup worker has stopped. A normal instance skips clearing when it cannot exclude an older developer instance that still uses the normal scratchpad path.
+
+The inactive-session policy in **Settings > Advanced > Storage** defaults to three calendar months and accepts an editable duration or **Never**. At startup, expired sessions are removed: a session expires when its file has not been written for the chosen duration. Their Statistics are saved first when possible, and a failure to save them never keeps an expired session. Open sessions, drafts and background work are protected, and a session stays while a session it started or that continues it is still recent; unavailable safety checks skip cleanup. Saving a duration does not immediately delete anything. Saved Statistics have separate durable storage and survive Statistics reset; neither Storage settings nor manual session deletion removes that archive.
+
+The current handle-safe cleanup supports fixed local NTFS volumes on Windows. Other platforms, remote paths and unqualified filesystems report a skipped pass rather than using weaker deletion checks.
 
 ## Branches
 
@@ -160,6 +168,8 @@ summary back here.
 
 For parent/child delegated work, CodeAlta uses a notification-based pattern: the child final reply or child-run error is forwarded back to the parent session automatically. The parent agent should yield instead of repeatedly polling while waiting.
 
+Messages between agents follow the same rule as automatic replies: they steer a running recipient, or start a new turn when it is idle. This includes an agent's `session send`, `session message` and `session request`. An agent can explicitly queue work for later instead. Providers without live steering keep the message in the prompt queue.
+
 In CodeAlta Desktop, an agent can show you what changed with `alta diff show`: it opens the [Changes tab](workspace.md#changes-desktop) of the project, and `--file <path>` selects a file in it. It can also show you a file with `alta editor open --file <path> --line <n>`, which opens it in the [code editor](workspace.md#code-editor) of the project.
 
 Agents can also ask the live tool to schedule in-process reminder prompts with `alta reminder create --duration <seconds> --content ...`. Reminders default to the calling session, can target another session with `--session <session-id>`, can repeat with `--repeat <count>`, and can be inspected or removed with `alta reminder list` and `alta reminder delete <reminder-id>`. In the TUI, use the compact clock button in the prompt bar or `/reminder` (`Ctrl+G Ctrl+D`) to create, delete, and edit reminder messages for the selected session.
@@ -170,7 +180,7 @@ An agent that waits for something that takes long, such as a CI run or a deploym
 
 An agent can start a command without waiting for it: a long build or test run, or a command that waits for something, such as `gh run watch <run> --exit-status`. CodeAlta runs the command as a background job of the session. The agent goes on with other work or ends its turn, and when the command ends CodeAlta gives the session its result: the exit code and the end of what the command wrote, whether it succeeded or failed. A session that had stopped starts a new turn with it; a session that is working receives it in the turn that runs.
 
-In CodeAlta Desktop the line above the prompt says how many background tasks a session has. Select it to see each job with how long it has run, open what it writes as it comes, or stop it. A job stays in the list for ten minutes after it ended, with its result. In the conversation, the result of a job appears as a **Background job** message.
+In CodeAlta Desktop the line above the prompt shows a separate spinner and **N background tasks running**, alongside **Thinking** when the agent is also working. Only running tasks count. Select it to see each job with how long it has run, open what it writes as it comes, or stop it. A job stays in the list for ten minutes after it ended, with its result. When only recent results remain, the spinner stops and the label says **No background tasks running**. In the conversation, the result of a job appears as a **Background job** message.
 
 The agent uses the `alta job` commands for this: `start` (with `--timeout` for a command that could hang, and `--notify success` or `never` to change when the result is sent), `list`, `status`, `output` and `cancel`. Jobs end when CodeAlta exits, and CodeAlta Desktop asks before exiting while one runs. A session whose [permission mode](workspace.md#tool-permissions) asks before commands cannot start a job.
 

@@ -84,11 +84,15 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     private readonly HashSet<string> _abortingRuns = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, QueueOperation> _queues = [];
     private readonly HashSet<string> _queueing = new(StringComparer.OrdinalIgnoreCase);
+    // The requests of remote control under way, by session: they may attach it.
+    private readonly Dictionary<string, int> _remoteControlling = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Exception> _cleanupFailures = [];
     private bool _closed;
     private bool _retained;
     private Task? _disposeTask;
     private Task<string>? _deleteWork;
+    // The session the exclusive work retires, or null when that work holds every session.
+    private string? _retiringSessionId;
     private readonly OriginalInvocation _permissionShutdown = new();
     private readonly OriginalInvocation _askDrain = new();
     private readonly BoundedPromptReferences _references = new();
@@ -403,7 +407,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                     && (previous.Send.Images ?? []).SequenceEqual(sent.Images ?? [])) is { } known)
                 return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
-            if (_deleteWork is not null) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (Reserved(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (request.Images is { Count: > 0 })
             {
@@ -492,7 +496,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (Known(request.ClientRequestId, previous => previous.Steer == request) is { } known) return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
-            if (_deleteWork is not null) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (Reserved(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (_steering.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             var receipt = new OwnedSessionCommandReceipt(request.ClientRequestId, OwnedSessionCommandKind.Steer, request.SessionId);
@@ -552,7 +556,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (Known(request.ClientRequestId, previous => previous.Compact == request) is { } known) return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
-            if (_deleteWork is not null) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (Reserved(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (_compacting.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             var receipt = new OwnedSessionCommandReceipt(request.ClientRequestId, OwnedSessionCommandKind.Compact, request.SessionId);
@@ -615,7 +619,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (Known(request.ClientRequestId, previous => previous.Queue == request) is { } known) return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
-            if (_deleteWork is not null) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (Reserved(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (_queueing.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             var receipt = new OwnedSessionCommandReceipt(request.ClientRequestId, OwnedSessionCommandKind.Queue, request.SessionId);
@@ -649,7 +653,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (Known(request.ClientRequestId, previous => previous.CancelQueue == request) is { } known) return known;
             if (_closed) return new(OwnedSessionCommandAdmissionKind.Closed);
-            if (_deleteWork is not null) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (_deleteWork is not null && (_retiringSessionId is null || !_queues.TryGetValue(request.TargetOperationId, out var targeted)
+                || Reserved(targeted.Request.SessionId))) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (!_queues.TryGetValue(request.TargetOperationId, out var target)) return new(OwnedSessionCommandAdmissionKind.UnknownTarget);
             operation = target;
@@ -774,7 +779,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (Known(request.ClientRequestId, previous => previous.AbortRun == request) is { } known) return known;
             if (_closed) return new(OwnedSessionCommandAdmissionKind.Closed);
-            if (_deleteWork is not null) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (Reserved(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (_abortingRuns.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             var receipt = new OwnedSessionCommandReceipt(request.ClientRequestId, OwnedSessionCommandKind.AbortRun, request.SessionId);
@@ -890,7 +895,13 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                     else
                     {
                         if (Asks.Enabled) operation.AskExecution = Asks.CreateExecution(operation.Receipt.OperationId, prepared.Session.SessionId, operation.Execution.Token);
-                        var sendOptions = new AgentSendOptions { Input = prepared.Input, AskId = operation.AskSubmission?.AskId };
+                        var sendOptions = new AgentSendOptions
+                        {
+                            Input = prepared.Input,
+                            AskId = operation.AskSubmission?.AskId,
+                            // Without an owned execution, the default decision is still the one the send started with.
+                            OnPermissionRequest = operation.PermissionExecution is null ? _runtime.Permissions.CreateSendDefaultPermissionHandler(policy) : null,
+                        };
                         operation.SendInvocation.Launch(() => operation.Send = _runtime.SendOwnedCommandAsync(prepared.Session, prepared.Options, sendOptions,
                             operation.PermissionExecution, operation.Execution.Token, operation.AskExecution, operation.AskSubmission));
                         if (await operation.SendInvocation.Outcome.ConfigureAwait(false) is { } sendFailure) ExceptionDispatchInfo.Throw(sendFailure);

@@ -94,6 +94,7 @@ const emptyPage = async () => ({ status: "ok", rows: [], next: null, epoch: "dem
 
 export const sessionDisplay = Object.freeze({ observe: unavailable });
 export const sessionRuntimeState = Object.freeze({ current: unavailable });
+export const sessionRetentionProtection = Object.freeze({ publish: async () => ({ accepted: true, reason: null }) });
 export const sessionUsage = Object.freeze({ read: unavailable });
 export const sessionPermissions = Object.freeze({ list: emptyPage, resolve: unavailable });
 export const sessionOperations = Object.freeze({
@@ -120,8 +121,17 @@ export const providerUsage = Object.freeze({ read: unavailable });
 export const projectFiles = Object.freeze({ read: unavailable, write: unavailable, list: unavailable, stat: unavailable, create: unavailable, rename: unavailable,
   delete: unavailable, image: unavailable, reveal: unavailable, search: unavailable, watch: unavailable });
 export const projectGit = Object.freeze({ status: unavailable, changes: unavailable, commits: unavailable, file: unavailable, watch: unavailable });
-export const worktrees = Object.freeze({ list: unavailable, remove: unavailable, branches: unavailable, switch: unavailable, settings: unavailable, saveSettings: unavailable });
+export const worktrees = Object.freeze({ list: unavailable, remove: unavailable, branches: unavailable, switch: unavailable, settings: unavailable, saveSettings: unavailable,
+  inventory: unavailable, removeMany: unavailable, openEditor: unavailable });
 export const mcpHost = Object.freeze({ status: unavailable, setEnabled: unavailable });
+// A browser preview neither measures nor edits the user's real profile.
+export const storage = Object.freeze({
+  readSettings: async () => ({ status: "unavailable", rootPath: null, settings: null, error: null }),
+  saveSettings: async () => ({ status: "unavailable", rootPath: null, settings: null, error: null }),
+  scan: async () => (async function* () { yield { status: "unavailable", snapshot: null, processedFiles: "0", processedDirectories: "0" }; })(),
+  watchMaintenance: unavailable,
+  watchRetention: unavailable,
+});
 export const terminals = Object.freeze({ acknowledge: unavailable, attach: unavailable, close: unavailable, create: unavailable, detach: unavailable, input: unavailable,
   open: unavailable, profiles: unavailable, rename: unavailable, resize: unavailable, show: unavailable, watch: unavailable });
 // The demo starts no session by itself: its automations tab says so.
@@ -179,7 +189,13 @@ export const applicationLogs = Object.freeze({
   clear: async () => ({ status: "unavailable", captureId: null, clearedRows: 0, coveredOmitted: "0", boundary: "0" }),
 });
 export const composerStatus = Object.freeze({ read: unavailable });
-export const pluginUi = Object.freeze({ contributions: unavailable, regions: unavailable, invokeCommand: unavailable, searchPicker: unavailable, watch: unavailable, respond: unavailable, dialogAction: unavailable });
+export const pluginUi = Object.freeze({ contributions: unavailable, buttons: async () => ({ status: "unavailable", place: null, buttons: [] }), regions: unavailable, invokeCommand: unavailable, searchPicker: unavailable, watch: unavailable, respond: unavailable, dialogAction: unavailable });
+// The canvases are tabs of plugins, which a browser without the host does not run.
+export const canvases = Object.freeze({ list: async () => ({ status: "unavailable", canvases: [] }), open: unavailable, visible: unavailable, close: unavailable, closeSpace: unavailable,
+  action: unavailable, describe: unavailable, watch: unavailable });
+// The user guide ships beside the application: a browser without the host has none to show.
+export const documentation = Object.freeze({ menu: async () => ({ status: "unavailable", home: null, items: [], pages: [], canAsk: false }), page: unavailable, image: unavailable,
+  search: unavailable, ask: unavailable, watch: unavailable });
 export const sessionUserInput = Object.freeze({ cancel: unavailable, list: emptyPage, resolve: unavailable });
 
 // The demo has no host configuration file: the editor reports itself unavailable.

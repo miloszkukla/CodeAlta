@@ -42,13 +42,25 @@ public sealed partial class SessionViewJournalStore
     {
     }
 
-    internal SessionViewJournalStore(CatalogOptions options, AgentSessionJournalFile journalFile)
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SessionViewJournalStore" /> class on a database that is shared
+    /// with other owners, such as the plugins.
+    /// </summary>
+    /// <param name="options">Catalog options.</param>
+    /// <param name="database">The application database that holds the list of sessions.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options" /> or <paramref name="database" /> is <see langword="null" />.</exception>
+    public SessionViewJournalStore(CatalogOptions options, ApplicationDatabase database)
+        : this(options, new AgentSessionJournalFile(), database)
+    {
+    }
+
+    internal SessionViewJournalStore(CatalogOptions options, AgentSessionJournalFile journalFile, ApplicationDatabase? database = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(journalFile);
         _layout = new AgentRuntimePathLayout(options.StateRoot);
         _journalFile = journalFile;
-        _sessionCache = new SessionJournalSqliteCache(options);
+        _sessionCache = database is null ? new SessionJournalSqliteCache(options) : new SessionJournalSqliteCache(database);
     }
 
     /// <summary>
@@ -57,6 +69,13 @@ public sealed partial class SessionViewJournalStore
     /// <returns>A session store for the same agent-runtime layout.</returns>
     public FileSystemAgentSessionStore CreateSessionStore()
         => new(_layout, _journalFile, _sessionCache);
+
+    /// <summary>
+    /// Creates a catalog of the journal files of the sessions folder of this store, for readers that follow the journals from an
+    /// offset without holding the lock of a session.
+    /// </summary>
+    /// <returns>A catalog that lists every journal of the store, whatever its session.</returns>
+    public ISessionJournalCatalog CreateJournalCatalog() => new FileSystemSessionJournalCatalog(_layout);
 
     internal IAgentSessionProjectionCache ProjectionCache => _sessionCache;
 
@@ -219,6 +238,7 @@ public sealed partial class SessionViewJournalStore
             ModelId = state.ModelId,
             ReasoningEffort = state.ReasoningEffort,
             PermissionMode = state.PermissionMode,
+            AgentPromptId = state.AgentPromptId,
             Archived = state.Archived,
             MessageCount = state.MessageCount,
             ParentSessionId = state.ParentSessionId,
@@ -465,7 +485,112 @@ public sealed partial class SessionViewJournalStore
             session.SessionId,
             DateTimeOffset.UtcNow,
             SessionStateEventType,
-            JsonSerializer.SerializeToElement(state, SessionViewJournalJsonSerializerContext.Default.SessionViewLocalState));
+            JsonSerializer.SerializeToElement(CompactForJournal(state), SessionViewJournalJsonSerializerContext.Default.SessionViewLocalState));
+
+    /// <summary>
+    /// Maximum number of prompt provenance entries a state record keeps (the newest ones).
+    /// </summary>
+    internal const int MaxPromptProvenanceRecords = 100;
+
+    /// <summary>
+    /// Maximum number of handled (submitted, failed or otherwise not pending) queued prompts a state record keeps.
+    /// </summary>
+    internal const int MaxHandledQueuedPromptRecords = 20;
+
+    /// <summary>
+    /// Builds the copy of a state that is written to the journal, so that the size of a state record does not grow with
+    /// the number of prompts already handled. Pending queued prompts (<c>queued</c>, <c>submitting</c>) are kept whole;
+    /// handled ones keep their small fields but lose their text (the preview stands in for it), and only the newest
+    /// ones are kept. Provenance entries are capped, except those of pending queued prompts.
+    /// </summary>
+    internal static SessionViewLocalState CompactForJournal(SessionViewLocalState state)
+    {
+        var queued = state.QueuedPrompts ?? [];
+        var pendingIds = new HashSet<string>(StringComparer.Ordinal);
+        var handledCount = 0;
+        foreach (var prompt in queued)
+        {
+            if (IsPendingQueueState(prompt.State))
+            {
+                pendingIds.Add(prompt.QueueItemId);
+            }
+            else
+            {
+                handledCount++;
+            }
+        }
+
+        var dropHandled = Math.Max(0, handledCount - MaxHandledQueuedPromptRecords);
+        var compactQueue = new List<SessionViewQueuedPrompt>(queued.Count - dropHandled);
+        foreach (var prompt in queued)
+        {
+            if (IsPendingQueueState(prompt.State))
+            {
+                compactQueue.Add(prompt);
+            }
+            else if (dropHandled > 0)
+            {
+                dropHandled--;
+            }
+            else
+            {
+                var preview = prompt.PromptPreview;
+                if (string.IsNullOrEmpty(preview))
+                {
+                    preview = prompt.Prompt.Length <= 160 ? prompt.Prompt : prompt.Prompt[..160];
+                }
+
+                // The text of a handled prompt is not needed again. A non-empty preview stands in for it, so that a
+                // binary that validates the field still reads the record.
+                compactQueue.Add(new SessionViewQueuedPrompt
+                {
+                    QueueItemId = prompt.QueueItemId,
+                    Kind = prompt.Kind,
+                    Prompt = preview,
+                    PromptPreview = preview,
+                    State = prompt.State,
+                    RunId = prompt.RunId,
+                    SubmittedBy = prompt.SubmittedBy,
+                    CreatedAt = prompt.CreatedAt,
+                    DrainedAt = prompt.DrainedAt,
+                    LastError = prompt.LastError,
+                });
+            }
+        }
+
+        var provenance = state.PromptProvenance ?? [];
+        var dropProvenance = Math.Max(0, provenance.Count - MaxPromptProvenanceRecords);
+        var compactProvenance = new List<SessionViewPromptProvenance>(provenance.Count - dropProvenance);
+        foreach (var entry in provenance)
+        {
+            if (dropProvenance > 0 && !pendingIds.Contains(entry.PromptId))
+            {
+                dropProvenance--;
+                continue;
+            }
+
+            compactProvenance.Add(entry);
+        }
+
+        return new SessionViewLocalState
+        {
+            ProviderKey = state.ProviderKey,
+            ModelId = state.ModelId,
+            ReasoningEffort = state.ReasoningEffort,
+            PermissionMode = state.PermissionMode,
+            AgentPromptId = state.AgentPromptId,
+            Archived = state.Archived,
+            MessageCount = state.MessageCount,
+            ParentSessionId = state.ParentSessionId,
+            CreatedBy = state.CreatedBy,
+            PromptProvenance = compactProvenance,
+            QueuedPrompts = compactQueue,
+        };
+    }
+
+    private static bool IsPendingQueueState(string? state)
+        => string.Equals(state, "queued", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(state, "submitting", StringComparison.OrdinalIgnoreCase);
 
     internal static async Task<SessionViewJournalHeader?> ReadHeaderFromPathAsync(string path, CancellationToken cancellationToken)
     {

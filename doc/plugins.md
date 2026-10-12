@@ -67,7 +67,7 @@ The desktop application (`src/CodeAlta`) and the terminal application (`src/Code
 
 **Portable results with an HTML form.** `PluginRenderResult.Html`, `PluginDerivedSessionEvent.Html`, `PluginDerivedSessionEventDetailSection.Html`, `PluginDynamicDerivedSessionEventContent.Html` and `PluginDialogRequest.Html` carry a fragment for the desktop application. The desktop shows the richest form (`Html`, then `Markdown`, then `Text`) and never a terminal visual; the terminal ignores `Html`. `PluginDialogRequest.OnAction` handles the actions of an HTML dialog and returns `PluginDialogActionResult` (keep open, new HTML, or close with a button name); `PluginDialogResponse.Values` holds the named fields.
 
-**HTML fragments are data, not code.** The page sanitizes a fragment with DOMPurify (`frontend/src/pluginHtmlSanitizer.ts`): an allow-list of text, structure and form elements, a per-element allow-list of attributes, `alta-*` classes only, and `http(s)` links that are shown and never followed. Scripts, styles, event handlers, images, frames and forms are removed. Buttons, inputs, tables, tags and callouts then get Blueprint classes. A fragment reaches the application only through attributes that `PluginHtml.tsx` handles by event delegation: `data-alta-command` runs a plugin command by name (the fragment's own plugin first), `data-alta-action` with `data-alta-value` raises a dialog action, and named fields are collected into `Values`. `PluginHtml` in the abstractions has the attribute and class names (rows and stacks, `alta-grow` for the element that takes the free width, `alta-field` for a label above its field, `alta-card`, tags, callouts, tones) and the `Encode`, `CommandButton` and `ActionButton` helpers. A plugin has no JavaScript in the window: the page runs the application's own scripts only, and what a fragment does goes through its plugin's C# handlers.
+**HTML fragments are data, not code.** The page sanitizes a fragment with DOMPurify (`frontend/src/pluginHtmlSanitizer.ts`): an allow-list of text, structure and form elements, a per-element allow-list of attributes, `alta-*` classes only, and `http(s)` links that are shown and never followed. Scripts, styles, event handlers, images, frames and forms are removed. Buttons, inputs, tables, tags and callouts then get Blueprint classes. A fragment reaches the application only through attributes that `PluginHtml.tsx` handles by event delegation: `data-alta-command` runs a plugin command by name (the fragment's own plugin first), `data-alta-action` with `data-alta-value` raises a dialog action, and named fields are collected into `Values`. A command runs for the pane the fragment is shown for: the one it is given, else the one the place around it names (`PluginPaneContext`, which the timeline of a session sets to that session and its project, so a command of a timeline card or of its details runs for the session of the card and not for the pane that has the keyboard), else the focused pane. The window of the details of a card closes when a command of its fragment ran: what a command shows would be behind it. `PluginHtml` in the abstractions has the attribute and class names (rows and stacks, `alta-grow` for the element that takes the free width, `alta-field` for a label above its field, `alta-card`, tags, callouts, tones) and the `Encode`, `CommandButton` and `ActionButton` helpers. Nothing a fragment contains runs, whatever it is written as: a `<script>` or an `on...=` attribute in a string is removed, so text that comes from outside never becomes script. A plugin that wants JavaScript gives it next to the fragment, as a module the application serves from the plugin (see "Plugin script"): the page runs the application's own scripts and the modules of the plugins that are loaded, and what a plain fragment does goes through its plugin's C# handlers.
 
 **What a fragment uses of the window.** An element of class `alta-markdown` (`PluginHtml.MarkdownClass`) holds Markdown as its text. `PluginHtml.tsx` takes that text out of the sanitized fragment (`pluginMarkdownSource` removes the indentation its lines share and the blank lines around it) and draws the element with `MarkdownContent`, the component of the timeline, through a React portal. A fragment therefore has what that component has, without a script of its own: the `markdown-it` renderer behind its own sanitizer, fenced code colored by highlight.js, and `mermaid` fences drawn as diagrams in the colors of the window. `PluginHtml.Markdown`, `PluginHtml.Code(code, language)` and `PluginHtml.Diagram(mermaid)` write such an element with the text encoded; `Code` and `Diagram` write a fence that the text cannot close. The same fragment given again leaves the drawn blocks in place. The other parts of the page (the Monaco editor, the terminal, Blueprint components that keep state such as tabs, trees and popovers, icons, images) are not reachable from a fragment. Region content, timeline cards and their detail sections also accept Markdown directly, which goes through the same component.
 
@@ -78,6 +78,8 @@ The desktop application (`src/CodeAlta`) and the terminal application (`src/Code
 **Terminal services.** `TerminalPluginUi` implements the same three services with native dialogs (`PluginRequestDialog`: message, confirmation, input, text editor, selection, or the `Content` of a `PluginTerminalDialogRequest`). Plugins start before the application has a window, so `CodeAltaPluginServices` (the `alta` bridge and `TerminalPluginUi`) is created with the runtime, kept in `PluginRuntimeManager.HostServices`, and `CodeAltaApp` attaches its window later; until then `HasInteractiveUi` is false and questions have no answer. A custom request that has only HTML shows its `Message`, and returns null without one. The plugin dialog (`/plugins`) receives the runtime diagnostics, so a failed build and a plugin made for the desktop only are visible there.
 
 **Prompt pickers.** `PluginPromptPickerContribution` (`GetPromptPickers`, `PluginUi.PromptPicker`) is declarative: a trigger character and a search handler. Each application supplies the picker. The desktop shows `PluginPromptPicker.tsx`; the terminal turns each contribution into a prompt-editor attachment (`TerminalPromptPickerAttachment`) with a search dialog. Both use the same token rule (the trigger at a word start, then the query), allow one picker per character and refuse `@`, `#` and `/`.
+
+**Buttons on the desktop.** `PluginButtonContribution` (`PluginUi.Button`) is desktop-only: the window lists it with `pluginUi.buttons` (a place or none, the space, project and session of the context) and the terminal ignores it. The adapter reads each button's state with `PluginContributionAdapterService.GetButtonEntries`, a callback that throws leaves the default state and one diagnostic. `Services.Ui.InvalidateButtons()` (`IPluginUiService`, a default member that does nothing in other hosts) sends a `buttons` event on `pluginUi.watch`. `pluginUi.invokeCommand` takes the space the window shows and `DesktopPluginScope.SpaceId` keeps it for the command (`IPluginWorkspaceService.SelectedSpaceId`). A file icon is read by `PluginIcons` and rebuilt as an SVG that only has shapes. See "Buttons" below.
 
 **Key bindings on the desktop.** The page accepts one stroke, or `Ctrl+G` followed by a second stroke, and gives the window's own commands precedence. A binding it cannot route leaves the command in the palette without a shortcut.
 
@@ -261,6 +263,9 @@ The terminal implementation is `CodeAlta.Tui.Plugins.TerminalPluginStartupFeedba
 - normalized agent-event observers;
 - compaction hooks;
 - UI contributions such as status rows, visuals, and renderers;
+- canvases: tabs that the plugin provides in CodeAlta Desktop (see "Canvases");
+- buttons that the plugin puts in the window of CodeAlta Desktop (see "Buttons"), returned with the other UI contributions;
+- cards that the plugin pins on the landing page of CodeAlta Desktop (see "Landing cards");
 - transient session/timeline projections (current APIs still use some legacy `Session` names);
 - resource roots (the hosts read the skill roots; the other kinds have no consumer yet);
 - plugin-lifetime background tasks through `IPluginTaskService`.
@@ -276,6 +281,260 @@ UI-only contributions remain frontend responsibilities. Headless hosts can ignor
 When a plugin constructs a `XenoAtom.Terminal.UI.Controls.Dialog` directly, use `CodeAlta.Plugins.Tui.PluginDialogLayout.ApplyResponsiveSize(...)` with a deferred bounds delegate (for example, `() => PluginDialogLayout.ResolveDialogBounds(anchor)`) so the dialog keeps the same centered, responsive sizing behavior as built-in dialogs, including cases where the dialog is sized after it is attached to the app.
 
 `PluginDialogRequest` retains neutral text, selection, button and metadata fields. For native custom content, migrate `PluginUi.CustomDialog(title, visual)` to `PluginTui.CustomDialog(title, visual)` and `PluginDialogRequest.Content` to `PluginTerminalDialogRequest.Content`. These APIs describe requests; the application presents them (`DesktopPluginUi` and `TerminalPluginUi`, above). A host without a window has the no-op service: `HasInteractiveUi` is false, `ShowDialogAsync` validates and presents nothing, and `ShowDialogForResultAsync` returns null, so completion is not proof of presentation.
+
+## Canvases
+
+A canvas is a tab that a plugin provides. The plugin declares it and holds its state; the tab is a view of that state. Nothing is shown until someone opens the canvas (a person, a command, an agent, or the plugin itself); an open tab comes back when CodeAlta Desktop restarts, and closing it loses nothing, because the state is the plugin's. Canvases are for CodeAlta Desktop: the terminal application lists none, and `Services.Canvases.HasInteractiveUi` is false there.
+
+```csharp
+public override IEnumerable<PluginCanvasContribution> GetCanvases()
+{
+    yield return new PluginCanvasContribution
+    {
+        Id = "release",
+        Title = "Release checklist",
+        Description = "Tracks the steps of a release.",
+        Icon = "star",
+        Scope = PluginCanvasScope.Project,
+        Open = (canvas, ct) => ValueTask.FromResult(PluginCanvasView.Rendered((c, _) => ValueTask.FromResult(Render(c)), OnActionAsync) with { Status = Summary(canvas) }),
+    };
+}
+```
+
+**Declaration.** `PluginBase.GetCanvases()` is read once per activation, like the other contributions. A `PluginCanvasContribution` has an `Id` (1 to 64 letters, digits, `-`, `_` or `.`, unique in the plugin), a `Title`, a `Description` for people and agents, an `Icon` (what the icon of a button is, see "Icons" under "Buttons": the name of any icon of the Lucide library such as `star` or `list-checks`, the name of a brand logo, or an SVG file of the plugin package such as `icons/board.svg`; without one, or when it is not found, the tab has a neutral icon), a `Scope`, an optional `InputSchema` (a JSON Schema as text), the `Open` handler, an optional `Describe` handler that answers in Markdown what the canvas shows now, an optional `Closed` handler, and `Actions` that an agent can run (`PluginCanvasActionContribution`: a name, a description, a JSON Schema for the input and a handler that returns JSON).
+
+**Scope and identity.** The scope says what the canvas is about: `Application`, `Project` or `Session`. An instance is identified by its canvas, its space, its project (project scope) or its session (session scope) and an optional key, so the same canvas opened twice with the same identity is one tab. The space is where the tab is, since every space has its own tabs; the same canvas opened in two spaces gives two instances over the same state of the plugin. Use the key for the rare case of several instances in one context (one tab for each issue, each file).
+
+**The instance.** `Open` receives a `PluginCanvasContext` and returns a `PluginCanvasView`. The context has `InstanceId`, `CanvasId`, `SpaceId`, `ProjectId`, `SessionId`, `Key`, `Input` (what the instance was opened with; it is not kept, so a tab restored at a restart has none), `IsVisible` and `VisibilityChanged` (false while the tab is behind another one or its space is not shown), `IsOpen`, and `Closed`, a token that is cancelled when the instance closes or the plugin stops. A plugin keeps the context to push to the tab: `UpdateAsync(html)` sends a new fragment, `SetTitleAsync` and `SetStatusAsync` change the title of the tab and the text beside it, and `InvalidateAsync()` has the host write the fragment again with the renderer. Pushes after the instance closed do nothing, and a push made while `Open` runs is not kept: give the first title and status in the view (`Title`, `Status`). Of several pushes to one tab the last is shown, and a tab that is hidden draws the latest one when it is shown.
+
+**The view.** `PluginCanvasView.Html(fragment, onAction)` shows a fixed fragment; `PluginCanvasView.Rendered(renderer, onAction)` writes it with a handler, called when the instance opens and each time it is invalidated (`PluginCanvasContext.InvalidateAsync`, or `Services.Canvases.InvalidateAsync(canvasId)` for every open instance of a canvas). The fragment follows the rules of the HTML of plugin dialogs (see "Portable results with an HTML form" above and `PluginHtml`): it is sanitized and drawn with the components of the window, `data-alta-command` runs a command of the same plugin for the project and session of the tab, and `data-alta-action` calls the action handler with the name, the value and the current values of the named fields. The handler returns a `PluginCanvasActionResult` (keep the tab as it is, replace its content, or close it). An action that fails shows a notice and leaves the tab as it was; the text of a plugin failure never reaches the page. A fragment is cut at 256 KiB.
+
+**Asking for a tab.** `Services.Canvases` is the service of the calling plugin: `OpenAsync(canvasId, options)` asks the window to open the tab, or to bring it to the front when it is open, and tells whether the request was taken (`PluginCanvasOpenResult`: the status, the instance, the space and whether that space is the one shown). Without options the project and the session are those of the operation that asks (the pane a command runs in); `PluginCanvasOpenOptions` names a space, a project, a session, a key, an input, and whether to take the focus. A session canvas takes its session and its project from the same place: a session that the options name gets the project of the pane only when the pane is about that session, and the window gives the tab the project of the session otherwise. The session alone names the instance, so both mean the same one. A request for a space that is not shown adds the tab to the tabs of that space and does not move the window; the tab is there when the space is shown. `CloseAsync(instanceId)` closes an instance and its tab, and `GetOpen()` lists the open instances of the plugin.
+
+**Where a canvas is found.** Nothing is shown until someone opens it, and the author writes none of what lists it: the Canvases page of CodeAlta Desktop has a card for each declared canvas, the search and the palette have a command "Open canvas: <title>" for each, the menu of a project row lists the canvases of scope Project and the menu of a session row those of scope Session, Settings > Plugins names them under their plugin, and agents use `alta canvas list`, `show`, `open`, `focus`, `close` and `invoke` (see `doc/live-tool.md`). They follow the plugins as they are built, started and stopped.
+
+**Lifetime.** An instance exists from the first time a tab shows it, and stays while the tab is in the window or its space is not shown (the tab is taken out of the page then, and the plugin sees `IsVisible` false). Closing the tab closes the instance: `Closed` is cancelled, then the `Closed` handler runs. The window keeps at most 64 instances and closes the oldest hidden one beyond that: its plugin is told as for a tab that was closed (`Closed` is cancelled, then the `Closed` handler runs), its tab stays, and the tab opens the instance again when it is shown. When a plugin is built again, each open instance is opened again by the new version and the tab shows the result; a build that fails leaves the version that runs and its tabs alone. A plugin that stops, or a new version without the canvas, leaves its tabs waiting: each says so and offers to build the plugin again, to open its source and to close, and comes back by itself when the plugin runs again. A canvas of a project plugin is listed everywhere the plugin is loaded.
+
+**For agents.** The actions of a canvas and its `Describe` handler work whether or not a tab is open, since the state is the plugin's. The window keeps no state that the plugin does not have, so a restored tab asks the plugin for it again.
+
+The `canvas-checklist` sample of the `codealta-plugin-runtime` skill is a complete canvas plugin: a checklist of the application, of a project and of a session, ticked from the page, a command or an agent. `canvas-board` is a canvas drawn by a script (see "Plugin script").
+
+## Plugin script
+
+A plugin can give the desktop window a JavaScript module next to some HTML, and the window runs it. A canvas drawn by script is a board, a dashboard or a viewer that uses the same components as the window itself. The module is the plugin's: CodeAlta Desktop only; the terminal application ignores it.
+
+**Where a script goes.** A script is a `PluginScript`, given beside the HTML and never inside it:
+
+| Where | Member |
+| --- | --- |
+| The tab of a canvas | `PluginCanvasView.Script`, or `PluginCanvasView.ScriptSource` for a module given as text |
+| A dialog | `PluginDialogRequest.Script` |
+| What a plugin shows around the prompt | `PluginRenderResult.Script` |
+| A card of the timeline | `PluginDerivedSessionEvent.Script`; the module starts when the card is first on the screen, since a session can have hundreds |
+
+`PluginScript.App("statistics")` names a module of the application's own build, for a built-in plugin whose interface is written in the frontend of CodeAlta; the host refuses it for any other plugin (see "Application modules" in the development guide). `PluginScript.File("ui/board.js")` names a module of the package folder of a source plugin (a path with `/`, ending in `.js` or `.mjs`); `PluginScript.Inline(code)` (or `PluginHtml.Script(code)`) gives the module as text, so a plugin of one file stays one file, and `.WithModule("helper.js", code)` adds a module that the first one imports as `./helper.js`. A built-in plugin has no package folder: it names a module of the application's build with `App`, or gives a small script as text. The HTML given as a string stays sanitized, and a `<script>` in it stays removed.
+
+**The module.** It has one of two forms, and the window tells them apart:
+
+```js
+// ui/board.js: a file of the package folder. No build step.
+import { Button, Tab, Tabs } from "@blueprintjs/core";
+import { Chart, html, useAlta, useVisible } from "codealta";
+
+export default function Board() {            // 1. a React component, drawn by the window in its own tree
+    const alta = useAlta();
+    return html`<${Button} onClick=${() => alta.host.notify("Hello")}>Hello<//>`;
+}
+
+export async function mount(root, alta) {     // 2. or a function that fills the element that holds the fragment
+    root.querySelector(".alta-board").append("drawn by script");
+    return () => { /* called when the content goes away */ };
+}
+```
+
+A default export that is a component takes the place of the fragment, inside an error boundary; a module with both forms is a component. `mount(root, alta)` gets the element that holds the sanitized fragment, which is the skeleton to fill; what it returns, if it is a function, is called when the content goes away, and the element is then put back to the fragment, so a script can be mounted again. When the plugin writes another fragment (`UpdateAsync`, a renderer that is invalidated), what `mount` made goes with the old one: the script is ended (`alta.closed` aborts, its function is called) and `mount` is called again on the new fragment, with another `alta` object; what the run that ended set of its tab (`alta.host.setTitle`, `setStatus`, `setBadge`) ends with it, so each run sets what it wants the tab to show. A component is not started again, since it draws in the place of the fragment, and what it set stays. The window runs React in strict mode: effects run twice for a new component, so they must be able to run again.
+
+**Addresses and limits.** The application serves a module at `app://codealta/plugin/<plugin key>/<stamp>/<path>`, from its own origin, so the content security policy of the page (`script-src 'self'`, no inline script, no `eval`) is unchanged. The stamp changes when the plugin is reloaded or a file of the package changes: a new address is a new module that the window mounts, and the old one is let go (a browser never unloads a module; what matters is that it no longer runs, which `alta.closed` and the function `mount` returned ensure). Only files with a web extension are served (`.js`, `.mjs`, `.css`, `.json`, `.svg`, `.png`, `.jpg`, `.gif`, `.webp`, `.woff`, `.woff2`, `.txt`), at most 8 MiB, only below the package folder and never through a link. Modules given as text are at most 1 MiB each, 32 for a script, and a few versions of them are kept for each plugin. A plugin of a package folder can import its own files (`import "./helper.js"`) and keep a library as one module file (`vendor/d3.js`); only React must not come twice.
+
+**The libraries the application lends.** A module imports these by their usual names, through an import map in the entry document of the page, and gets **the instances the application runs**, not copies: one React (two copies break hooks and contexts), and the Blueprint, FlexLayout and icons of the window, with its theme, color scheme, zoom and language. A menu or a popover of a plugin opens in the layer of the window, above the tabs, and is not cut at the edge of the canvas.
+
+| Name | What it is | Version of this release |
+| --- | --- | --- |
+| `react`, `react/jsx-runtime` | React | 19.2.8 |
+| `react-dom`, `react-dom/client` | `createPortal`, `flushSync`; `createRoot` for a `mount` that draws with React | 19.2.8 |
+| `@blueprintjs/core`, `@blueprintjs/table` | The components of the window, and its tables (use `PopoverNext`: Blueprint warns about `Popover` under React 19) | 6.21.0, 6.3.0 |
+| `flexlayout-react` | A dock of its own inside a tab. The dock of the window is not lent: open another canvas, a file or a session with `alta.host` | 0.11.0 |
+| `lucide-react` | The whole icon library, loaded when a script first imports it | 0.511.0 |
+| `codealta` | What the application wrote for itself, below | interface 1 |
+
+The price is the versions: what is lent is the real library at the version CodeAlta ships, so a script that uses what a new major version changes has to be updated (`alta.versions` and the release notes say the versions). There are two tiers. The HTML vocabulary (`alta-*` classes, `alta-markdown`, `alta-chart`) and the `codealta` module are owned by CodeAlta and do not move with a library; a script that wants no surprise stays there. A script that wants everything takes the libraries and follows their versions. What is not lent is the inside of the application: its state, its RPC services and its own dock, which change without notice.
+
+**The `alta` object** is the one argument of `mount` and what `useAlta()` returns, so a script touches no global:
+
+| Member | Content |
+| --- | --- |
+| `alta.context` | `pluginKey`, `canvasId`, `instanceId`, `spaceId`, `projectId`, `sessionId`, `key` and `input` (the JSON the canvas was opened with) |
+| `alta.visible` | `value` and `subscribe(listener)`: whether the content is shown; a script pauses its timers and reads while it is not |
+| `alta.closed` | An `AbortSignal` that aborts when the content goes away: the tab closed, the plugin reloaded |
+| `alta.host` | `openFile(path, { line })`, `openDiff()`, `openSession(id)`, `openCanvas(id, options)`, `openDocumentation(page, { anchor })` (the user guide in its tab: at a page of it, or where the reader was without one), `openLink(url)`, `notify(message, { tone })`, `runCommand(name)`, `setTitle`, `setStatus`, `setBadge` (the last three are for the tab; a badge takes the place of the status while it is set). A request the window cannot serve does nothing |
+| `alta.theme` | `value` and `subscribe`: the colors of the window as values (`text`, `muted`, `grid`, `surface`, `series`, `ramp`…), for what a script paints itself. `value` is the theme of now, whether or not the script listens |
+| `alta.html(text)` | Cleans a string of HTML as fragments are cleaned; assign the result to `innerHTML`. Insert a string with this, never with `innerHTML` alone |
+| `alta.rpc` | The calls, the streams and the events of the plugin's own C# handlers (see "Talking to the plugin"). Only the script of a canvas has it; elsewhere every call rejects with `rpc_unavailable` |
+| `alta.versions` | The version of this interface and of the lent libraries |
+
+**The `codealta` module** adds what no library has:
+
+| Export | What it is |
+| --- | --- |
+| `html` | JSX without a build step: ``html`<${Button} intent="primary">Save<//>` `` (the syntax of `htm`; `class` and `for` on a page element are read as `className` and `htmlFor`) |
+| `useAlta`, `useVisible`, `useTheme` | The `alta` object, and the two signals of it as hooks |
+| `useRpc`, `useStream` | The calls and streams of the plugin as hooks (see "Talking to the plugin") |
+| `Markdown`, `Code`, `Diagram` | The Markdown of the timeline, colored code, Mermaid diagrams in the colors of the window |
+| `Icon`, `BrandIcon` | An icon of the window by its name, the logo of a provider or a service |
+| `FileLink`, `SessionLink` | A link that opens a file in the code editor at a line, or a session |
+| `Chart`, `Sparkline`, `StatTile`, `CalendarHeatmap`, `WeekdayHourHeatmap`, `histogram`, `histogramOption`, `boxPlotOption`, `boxStats`, `quantile` | The charts of the window (ECharts loads when the first one is drawn) |
+
+**Charts in plain HTML.** A fragment, with or without script, can hold `PluginHtml.Chart(optionJson, label)`: a `div` of class `alta-chart` whose `data-option` is the JSON of the chart and whose `data-label` says what it shows. The window draws it with its colors and gives it a table view. An option that is not data (a function, a link, a toolbox, a formatter that is not a template of `{b}` and `{c}`) or not JSON shows a short message and nothing else, and so does an option that is data but that ECharts cannot draw (a kind of axis or of component it does not have): the rest of the tab is drawn, and the message has what ECharts said as its tooltip.
+
+**What happens around a script.** A tab that is hidden stays mounted and is told (`alta.visible`); a tab keeps the script it drew until it is shown, so a plugin that reloads while its tab is hidden is not started on a skeleton the tab has not drawn. A script that fails to load, is neither form, or throws shows its error in its content with a button that copies it, and the window around it goes on. A script the host cannot serve (a file that is missing or too large) says so in the same place. The safe mode that starts CodeAlta without plugins starts it without their scripts. A script runs in the document of the application, so it can do what the page can; a plugin is trusted code that runs in the process anyway, and the policy of the page and the sanitizer keep the property that matters: text from outside never becomes script.
+
+### Talking to the plugin
+
+The script of a canvas reaches the C# of its own plugin with `alta.rpc`. It is the same NeoAstra RPC client that the window uses for the host (request ids, cancellation, timeouts, typed errors, streams read one item at a time), running on a connection that the window carries for it: a plugin writes handlers and a script calls them by name, and neither has to know how the frames travel.
+
+The plugin registers its handlers in the `Open` handler of the canvas, before it returns the view. Each open instance has its own registry, so a handler keeps what it needs of the instance in the closure it was written with:
+
+```csharp
+Open = (canvas, _) =>
+{
+    canvas.Rpc.Handle<GetBoard, Board>("board.get", (request, ct) => ValueTask.FromResult(_board.Read(request.Project)));
+    canvas.Rpc.Handle<MoveCard>("board.move", async (request, ct) => await _board.MoveAsync(request, ct));      // no result
+    canvas.Rpc.Stream<WatchBoard, BoardChange>("board.watch", (request, ct) => _board.WatchAsync(request, ct)); // IAsyncEnumerable<BoardChange>
+    return ValueTask.FromResult(PluginCanvasView.Html("<div id=\"board\"></div>") with { Script = PluginScript.File("ui/board.js") });
+}
+
+// Later, from anywhere in the plugin:
+await canvas.Rpc.PublishAsync("board.changed", new BoardChanged(revision));                                    // an event
+```
+
+```js
+const board = await alta.rpc.invoke("board.get", { project: alta.context.projectId });        // or useRpc("board.get", input)
+for await (const change of await alta.rpc.stream("board.watch", {}, { signal: alta.closed })) draw(change);   // or useStream("board.watch")
+const stop = await alta.rpc.subscribe("board.changed", change => refresh());                  // stop() ends it
+```
+
+| C# member of `canvas.Rpc` | What the script does |
+| --- | --- |
+| `Handle<TRequest, TResult>(name, handler)` | `await alta.rpc.invoke(name, input, { signal })` gives the result |
+| `Handle<TRequest>(name, handler)` | The same, and the result is `null` |
+| `Stream<TRequest, TItem>(name, handler)` | `await alta.rpc.stream(name, input, { signal })` gives an async iterable. The window takes the next item of the `IAsyncEnumerable` only when the script has taken the ones before, so a slow reader slows the iterator down and never fills a queue. Stopping the loop, or aborting the signal, cancels the token of the iterator |
+| `PublishAsync<T>(name, value)` | `await alta.rpc.subscribe(name, handler)` listens and gives the function that stops it. An event is not kept: a script that is not subscribed yet does not get it, so it reads the state with a call after it subscribed |
+| `JsonOptions` | The `JsonSerializerOptions` that read the requests and write the results, the items and the events: the web defaults (camelCase). A plugin with a source-generated context sets `new JsonSerializerOptions(JsonSerializerDefaults.Web) { TypeInfoResolver = MyContext.Default }` in `Open` |
+
+Names are 1 to 64 of `a-z`, `0-9`, `.`, `-` and `_`, starting with a letter or a digit (`PluginRpc.IsValidName`); registering one twice, or after `Open` has returned, throws, and a canvas registers at most 256. A request is any JSON value that its type reads; a call without input reads as `{}`, so a record whose members are optional needs no argument. Each handler gets a token that is cancelled when the script cancels the call, when the call times out, when the connection ends, and when the instance closes or the plugin stops or is reloaded.
+
+**Errors.** A call that fails rejects with an `AltaError`, which has a stable `code`, a message and `retryable`. What a handler throws never crosses to the page: it is logged by the plugin's logger and the script gets `internal_error`, unless the handler throws `PluginRpcException(code, message)` (or with `retryable: true`), whose code (1 to 64 of `a-z`, `0-9`, `_`, starting with a letter) and message (one line, at most 400 characters, no stack trace or path) are made to be shown. A stream carries no code of its own: an exception in its iterator ends it with `internal_error`, so expected failures go in an item. The window adds its own codes:
+
+| Code | Meaning | `retryable` |
+| --- | --- | --- |
+| `invalid_request` | The input does not match the type of the handler | no |
+| `command_not_found` | The plugin registered no handler of that name | no |
+| `internal_error` | The handler threw something else than a `PluginRpcException` | no |
+| `too_many_requests` | A limit below was reached | yes |
+| `payload_too_large` | The request or the result is above 1 MiB (4 MiB for a result) | no |
+| `timeout` | The call took more than 30 seconds | yes |
+| `operation_canceled` | The script cancelled the call | no |
+| `connection_closed` | The connection to the plugin ended while the call ran (the plugin was reloaded, the window reconnected), or could not be made because the window does not reach its host now; the next call connects again | yes |
+| `rpc_unavailable` | The canvas has no calls (the plugin registered none and its view has no script), or the script is not the one of a canvas | no |
+
+A call is never replayed by the window: a mutation that failed with `timeout` or `connection_closed` may have been applied, and the script decides whether to ask again.
+
+**Limits.** A frame of at most 1 MiB, 8 calls running at once, 8 streams and 8 subscriptions open, 8 items in flight on a stream, about 200 calls a second (a burst of 400), and 30 seconds for a call. A script that keeps being refused for calling too fast loses its connection and connects again with its next call. The window sends the frames of a script together, a few milliseconds apart, so a stream of a thousand items does not cost a thousand calls.
+
+**Lifetime.** Nothing is opened until the script calls. The first call connects; a connection that ends (the plugin was reloaded, the window reloaded, the host closed the instance) fails what is pending with a retryable `connection_closed` and the next call connects again; `alta.rpc.generation` counts those reconnections, and `useRpc` reads again when it changes. `alta.rpc.connected` (`value`, `subscribe`) says whether the connection is open now: what `subscribe` gave ends with the connection, and no call of a script that only listens would tell it, so such a script subscribes again when `connected` turns false, after a short wait. The listeners of one script share one subscription of the plugin; the `signal` given to `subscribe` ends the listening of that caller only. A tab that is hidden pauses its streams: the window holds back their acknowledgements, so the plugin's iterator stops after a few items and goes on when the tab is shown. `useRpc` reads when the component is shown (and again when the tab is shown after it was hidden), and asks again a few times, after a wait that doubles from half a second, when the connection ended; `useStream` follows the stream while the component is shown and takes it again, after a wait that grows to 8 seconds, when the connection ended. A tab closed, a space deleted, a plugin reloaded or stopped, and a page that reloads all end the connection and cancel what the handlers were doing.
+
+**What remains.** Only the script of a canvas has `alta.rpc`: a dialog, the content around the prompt and a card of the timeline have no instance to hold a registry, so their scripts get `rpc_unavailable`; they act through `alta.host` and the commands of the plugin. A plugin cannot yet generate a typed file for its calls: a script passes and reads JSON.
+
+The `canvas-board` sample of the `codealta-plugin-runtime` skill is a React canvas with Blueprint tabs, a menu, a chart, Markdown, a file link and `alta.host`, whose board lives in the plugin: the script reads it with a call and a stream, changes it with calls, hears an event, and `alta board add --title ...` changes it from a terminal.
+
+## Buttons
+
+A plugin can put its own buttons in the window of CodeAlta Desktop: an icon and a label at a named place, which runs a command of the plugin or opens a canvas of the plugin. The terminal application draws no button; the command a button names stays in its palette. Buttons are contributions returned by `GetUiContributions()`, so they are registered, scoped and ordered like status items.
+
+```csharp
+public override IEnumerable<PluginUiContribution> GetUiContributions()
+{
+    // One click from the top right of the title bar to a canvas: nothing else to write.
+    yield return PluginUi.Button(PluginButtonPlace.TitleBar, "statistics", icon: "chart-column", label: "Statistics") with
+    {
+        Canvas = "statistics",
+    };
+
+    // A line in the menu of each project row, which runs a command and shows what is left to do.
+    yield return PluginUi.Button(PluginButtonPlace.ProjectMenu, "release", icon: "icons/release.svg", label: "Release checklist") with
+    {
+        Command = "release.open",
+        GetState = button => new PluginButtonState { Badge = StepsLeft(button.ProjectId) },
+    };
+}
+```
+
+| Place | Where | What it is asked about |
+|---|---|---|
+| `TitleBar` | The top right of the title bar, before the space switch, the zoom and the theme | The shown space and the selected project and session. At most 2 for a plugin |
+| `Rail` | The navigation rail at the left, after Issues and before Settings | The same. At most 1 for a plugin; the rail draws two buttons, and folds the rest into a menu |
+| `ProjectMenu` | A line in the menu of a project row of the Explorer | That project, whatever is selected. At most 6 |
+| `SessionMenu` | A line in the menu of a session row | That session and its project. At most 6 |
+
+**What a button does.** `PluginButtonContribution` has an `Id` (1 to 64 letters, digits, `-`, `_` or `.`, unique in the plugin; the choice of a person to hide a button is kept under it), an `Icon`, a `Label` (the tooltip, the accessible name and the text of a menu line), an `Order` among the buttons of plugins at the same place, and exactly one of `Command` and `Canvas`. `Command` names a command of the same plugin, as `PluginStatusItem.Command` does; it runs for the context of the button: the project and the session of the row for a menu, the selected ones for the title bar and the rail, and `Services.Workspace.SelectedSpaceId` is the space the window showed. `Canvas` names a canvas of the same plugin; the window opens it with the context of the button (a project canvas needs a project, a session canvas a session; without one the button is disabled), and no handler runs. A button that names neither or both, an identifier used twice, or more buttons than a place allows are left out when the plugin starts, each with a warning that `alta plugin status <id>` shows.
+
+**State.** `GetState` returns a `PluginButtonState`: a `Badge` (a number, `PluginButtonBadge.Dot`, or `PluginButtonBadge.Busy` for a small ring while the plugin reads or computes), a `Tone` (`PluginStatusTone`, which colors the icon and the badge), `Hidden`, `Disabled` and a `Tooltip` that replaces the label. The callback is synchronous and called each time the window reads the buttons, so it follows the rule of status items: read a field, never a file or the network. The window reads them when it starts, when the context changes (a project or a session is selected, a space is shown, a menu opens), when a command of the plugin ends, and when the plugin calls `Services.Ui.InvalidateButtons()`; a burst of calls is one read. Nothing reads them on a timer.
+
+**Icons.** The `Icon` is one of three things. The name of any icon of the Lucide library (`chart-column`, `list-checks`, `bell`): the window ships the icons it draws itself, and loads the rest, all in one file, the first time a plugin names one. The name of a brand logo (`github`, `anthropic`), looked up after the library. Or a file of the plugin package, such as `icons/statistics.svg`: the host reads it from the folder of the package, accepts only an SVG file of at most 32 KiB, rebuilds it with a short list of shapes (no script, style, link or image), and the window draws it as a mask in the color of the text, so it follows the theme. An icon that is not found draws a neutral plugin icon. Canvases use the same icons for their tabs.
+
+**The person keeps the window.** A right click on a button offers to hide it, and Settings > Plugins lists the buttons of each plugin with a switch. The choice is a view state of the window, kept under the plugin and the button, not under a space. In a narrow window the buttons of plugins fold into one menu before anything of the application moves.
+
+The `canvas-checklist` sample of the `codealta-plugin-runtime` skill has a button that opens its canvas, a button that runs a command with a badge, and a line in the menu of each project.
+
+## Landing cards
+
+A plugin can pin a card on the landing page of CodeAlta Desktop (`/landing`, see "The landing page" in [Desktop](desktop.md)): a title, an icon, a short piece of content and a few actions. The terminal application has no landing page and never asks for a card. Cards are returned by `GetLandingCards()` and registered under `PluginPoint.LandingCard`.
+
+```csharp
+public override IEnumerable<PluginLandingCardContribution> GetLandingCards()
+{
+    yield return new PluginLandingCardContribution
+    {
+        Id = "release", Title = "Release", Icon = "list-checks",
+        GetCard = async (context, cancellationToken) =>
+        {
+            var left = await StepsLeftAsync(context.ProjectId, cancellationToken);
+            if (left == 0) return null; // Nothing to say: the card is left out for now.
+            return PluginLandingCard.Of($"<p>{left} steps before the release.</p>",
+                PluginLandingCardAction.OpenCanvas("Open the checklist", "release") with { Primary = true },
+                PluginLandingCardAction.RunCommand("Tick the next step", "release.tick")) with { Status = $"{left} left" };
+        },
+    };
+}
+```
+
+**The card.** `PluginLandingCardContribution` has an `Id` (1 to 64 letters, digits, `-`, `_` or `.`, unique in the plugin), a `Title`, an `Icon` (as for a button), an `Order` among the cards of plugins, and `GetCard`. A plugin pins at most 2 cards (`PluginLandingCardLimits.Cards`); the extras, a card without a valid identifier or title, and an identifier used twice are left out when the plugin starts, each with a warning.
+
+**What it shows.** `GetCard` returns a `PluginLandingCard`, or `null` to leave the card out for now. `Html` is a fragment like any other HTML of a plugin (see `PluginHtml`): it is sanitized, `data-alta-command` runs a command of the plugin, `PluginHtml.Markdown` and `PluginHtml.Chart` draw Markdown and a chart, and `PluginHtml.Stat(value, label)` writes one figure above its label (several in an `alta-row` make a line of figures). It is cut at 32 KiB. `Status` is a short text beside the title, colored by `Tone`. A card has no script and no action handler of its own: what it does is a command or a canvas of its plugin.
+
+**Actions.** At most 3 buttons at the bottom of the card (`PluginLandingCardLimits.Actions`). Each names exactly one of a command and a canvas of the same plugin, as a button of a plugin does: `PluginLandingCardAction.RunCommand(label, command)` and `PluginLandingCardAction.OpenCanvas(label, canvas, key)`. An action that names a command or a canvas the plugin does not have is left out; one whose command or canvas needs a project or a session that the page does not have is shown disabled. A canvas of the application opens as it does from the Canvases page; only a canvas of a project opens for the project of the card.
+
+**Commands of the fragment.** A `data-alta-command` element of a card runs a command of the plugin of the card, for the project of the card, whatever project is selected in the window: the host sends the page the commands of that plugin with each card, and a name that is not among them runs nothing (it is never looked up among the commands of other plugins).
+
+**What it is asked about.** `PluginLandingCardContext` has the `SpaceId` of the space the page is shown in and a `ProjectId`. A plugin of the application or of the user (built-in, or in the user's `plugins` folder) is asked with no project, and its card is on the page of every space. A plugin of a project (in the `.alta/plugins` folder of that project) is asked only for the spaces that have its project, with that project: its commands run for it and its project canvases open for it. Before invoking any project card, the host supplies the adapter the exact existing, unarchived catalog projects of the space, including the default space and a window without spaces. An archived or missing project's callback is not invoked, rather than merely hiding its result.
+
+**When it is asked.** `GetCard` may read a file or a database: it is asynchronous and runs off the window, with a limit of 5 seconds. The page asks for the cards each time it is shown, when plugins start, are reloaded or stop, when a command of a plugin ends, and when the plugin calls `Services.Ui.InvalidateLandingCards()` (cheap, and one read for a burst). Nothing is asked while the page is hidden, and nothing on a timer. A card is asked once at a time for a space: a reading that comes while a call of `GetCard` runs waits for it to end and then asks again, so a handler that never returns holds one thread, however often the page asks. The token of the handler is cancelled at the limit or when the plugin stops.
+
+**Lifetime.** A card callback shares the activation's bounded admission and original-operation tracking with agent-event callbacks (64 outstanding operations). Closing refuses new calls; capacity exhaustion fails the read without queuing a callback. The 5-second reader limit, and cancellation of a reader, do not join the original callback. The activation retains it and its token through completion before deactivating or disposing the plugin. Stop, reload and shutdown use that same join; a shutdown/deactivation wait that times out does not release the callback's dependencies. A callback cannot await its own stop or reload. A plugin that ignores cancellation can therefore delay its own disposal indefinitely.
+
+**When it fails.** A card that throws, or does not answer within the limit, is shown as a card that could not be loaded, with its title; the other cards and the page are not affected, callback failure details stay in the application log, and the next read asks again. Unreadable card content, including an actions collection that throws `OperationCanceledException` without cancellation of the RPC request, fails only that card. Requested RPC cancellation still propagates.
+
+The `landing-card` sample of the `codealta-plugin-runtime` skill pins a card with two commands and a canvas. The Statistics plugin pins its overview through the same contract.
 
 ## Prompt and instruction processing
 
@@ -373,9 +632,51 @@ rendering, terminal-free builtin loading, or background-task/unload guarantees.
 
 An item is the file `<name>.json` (a name with or without the extension is the same item). The plugin key is made a folder name (`plugin:notes` gives `plugin_notes`). A name that is not a file name is refused with `ArgumentException`, and a scope without its project or session with `InvalidOperationException`. A missing or unreadable item reads as the default value; reading creates nothing. A write goes to a temporary file that is moved over the item.
 
+## Plugin database
+
+`Services.Database` (`IPluginDatabase`) gives a plugin tables of its own in the SQLite database of the application (`<state root>/data/alta.sqlite3`, see `catalog-and-config.md`, "The application database"): the database of the instance the plugin runs in, so the developer instance has separate ones. Both applications and every built-in or source plugin get it; a host that has no database (a catalog-only tool, a test) gives a service whose `HasDatabase` is `false` and whose operations throw `InvalidOperationException`. `NoopPluginServices` is such a host, and so is an `IPluginServices` that was written before the member existed: `Database` has a default that gives `NoopPluginDatabase.Instance`, as `Canvases` gives `NoopPluginCanvasService.Instance`.
+
+| Member | Behavior |
+| --- | --- |
+| `TablePrefix` | The prefix of every table, index, view and trigger of the plugin, derived from its runtime key: `builtin:statistics` is `statistics_`. A source plugin gets its letters and digits (at most sixteen) followed by eight hexadecimal digits of the hash of the key, for example `notesdb1f2e3d4c_`. A prefix is lowercase, has one underscore (its last character) so that no prefix starts another one, and the same key gives the same prefix after every restart. A built-in id that the application keeps for itself (`session`, `app`, `plugin`, `alta`, `sqlite`) takes the hashed form. |
+| `MigrateAsync(version, migrate)` | The host records the version of the tables of the plugin. When it is lower than `version`, `migrate(connection, fromVersion, toVersion, token)` runs once, in a write transaction, and the version is recorded in the same transaction. Write the steps as `if (fromVersion < 1) { create }`, `if (fromVersion < 2) { alter }`. The host compares the schema before and after the steps: an object that does not start with `TablePrefix` that was created, changed or dropped (a table of another plugin, one of the application), or an index or a trigger that is on a table that does not start with it, whatever its own name, rolls the migration back with `InvalidOperationException`. A plugin is trusted code, so this is a convention checked at migration time, not a wall. A recorded version above `version` (the data was written by a newer build) is an error too. A plugin migrates once, when it is activated; when the file of the database is replaced while it runs (it was damaged, see `catalog-and-config.md`), the host runs the last migration again before the next read or write of the plugin, so its tables exist again, empty or as the restored copy had them. The steps therefore depend on nothing but their arguments. |
+| `ReadAsync(read)` | Runs on a connection of its own that cannot write; it never waits for a writer, however long the writer takes. Inside a write of the plugin it sees what is committed, not what that write has done so far, and it does not run the migration again: when the file was replaced under the write, the read fails, the write is rolled back with it, and the host migrates and runs the write once more. |
+| `WriteAsync(write)` | One transaction (do not begin or end one inside it, and do not start another write or a migration inside it: it would wait for itself, so it is refused with `InvalidOperationException`), in turn with every other writer of the application. The refusal follows the flow of the write, not the `await`: work the write starts without awaiting it (a `Task.Run`, a fire-and-forget call) is refused too when it reaches the database before the write ended, so start it after the write. Commands need no `Transaction` object. Keep a write short: the others wait for it, and the host logs a write that holds the queue for more than two seconds. A plugin that reads a long history commits every few megabytes, never once for the whole. A write that is still queued when the plugin is deactivated or the token is canceled never runs. |
+
+```csharp
+public override async ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
+{
+    var database = Context.Services.Database;
+    if (!database.HasDatabase) return;
+    var table = database.TablePrefix + "notes";
+    await database.MigrateAsync(1, async (connection, from, to, token) =>
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE TABLE {table} (id INTEGER PRIMARY KEY, text TEXT NOT NULL);";
+        await command.ExecuteNonQueryAsync(token);
+    }, cancellationToken);
+}
+```
+
+SQL is the interface, through `Microsoft.Data.Sqlite` (`SqliteConnection`, `SqliteCommand`), which source plugins reference like the other shared packages. **`Services.State` or `Services.Database`:** use `State` for settings and small documents that are read and written whole; use `Database` for rows that are queried, filtered or added up, and for anything that grows. The file is shared with the list of sessions and the other plugins, copied once a day and restored from the copy when it is damaged, but a plugin that cannot rebuild its data should still expect to lose what was written since the last copy in that case.
+
+The data stays when a plugin is disabled. The host side removes it with `PluginRuntimeManager.ListPluginTablesAsync(key)` (the names for a confirmation that lists them) and `DropPluginTablesAsync(key)`, which drops every object that starts with the prefix and forgets the version; the plugin should be deactivated first. Open `ApplicationDatabase` is owned by the host: `PluginRuntimeManagerOptions.ApplicationDatabase` is borrowed, and a runtime given only `StateRoot` opens (and disposes) the database of that state root itself; `PluginActivationOptions.ApplicationDatabase` is what an activation test gives.
+
 ## Background tasks and unload
 
 Long-running plugin work should use `Services.Tasks.Run(...)` or the `PluginBase.Tasks` shortcut instead of untracked `Task.Run`. The runtime tracks task handles, cancels them during deactivation, and can delay unload while tracked work completes.
+
+When the host supplies `PluginRuntimeManagerOptions.SessionRetentionAdmission` (also passed through activation and reload), a task claims protection for all sessions **before** it is published or scheduled. Refused admission throws `InvalidOperationException` without invoking the callback. Protection lasts through original work and cancellation cleanup, not merely a canceled waiter or task-list removal. A host without automatic retention can keep the compatibility constructors/options.
+
+`PluginRuntimeManager.SessionRetentionAdmission` exposes the identity captured by the original admitted startup. A host borrowing a prestarted runtime may qualify it only when this is the same shared admission owner **and `IsStarted` is true**; missing/different owners and an in-progress or failed startup remain unqualified. Startup itself claims protection before activation callbacks and retains it through the original startup, regardless of canceled waiters. Reload retains the original options and a rejected repeated start cannot replace this identity.
+
+Ordinary callback faults permit release after original cleanup. Explicit retained-dependency failures, including nested Agent or plugin dependency failures, do not: tasks, startup, desktop commands and dialog actions retain the claim and failure evidence. Command adapters propagate these failures rather than converting them to an ordinary diagnostic. Cancellation, broker shutdown and a terminal fault cannot prove that their dependent work terminated.
+
+If activation or its failed-activation disposal reports retained dependencies, its outer `AgentDependencyRetentionException.Dependencies` explicitly roots the constructed plugin, context, services, task owner, lifetime, contribution registry and original callback tasks. The complete original failure graphs remain nested without flattening; an arbitrary plugin-provided marker is not assumed to root that activation itself.
+
+`PluginTaskOptions.SessionRetentionIndependent = true` explicitly promises that the task never starts, resumes, queues or mutates sessions, publishes lineage or hands off such work. Its journal reads must tolerate concurrent retirement and missing sources. It is not a performance hint or a plugin-name exemption. Statistics declares this contract for its history/flow reader, whose writes are confined to its projection/archive and whose archive preparation is serialized in the engine. All undeclared tasks protect all sessions.
+
+Desktop commands and dialog actions likewise protect the original callback, even if an RPC caller cancels. A published plugin prompt keeps its session claim (or an all-session claim when its target is unknown) until the page acknowledges accepted downstream ownership or conclusive cancellation. Timeout, disconnection and broker disposal do not prove a captured page handoff has stopped: canceled published prompts remain protected and replay as `close`, not as runnable prompts. The page must answer only after its original handoff has ended; a missing acknowledgment deliberately keeps protection.
 
 Unload can still fail if plugin code keeps static references, host-static delegates, pinned native resources, or untracked background work alive.
 
@@ -421,6 +722,15 @@ project): on request it gives a session the tools that see and drive the window,
 root and a line of developer instructions that says whether the session has them. It is disabled with
 `[plugins.ui]` and `enabled = false`; see `doc/desktop.md`, UI tools.
 
+The desktop application also has the built-in plugin `landing` ("Landing page", `DesktopLandingPlugin` in the desktop
+project): it declares the canvas of the landing page (`landing`, scope Application, module `PluginScript.App("landing")`)
+and the command `landing` (`/landing`) that opens it, and nothing else. The page is drawn by the frontend of the
+application and holds no state; the cards on it are the landing cards of the other plugins. It is disabled with
+`[plugins.landing]` and `enabled = false`, which also takes the page out of the Canvases page and makes
+`alta landing open` answer `landing.unavailable`; see `doc/desktop.md`, "The landing page". Settings > Plugins lists it
+with the other plugins that ship with CodeAlta ("Landing page", in the list of `PluginSettings.tsx`), with the same
+switch, which writes that entry; like every plugin that ships with CodeAlta it follows at the next start.
+
 The statistics plugin is packaged as `CodeAlta.Plugin.Statistics`, is enabled by default, can be disabled with:
 
 ```toml
@@ -428,7 +738,9 @@ The statistics plugin is packaged as `CodeAlta.Plugin.Statistics`, is enabled by
 enabled = false
 ```
 
-It contributes transient per-turn/session statistics projections and a `statistics` live-tool command root without writing plugin messages into canonical session history.
+It contributes transient per-turn/session statistics projections (the cards of the timeline, without writing plugin messages into canonical session history) and the `alta statistics` command root. In CodeAlta Desktop it also **keeps the statistics of every session** in the application database (`statistics_*` tables, `doc/catalog-and-config.md`): `DesktopPlugins.StatisticsDefinition` builds it with the journals of the session store (`StatisticsPlugin.CreateForDesktop(ISessionJournalCatalog)`), and once it is activated on a host that has a database it runs a tracked job that reads the history the user chose to read, and a flow that catches a session up a second after an agent event signals it (`OnAgentEventAsync` only enqueues the session id). In CodeAlta Desktop the plugin is also a **canvas** (`statistics`, scope Application, icon `chart-column`, module `PluginScript.App("statistics")`), a **button** of the title bar (`PluginUi.Button(PluginButtonPlace.TitleBar, "statistics", ...)` whose state is a ring while the history is read and a dot while the first choice waits, and `InvalidateButtons()` is called only when that changes), a line in the menu of a project (`ProjectMenu`, which opens the canvas with the key `project:<id>`), a command `statistics` (`/statistics`) with the binding `Ctrl+G C`, the calls of the canvas (`canvas.Rpc`, names `statistics.*`, results written by `StatisticsJson`), and a **landing card** (`overview`, `StatisticsPlugin.Landing.cs`): four figures of the last seven days for the space of the page (sessions, your prompts, tokens, active time) and an action that opens the canvas. The card reads what the statistics hold: while the first choice waits it says to choose in Statistics, and it never chooses how much history to read nor starts a reading; it is asked again when the state of the history changes (`InvalidateLandingCards()`), not for each step of a reading. They exist only where the plugin reads the sessions (CodeAlta Desktop with a database): CodeAlta TUI and a disabled plugin declare none. The plugin exposes the running engine as `StatisticsPlugin.Statistics` (`IStatisticsService`: the status of the reading, its events, its controls and `StatisticsQueries`); it is null in CodeAlta TUI, which runs no job, and when the plugin is disabled, where the tables stay as they are. The store, the job, the flow, the questions and the commands are in `doc/statistics.md`; the reader and the facts in `doc/statistics-facts.md`.
+
+In CodeAlta Desktop a line in the menu of a session (`SessionMenu`, key `session:<id>`) opens the canvas for that session and its sub-agents. The **Session statistics** button at the foot of the details of the card of a turn names the same command in the HTML form of its detail section.
 
 The MCP plugin is packaged as `CodeAlta.Plugin.Mcp`, is enabled by default, and contributes the `alta mcp` command root plus compact dynamic developer prompt guidance for active/inactive configured MCP servers. It reads fixed MCP JSON server files (`~/.alta/mcp.json` and project `.alta/mcp.json`) and TOML policy under `[plugins.mcp]`; connection fields stay in JSON, while enablement, `disabled_tools`, prompt caps, timeouts, and direct-exposure policy stay in TOML. The plugin also provides reusable `McpManagementService`/runtime services consumed by session-activated MCP agent tools, the TUI MCP Servers dialog, and the status indicator. Dynamic MCP `AgentToolDefinition` exposure is progressive: `alta mcp activate <id>*` marks servers active for the session, and tools from active servers are registered on agent runs where policy allows them. Automatic refresh on `tool-list-changed` remains follow-up work unless direct-tool freshness requires it. See [MCP support](mcp.md).
 
@@ -438,7 +750,7 @@ Contribution enumeration does not read configuration or evaluate status content.
 
 The parameterless `StatisticsPlugin` now emits neutral transient events with portable Markdown summaries/details and the existing opaque payload, without terminal UI dependencies. The TUI explicitly decorates each existing cache candidate with deferred card/detail factories. Terminal controls and ANSI summary styling live in the TUI; calculations, portable formatting, event identifiers, fingerprint/cache keys and live-tool commands remain in the backend. This internal built-in composition is not a public statistics-model API or a new renderer dispatch mechanism.
 
-The presentation borrows callbacks over the same already-built turn. Portable summary/details/payload remain eager; native summary/table formatting and controls remain deferred until rendering. Sequential cache reuse returns the decorated event; concurrent `GetOrAdd` candidates can each decorate, so this is not an exactly-once guarantee. Decorator exceptions/cancellation propagate without fallback. This change does not add desktop Statistics cards, qualify native rendering, or establish real builtin loading/activation.
+The presentation borrows callbacks over the same already-built turn. Portable summary/details/payload remain eager; native summary/table formatting and controls remain deferred until rendering. Sequential cache reuse returns the decorated event; concurrent `GetOrAdd` candidates can each decorate, so this is not an exactly-once guarantee. Decorator exceptions/cancellation propagate without fallback. This presentation change does not qualify native rendering or establish real builtin loading/activation; the desktop shows the cards through its own page (`doc/desktop.md`, "Turn statistics").
 
 ## Troubleshooting
 

@@ -10,10 +10,12 @@ using Command = XenoAtom.CommandLine.Command;
 namespace CodeAlta.Plugin.Statistics;
 
 /// <summary>
-/// Built-in plugin that projects per-turn and session statistics as transient timeline cards.
+/// Built-in plugin that projects per-turn and session statistics as transient timeline cards and, in CodeAlta Desktop, keeps
+/// the statistics of every session up to date in the application database: the history of the sessions the user chose to read,
+/// and the flow of the sessions that write now. <c>alta statistics</c> reads them.
 /// </summary>
-[Plugin("statistics", DisplayName = "Statistics", Description = "Projects transient per-turn and session statistics from normalized agent events.")]
-public sealed class StatisticsPlugin : PluginBase
+[Plugin("statistics", DisplayName = "Statistics", Description = "Projects transient per-turn and session statistics from normalized agent events, and keeps the statistics of every session.")]
+public sealed partial class StatisticsPlugin : PluginBase
 {
     private const string ProjectionName = "statistics";
     private const string RenderTarget = "codealta.statistics.turn.v1";
@@ -47,29 +49,19 @@ public sealed class StatisticsPlugin : PluginBase
     {
         yield return new PluginAltaCommandContribution
         {
-            Path = "statistics estimate",
-            Description = "Estimate text bytes and tokens using CodeAlta's current statistics approximation.",
+            Path = "statistics",
+            Description = "The statistics of the sessions: summary, series, top, session, status, history, and the estimate of the size of a text.",
             Policy = new PluginAltaCommandPolicy
             {
                 RequiresInProcessRuntime = false,
+                IsMutating = true,
                 SupportsCatalogOnlyContext = true,
             },
-            CreateCommandNode = CreateAltaStatisticsCommand,
+            CreateCommandNode = context => StatisticsCommands.Create(this, context),
         };
     }
 
-    private static Command CreateAltaStatisticsCommand(PluginAltaCommandContext context)
-    {
-        var command = new Command("statistics", "Statistics plugin commands.")
-        {
-            new CommandUsage(),
-            new HelpOption(),
-        };
-        command.Add(CreateEstimateCommand(context));
-        return command;
-    }
-
-    private static Command CreateEstimateCommand(PluginAltaCommandContext context)
+    internal static Command CreateEstimateCommand(PluginAltaCommandContext context)
     {
         string? text = null;
         var command = new Command("estimate", "Estimate UTF-8 bytes and approximate tokens for text.")
@@ -141,11 +133,7 @@ public sealed class StatisticsPlugin : PluginBase
             Markdown = StatisticsMarkdownRenderer.RenderTurnSummary(statistics),
             DetailSections =
             [
-                new PluginDerivedSessionEventDetailSection
-                {
-                    Header = "Detailed statistics",
-                    Markdown = StatisticsMarkdownRenderer.RenderTurnDetails(statistics),
-                },
+                DetailSection(StatisticsMarkdownRenderer.RenderTurnDetails(statistics)),
             ],
             RenderTarget = RenderTarget,
             Payload = new
@@ -181,6 +169,15 @@ public sealed class StatisticsPlugin : PluginBase
             () => StatisticsMarkdownRenderer.RenderUsageTable(statistics),
             () => StatisticsMarkdownRenderer.RenderToolBucketTable(statistics)));
     }
+
+    // CodeAlta Desktop shows the HTML form, which ends with the way to the statistics of the session; CodeAlta TUI and Copy keep the Markdown.
+    private static PluginDerivedSessionEventDetailSection DetailSection(string markdown)
+        => new()
+        {
+            Header = "Detailed statistics",
+            Markdown = markdown,
+            Html = LinkedDetailsHtml(markdown),
+        };
 
     /// <summary>
     /// Estimates token count using CodeAlta's current approximation rule.
@@ -278,23 +275,7 @@ public sealed class StatisticsPlugin : PluginBase
         => kind is AgentContentKind.CommandOutput or AgentContentKind.FileChangeOutput or AgentContentKind.ToolOutput;
 
     private static string ToolBucketName(AgentActivityKind kind, string? name)
-    {
-        if (kind == AgentActivityKind.CommandExecution ||
-            Contains(name, "shell") ||
-            Contains(name, "command") ||
-            Contains(name, "bash") ||
-            Contains(name, "pwsh") ||
-            Contains(name, "powershell"))
-        {
-            return "shell";
-        }
-
-        var normalizedName = string.IsNullOrWhiteSpace(name) ? kind.ToString() : name.Trim();
-        return FormattableString.Invariant($"{kind}:{normalizedName}");
-
-        static bool Contains(string? text, string value)
-            => text?.Contains(value, StringComparison.OrdinalIgnoreCase) == true;
-    }
+        => Facts.StatisticsToolBuckets.Bucket(kind, name);
 
     private sealed class TurnStatisticsBuilder
     {

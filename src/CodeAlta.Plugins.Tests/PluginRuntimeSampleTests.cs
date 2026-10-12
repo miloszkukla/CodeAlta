@@ -21,6 +21,9 @@ public sealed class PluginRuntimeSampleTests
         "saved-data",
         "report-dialog",
         "todo",
+        "canvas-checklist",
+        "canvas-board",
+        "landing-card",
     ];
 
     [TestMethod]
