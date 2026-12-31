@@ -112,11 +112,12 @@ internal sealed partial class ArtifactCatalogDocuments(IProfileDocuments documen
         {
             var copy = JsonSerializer.Deserialize(row.Content, CatalogJson.Default.Copy) ?? throw new InvalidDataException("Invalid artifact catalog item.");
             var item = copy.Item;
-            yield return copy with { Item = item with
+            var local = item with
             {
                 LocationKey = LocalPath(item.LocationKey),
                 LocalPath = item.LocalPath is null ? null : LocalPath(item.LocalPath),
-            } };
+            };
+            yield return copy with { Item = local };
         }
     }
 
@@ -134,7 +135,8 @@ internal sealed partial class ArtifactCatalogDocuments(IProfileDocuments documen
         if (query.Label is not null) filters.Add(new("Item.Labels", query.Label));
         if (query.Type is not null) filters.Add(new("Item.Type", query.Type));
         var folder = query.Folder is null ? null : Path.TrimEndingDirectorySeparator(query.Folder);
-        if (folder is not null) filters.Add(new("Item.LocalPath", StorePath(folder), ProfileComparison.StartsWith));
+        // The root itself can contain both managed and physical folders.
+        if (folder is not null && folder != _root) filters.Add(new("Item.LocalPath", StorePath(folder), ProfileComparison.StartsWith));
 
         var limit = Math.Clamp(query.Limit, 1, 10_000);
         var copies = Copies(filters.ToArray()).Where(c => folder is null || c.Item.LocalPath == folder
