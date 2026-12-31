@@ -217,7 +217,8 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                         updates.Any(static update => update.Contents.Any(static content => content is UsageContent)))
                     {
                         // A broken stream can already have reported billable tokens. Never send the prompt again.
-                        return UsageOnlyResponse(CreateUsage(request, updates.ToChatResponse(), requestStartedAt));
+                        var partialResponse = updates.ToChatResponse();
+                        return UsageOnlyResponse(CreateUsage(request, partialResponse, requestStartedAt), partialResponse.ModelId);
                     }
                     catch (Exception exception) when (!request.IsPromptPrediction && !replayRefused && updates.Count == 0 &&
                                                       !cancellationToken.IsCancellationRequested &&
@@ -272,7 +273,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                 if (request.IsPromptPrediction && (response.FinishReason != ChatFinishReason.Stop ||
                     response.Messages.Any(static message => message.Contents.Any(static content => content is FunctionCallContent)) ||
                     !response.Messages.Any(static message => message.Role == ChatRole.Assistant && !string.IsNullOrWhiteSpace(message.Text))))
-                    return UsageOnlyResponse(CreateUsage(request, response, requestStartedAt));
+                    return UsageOnlyResponse(CreateUsage(request, response, requestStartedAt), response.ModelId);
 
                 // A response stopped by the content filter (a refusal of the model) fails the turn: what it wrote
                 // before is not an answer, and is not kept.
@@ -297,6 +298,8 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                     AssistantMessage = assistantMessage,
                     AssistantPartContentIds = assistantPartContentIds,
                     UnrunnableToolCalls = FindUnrunnableToolCalls(response),
+                    ReportedModel = response.ModelId,
+                    IsIncomplete = response.FinishReason == ChatFinishReason.Length,
                     Usage = usage,
                     ProviderSessionId = response.ConversationId,
                     ProviderState = CreateProviderState(response),
@@ -322,10 +325,12 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
         }
     }
 
-    private static AgentTurnResponse UsageOnlyResponse(AgentSessionUsage? usage)
+    private static AgentTurnResponse UsageOnlyResponse(AgentSessionUsage? usage, string? reportedModel)
         => new()
         {
             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+            ReportedModel = reportedModel,
+            IsIncomplete = true,
             Usage = usage,
         };
 

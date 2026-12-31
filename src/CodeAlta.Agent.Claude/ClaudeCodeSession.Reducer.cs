@@ -46,6 +46,10 @@ internal sealed partial class ClaudeCodeSession
 
         public bool StopSeen { get; set; }
 
+        public bool IsIncomplete { get; set; }
+
+        public bool IsLocalCommand { get; init; }
+
         public bool HasToolCalls { get; set; }
 
         public JsonElement? Usage { get; set; }
@@ -204,6 +208,7 @@ internal sealed partial class ClaudeCodeSession
                 }
 
                 _pending!.Streamed = true;
+                _pending.Model ??= ClaudeCodeJson.ReportedModel(started);
                 break;
             case "content_block_start":
                 if (_pending is { } announced && ClaudeCodeJson.GetInt64(stream, "index") is { } startedIndex)
@@ -235,11 +240,13 @@ internal sealed partial class ClaudeCodeSession
                 break;
             case "message_delta":
                 // A block of the message is written with the tokens generated so far: the end of the message has them all.
-                if (_pending is { } ending &&
-                    ClaudeCodeJson.TryGetObject(stream, "usage", out var endUsage) &&
-                    ClaudeCodeJson.GetInt64(endUsage, "output_tokens") is { } outputTokens)
+                if (_pending is { } ending)
                 {
-                    ending.OutputTokens = outputTokens;
+                    if (ClaudeCodeJson.TryGetObject(stream, "delta", out var endDelta))
+                        ending.IsIncomplete |= ClaudeCodeJson.IsIncompleteAnswer(endDelta);
+                    if (ClaudeCodeJson.TryGetObject(stream, "usage", out var endUsage) &&
+                        ClaudeCodeJson.GetInt64(endUsage, "output_tokens") is { } outputTokens)
+                        ending.OutputTokens = outputTokens;
                 }
 
                 break;
@@ -278,10 +285,9 @@ internal sealed partial class ClaudeCodeSession
             segment.Usage = usage;
         }
 
-        if (ClaudeCodeJson.GetString(message, "model") is { Length: > 0 } model && model[0] != '<')
-        {
-            segment.Model = model;
-        }
+        segment.Model = ClaudeCodeJson.ReportedModel(message) ?? segment.Model;
+        segment.IsIncomplete |= error is not null || ClaudeCodeJson.GetBoolean(@event.Message, "isApiErrorMessage")
+            || ClaudeCodeJson.IsIncompleteAnswer(message);
 
         if (ClaudeCodeJson.TryGetArray(message, "content", out var content))
         {
@@ -410,6 +416,11 @@ internal sealed partial class ClaudeCodeSession
 
         var result = @event.Message;
         ReadResultUsage(result);
+        if (_held is { } answer)
+        {
+            answer.IsIncomplete |= ClaudeCodeJson.IsIncompleteAnswer(result);
+            answer.Model ??= ClaudeCodeJson.ReportedModel(result);
+        }
 
         bool more;
         lock (_gate)
@@ -514,7 +525,7 @@ internal sealed partial class ClaudeCodeSession
         if (segment is null && !_assistantTextInRun && !string.IsNullOrWhiteSpace(resultText))
         {
             // The output of a command of the CLI (`/context`, `/cost`, ...) is only in the result.
-            segment = new Segment(null);
+            segment = new Segment(null) { IsLocalCommand = true };
             segment.Parts.Add(new AgentMessagePart.Text(resultText));
             segment.ContentIds.Add(null);
         }
@@ -821,6 +832,9 @@ internal sealed partial class ClaudeCodeSession
         {
             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [.. segment.Parts]),
             AssistantPartContentIds = hasContentIds ? [.. segment.ContentIds] : null,
+            IsIncomplete = segment.IsIncomplete,
+            IsLocalCommand = segment.IsLocalCommand,
+            ReportedModel = segment.Model,
             RequiresProviderFollowUp = requiresFollowUp,
             Usage = usageSnapshot,
             ProviderSessionId = _claudeSessionId,

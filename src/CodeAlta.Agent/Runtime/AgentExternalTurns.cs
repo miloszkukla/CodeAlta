@@ -101,7 +101,17 @@ internal sealed record AgentExternalTurn(
     string? Entrypoint,
     DateTimeOffset? Timestamp,
     bool IsCompaction = false,
-    string? TriggerText = null);
+    string? TriggerText = null)
+{
+    /// <summary>Whether this is local command output displayed as an assistant message.</summary>
+    public bool IsLocalCommand { get; init; }
+
+    /// <summary>Whether the provider ended the turn without completing the answer.</summary>
+    public bool IsIncomplete { get; init; }
+
+    /// <summary>The model reported for this turn by the provider.</summary>
+    public string? ReportedModel { get; init; }
+}
 
 /// <summary>The turns made outside CodeAlta, and the provider state to record with them.</summary>
 /// <param name="Status">What the read found.</param>

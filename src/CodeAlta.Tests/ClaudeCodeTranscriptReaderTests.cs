@@ -897,6 +897,8 @@ public sealed class ClaudeCodeTranscriptReaderTests
 
         Assert.AreEqual("a4", result.Leaf);
         Assert.AreEqual(5, result.Turns.Count);
+        CollectionAssert.AreEqual(new[] { true, false, true, true, false },
+            result.Turns.Select(static turn => turn.ToExternalTurn().IsLocalCommand).ToArray());
         string[][] expected =
         [
             ["User:/model sonnet", "Assistant:Set model to sonnet"],
@@ -915,6 +917,27 @@ public sealed class ClaudeCodeTranscriptReaderTests
 
         Assert.AreEqual(5, result.Users);
         Assert.AreEqual(4, result.Assistants);
+    }
+
+    [TestMethod]
+    [DataRow("max_tokens", true)]
+    [DataRow("end_turn", false)]
+    public void Read_PreservesFinalMessageStatusAndServedModelWithoutUsage(string reason, bool incomplete)
+    {
+        Write(
+            User("u1", null, "Question"),
+            Assistant("a1", "u1", "msg_1", Text("Answer"), line =>
+            {
+                var message = line["message"]!.AsObject();
+                message.Remove("usage");
+                message["model"] = "served-alias";
+                message["stop_reason"] = reason;
+            }));
+
+        var turn = ClaudeCodeTranscriptReader.Read(TranscriptPath).Turns.Single().ToExternalTurn();
+        Assert.AreEqual("served-alias", turn.ReportedModel);
+        Assert.AreEqual(incomplete, turn.IsIncomplete);
+        Assert.IsFalse(turn.IsLocalCommand);
     }
 
     [TestMethod]

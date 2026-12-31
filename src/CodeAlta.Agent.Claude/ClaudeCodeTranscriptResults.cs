@@ -89,6 +89,24 @@ internal sealed record ClaudeCodeTranscriptTurn(
     string LastUuid,
     string? TriggerText = null)
 {
+    /// <summary>Whether the output came from a local CLI command.</summary>
+    public bool IsLocalCommand { get; init; }
+
+    /// <summary>Whether the last model message ended without a completed answer.</summary>
+    public bool IsIncomplete { get; init; }
+
+    /// <summary>The model reported on the last assistant message.</summary>
+    public string? ReportedModel { get; init; }
+
+    /// <summary>Carry the same turn metadata through imports, catch-up and cloud continuations.</summary>
+    public AgentExternalTurn ToExternalTurn(IReadOnlyList<AgentConversationMessage>? messages = null, AgentExternalTurnOrigin? origin = null)
+        => new(messages ?? Messages, origin ?? ClaudeCodeExternalTurns.ToOrigin(Origin), Entrypoint, Timestamp, Compaction is not null, TriggerText)
+        {
+            IsLocalCommand = IsLocalCommand,
+            IsIncomplete = IsIncomplete,
+            ReportedModel = ReportedModel,
+        };
+
     // These counts are those of the messages read, which are what a catch-up or an import writes: the provider state
     // it records counts what it wrote. They are not those a turn of CodeAlta counts for the same lines (a block this
     // reader does not know is a placeholder part here and nothing in a turn, and a model message of that block alone

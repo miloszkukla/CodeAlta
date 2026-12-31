@@ -1640,6 +1640,7 @@ public sealed class ClaudeCodeTurnExecutorTests
 
         var response = await ExecuteAsync(executor, CreateRequest([User("/context")]));
 
+        Assert.IsTrue(response.IsLocalCommand);
         Assert.AreEqual("Context: 12% used", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
     }
 

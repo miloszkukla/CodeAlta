@@ -467,7 +467,12 @@ public sealed record AgentContentCompletedEvent(
     [property: JsonPropertyName("source_session_id")] string? SourceSessionId = null,
     [property: JsonPropertyName("provenance")] string? Provenance = null,
     [property: JsonPropertyName("non_human_caller"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsNonHumanCaller = false)
-    : AgentEvent(ProviderId, SessionId, Timestamp, RunId);
+    : AgentEvent(ProviderId, SessionId, Timestamp, RunId)
+{
+    /// <summary>A client relayed this prompt without the host's personal phone identity. Keep it out of prediction history.</summary>
+    [JsonPropertyName("untrusted_relay"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsUntrustedRelay { get; init; }
+}
 
 /// <summary>
 /// Generic activity lifecycle event.
@@ -600,6 +605,14 @@ public sealed record AgentSessionUpdateEvent(
     // Strict validation must still accept older journals. Discard the obsolete flag on read.
     [JsonInclude, JsonPropertyName("predictionBlocked"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal bool LegacyPredictionFlag { get => false; set { } }
+
+    /// <summary>On idle, whether the turn displayed output from a local command.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsLocalCommand { get; init; }
+
+    /// <summary>On idle, whether the provider ended the turn without completing the answer.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsIncompleteTurn { get; init; }
 
     /// <summary>A turn sampled only for a later open. No automatic request was made for it.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

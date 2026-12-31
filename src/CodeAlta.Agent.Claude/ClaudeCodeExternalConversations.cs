@@ -292,13 +292,7 @@ internal sealed class ClaudeCodeExternalConversations
                 continue;
             }
 
-            turns.Add(new AgentExternalTurn(
-                turn.Messages,
-                ClaudeCodeExternalTurns.ToOrigin(turn.Origin),
-                turn.Entrypoint,
-                turn.Timestamp,
-                IsCompaction: turn.Compaction is not null,
-                turn.TriggerText));
+            turns.Add(turn.ToExternalTurn());
             entries.Add(turn.LastUuid);
         }
 

@@ -95,6 +95,59 @@ public sealed class ClaudeCodeStandaloneTurnTests
     }
 
     [TestMethod]
+    [DataRow("end_turn", true, false)]
+    [DataRow("max_tokens", true, true)]
+    [DataRow("max_tokens", false, true)]
+    [DataRow("stop_sequence", false, false)]
+    public async Task SuccessfulResult_PreservesTheMessageTermination(string reason, bool prediction, bool incomplete)
+    {
+        const string answer = """{"suggestion":"show tests"}""";
+        var cli = new ClaudeCodeFakeCli
+        {
+            OnUserMessage = (process, message) =>
+            {
+                process.EmitInit();
+                process.EmitTextStream("msg_1", 0, answer);
+                process.EmitAssistant("msg_1", new JsonArray(ClaudeCodeFakeProcess.TextBlock(answer)), model: "served-model");
+                process.EmitMessageStop(reason);
+                process.EmitResult(answer, message);
+                return Task.CompletedTask;
+            },
+        };
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var request = CreateRequest() with { IsStandalone = prediction, IsPromptPrediction = prediction, ModelId = "claude-test-1" };
+        var response = prediction ? await ExecuteAsync(executor, request)
+            : await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).WithinAsync(TestTime.Seconds(20));
+
+        Assert.AreEqual(incomplete, response.IsIncomplete);
+        Assert.AreEqual(prediction && incomplete ? string.Empty : answer, Text(response));
+        Assert.AreEqual("served-model", response.ReportedModel);
+        Assert.AreEqual(12L, response.Usage?.LastOperation?.OutputTokens);
+        Assert.HasCount(1, cli.Processes);
+    }
+
+    [TestMethod]
+    public async Task Prediction_FailedResultKeepsUsageWithoutReturningPartialText()
+    {
+        var cli = new ClaudeCodeFakeCli
+        {
+            OnUserMessage = static (process, message) =>
+            {
+                process.EmitInit();
+                process.EmitAssistant("msg_1", new JsonArray(ClaudeCodeFakeProcess.TextBlock("partial")));
+                process.EmitResult("failed", message, isError: true, subtype: "error_max_turns");
+                return Task.CompletedTask;
+            },
+        };
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var response = await ExecuteAsync(executor, CreateRequest() with { IsPromptPrediction = true });
+        Assert.IsTrue(response.IsIncomplete);
+        Assert.IsEmpty(response.AssistantMessage.Parts);
+        Assert.AreEqual(0.01, response.Usage?.LastOperation?.Cost);
+        Assert.HasCount(1, cli.Processes);
+    }
+
+    [TestMethod]
     public async Task Turn_GivesNoEffort_ToAModelThatDoesNotListIt()
     {
         var cli = new ClaudeCodeFakeCli();

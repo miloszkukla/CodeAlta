@@ -9,6 +9,13 @@ namespace CodeAlta.Agent.Claude;
 /// </summary>
 internal static class ClaudeCodeJson
 {
+    // Older CLI versions omit the reason. When present it must describe a completed answer.
+    public static bool IsIncompleteAnswer(JsonElement message)
+        => GetString(message, "stop_reason") is { Length: > 0 } reason && reason is not ("end_turn" or "stop_sequence");
+
+    public static string? ReportedModel(JsonElement message)
+        => GetString(message, "model") is { Length: > 0 } model && model[0] != '<' ? model : null;
+
     public static string? GetString(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object &&
            element.TryGetProperty(name, out var value) &&

@@ -157,13 +157,7 @@ internal static class ClaudeCodeExternalTurns
                 continue;
             }
 
-            turns.Add(new AgentExternalTurn(
-                messages,
-                ToOrigin(turn.Origin),
-                turn.Entrypoint,
-                turn.Timestamp,
-                IsCompaction: turn.Compaction is not null,
-                turn.TriggerText));
+            turns.Add(turn.ToExternalTurn(messages));
             entries.Add(turn.LastUuid);
         }
 
@@ -252,8 +246,7 @@ internal static class ClaudeCodeExternalTurns
                 continue;
             }
 
-            turns.Add(new AgentExternalTurn(turn.Messages, AgentExternalTurnOrigin.Cloud, turn.Entrypoint, turn.Timestamp,
-                IsCompaction: turn.Compaction is not null, turn.TriggerText));
+            turns.Add(turn.ToExternalTurn(origin: AgentExternalTurnOrigin.Cloud));
             entries.Add(turn.LastUuid);
         }
 

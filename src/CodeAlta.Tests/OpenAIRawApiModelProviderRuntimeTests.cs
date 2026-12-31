@@ -6169,6 +6169,8 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
                     }
                     """)),
         ]);
+        List<string> received = [];
+        webSocketSession.SideChannelReceived = channel => received.Add(channel.Type);
         var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
         {
             ProviderKey = "codex",
@@ -6188,6 +6190,7 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
 
         Assert.IsTrue(response.ProviderState.HasValue);
         var providerState = response.ProviderState.Value;
+        CollectionAssert.AreEqual(new[] { "codex.rate_limits", "websocket.handshake", "server_model", "response.metadata" }, received);
         Assert.AreEqual("response-side-channel", providerState.GetProperty("responseId").GetString());
         Assert.IsFalse(providerState.ToString().Contains("transient-label", StringComparison.Ordinal));
         Assert.IsFalse(providerState.TryGetProperty("codexWebSocketSideChannels", out _));

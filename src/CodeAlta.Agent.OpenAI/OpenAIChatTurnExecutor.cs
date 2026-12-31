@@ -187,6 +187,8 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
             return new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+                IsIncomplete = true,
+                ReportedModel = modelId,
                 Usage = CreateUsage(request, modelId, usage),
             };
         }
@@ -231,7 +233,8 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
             assistantPartContentIds.Add(null);
         }
 
-        if (parts.Count == 0)
+        // An explicit terminal is final even without content. Retrying it can bill a second request.
+        if (parts.Count == 0 && finishReason is null)
         {
             throw new OpenAIChatProtocolException(
                 OpenAIChatProtocolErrorCode.StreamCompletedWithoutAssistantContent,
@@ -245,6 +248,8 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         {
             AssistantMessage = assistantMessage,
             AssistantPartContentIds = assistantPartContentIds,
+            IsIncomplete = parts.Count == 0 || (finishReason is not null && finishReason != ChatFinishReason.Stop && streamedToolCalls.Count == 0),
+            ReportedModel = modelId,
             Usage = CreateUsage(request, modelId, usage),
             ProviderSessionId = string.IsNullOrWhiteSpace(completionId) ? null : completionId,
             ProviderState = CreateProviderState(completionId),

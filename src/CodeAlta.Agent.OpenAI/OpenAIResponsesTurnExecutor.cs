@@ -514,6 +514,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         return new AgentTurnResponse
                         {
                             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+                            IsIncomplete = true,
+                            ReportedModel = codexMetadata.EffectiveModel ?? completedResponse.Model,
                             Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
                         };
                     }
@@ -557,6 +559,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     {
                         AssistantMessage = assistantMessage,
                         AssistantPartContentIds = assistantPartContentIds,
+                        ReportedModel = codexMetadata.EffectiveModel ?? completedResponse.Model,
                         Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
                         UsageIsIncremental = attemptState.SentContinuation,
                         ProviderSessionId = string.IsNullOrWhiteSpace(completedResponse.Id) ? null : completedResponse.Id,

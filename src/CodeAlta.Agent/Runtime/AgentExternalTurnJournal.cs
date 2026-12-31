@@ -132,7 +132,11 @@ internal static class AgentExternalTurnJournal
                 }
             }
 
-            events.Add(new AgentSessionUpdateEvent(providerId, sessionId, at, runId, AgentSessionUpdateKind.Idle, null));
+            events.Add(new AgentSessionUpdateEvent(providerId, sessionId, at, runId, AgentSessionUpdateKind.Idle, null)
+            {
+                IsLocalCommand = turn.IsLocalCommand,
+                IsIncompleteTurn = turn.IsIncomplete,
+            });
             current = current with { ProviderState = stateAfter(written, users, assistants), UpdatedAt = now };
             events.Add(FileSystemAgentSessionStore.CreateStateSnapshotEvent(providerId, current));
         }

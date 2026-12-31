@@ -12,6 +12,33 @@ namespace CodeAlta.Tests;
 public sealed class OpenAIPromptPredictionTests
 {
     [TestMethod]
+    [DataRow("content_filter")]
+    [DataRow("length")]
+    [DataRow("stop")]
+    public async Task Chat_EmptyForegroundTerminalKeepsTheUsageWithoutAnotherRequest(string finish)
+    {
+        using var handler = new Stub(Chat(finish, ""));
+        var response = await ExecuteAsync(handler, responses: false, prediction: false);
+        AssertOnlyUsage(handler, response);
+        Assert.IsTrue(response.IsIncomplete);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Foreground_ReportsTheServedModelEvenWithoutUsage(bool responses)
+    {
+        var stream = responses
+            ? Responses("completed", null).Replace(""","usage":{"input_tokens":12,"output_tokens":512,"total_tokens":524}""", "", StringComparison.Ordinal)
+            : Chat("stop", "answer").Replace(""","usage":{"prompt_tokens":12,"completion_tokens":512,"total_tokens":524}""", "", StringComparison.Ordinal);
+        using var handler = new Stub(stream.Replace("gpt-test", "served-model", StringComparison.Ordinal));
+        var response = await ExecuteAsync(handler, responses, prediction: false);
+        Assert.AreEqual("served-model", response.ReportedModel);
+        Assert.IsNull(response.Usage?.LastOperation);
+        Assert.IsFalse(response.IsIncomplete);
+    }
+
+    [TestMethod]
     [DataRow("content_filter", "")]
     [DataRow("content_filter", "partial")]
     [DataRow("length", "")]
@@ -21,7 +48,7 @@ public sealed class OpenAIPromptPredictionTests
     public async Task Chat_EmptyOrFilteredTerminalKeepsTheUsageWithoutAnotherRequest(string finish, string content)
     {
         using var handler = new Stub(Chat(finish, content));
-        var response = await PredictAsync(handler, responses: false);
+        var response = await ExecuteAsync(handler, responses: false);
         AssertOnlyUsage(handler, response);
     }
 
@@ -32,7 +59,7 @@ public sealed class OpenAIPromptPredictionTests
     public async Task Responses_UnsuccessfulTerminalKeepsTheUsageAndDiscardsPartialText(string status, string? reason)
     {
         using var handler = new Stub(Responses(status, reason));
-        var response = await PredictAsync(handler, responses: true);
+        var response = await ExecuteAsync(handler, responses: true);
         AssertOnlyUsage(handler, response);
     }
 
@@ -46,7 +73,7 @@ public sealed class OpenAIPromptPredictionTests
                 """{"type":"refusal","refusal":"No."}""", StringComparison.Ordinal)
             : Chat("stop", "No.").Replace("\"content\"", "\"refusal\"", StringComparison.Ordinal);
         using var handler = new Stub(stream);
-        AssertOnlyUsage(handler, await PredictAsync(handler, responses));
+        AssertOnlyUsage(handler, await ExecuteAsync(handler, responses));
     }
 
     [TestMethod]
@@ -55,7 +82,7 @@ public sealed class OpenAIPromptPredictionTests
     public async Task Prediction_DoesNotRetryAnUnavailableProvider(bool responses)
     {
         using var handler = new Stub("""{"error":{"message":"Unavailable","type":"server_error"}}""", HttpStatusCode.ServiceUnavailable);
-        await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(() => PredictAsync(handler, responses));
+        await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(() => ExecuteAsync(handler, responses));
         Assert.AreEqual(1, handler.Requests);
     }
 
@@ -67,7 +94,7 @@ public sealed class OpenAIPromptPredictionTests
     public async Task Prediction_UsesTheStandardTierOnlyOnTheOfficialApi(bool responses, bool official)
     {
         using var handler = new Stub(responses ? Responses("completed", null) : Chat("stop", "answer"));
-        var response = await PredictAsync(handler, responses, official);
+        var response = await ExecuteAsync(handler, responses, official);
         Assert.AreEqual(1, handler.Requests);
         Assert.AreEqual("answer", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
         using var body = JsonDocument.Parse(handler.Body);
@@ -83,7 +110,7 @@ public sealed class OpenAIPromptPredictionTests
         Assert.AreEqual(512L, response.Usage?.LastOperation?.OutputTokens);
     }
 
-    private static async Task<AgentTurnResponse> PredictAsync(Stub handler, bool responses, bool official = false)
+    private static async Task<AgentTurnResponse> ExecuteAsync(Stub handler, bool responses, bool official = false, bool prediction = true)
     {
         using var client = new HttpClient(handler, disposeHandler: false);
         var options = new OpenAIProviderOptions
@@ -99,7 +126,7 @@ public sealed class OpenAIPromptPredictionTests
                 TransportKind = responses ? AgentTransportKind.OpenAIResponses : AgentTransportKind.OpenAIChatCompletions,
             },
             ProviderId = new("openai"), SessionId = "prediction", RunId = new("prediction"), ModelId = "gpt-test",
-            SystemMessage = "Suggest a next message", Tools = [], IsStandalone = true, IsPromptPrediction = true,
+            SystemMessage = "Suggest a next message", Tools = [], IsStandalone = prediction, IsPromptPrediction = prediction,
             MaxOutputTokens = 512, FastMode = false, OmitReasoningSummaries = true, DisableNativeMemory = true,
             Conversation = [new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text("Hello")])],
             State = new AgentSessionState { SessionId = "prediction", ProtocolFamily = "openai", ProviderKey = "openai", UpdatedAt = DateTimeOffset.UtcNow },

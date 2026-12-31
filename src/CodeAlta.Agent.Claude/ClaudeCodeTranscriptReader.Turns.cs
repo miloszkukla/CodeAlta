@@ -27,6 +27,12 @@ internal static partial class ClaudeCodeTranscriptReader
 
         public string LastUuid { get; set; } = first.Uuid;
 
+        public bool IsLocalCommand { get; set; }
+
+        public bool IsIncomplete { get; set; }
+
+        public string? ReportedModel { get; set; }
+
         /// <summary>The text of the prompt the CLI wrote to start the turn by itself.</summary>
         public string? TriggerText { get; init; }
     }
@@ -184,6 +190,7 @@ internal static partial class ClaudeCodeTranscriptReader
                                 StartTurn(turns, ref turn, ref assistant, node, entrypoint, ReadOriginKind(root), null, [new AgentMessagePart.Text(output)]);
                             }
 
+                            turn!.IsLocalCommand = true;
                             break;
                         default:
                             StartTurn(turns, ref turn, ref assistant, node, entrypoint, ReadOriginKind(root), null, parts);
@@ -204,10 +211,15 @@ internal static partial class ClaudeCodeTranscriptReader
                     {
                         assistant = new AssistantBuilder(node.MessageId);
                         turn.Items.Add(assistant);
+                        // A tool call or a retry can precede the answer. Only the last message ends the turn.
+                        turn.IsIncomplete = false;
+                        turn.ReportedModel = null;
                     }
 
                     // The CLI writes a failed request as an assistant text: it is an error, not an answer.
                     var failed = ClaudeCodeJson.GetBoolean(root, "isApiErrorMessage") || ClaudeCodeJson.GetString(root, "error") is not null;
+                    turn.IsIncomplete |= failed || ClaudeCodeJson.IsIncompleteAnswer(message);
+                    turn.ReportedModel = ClaudeCodeJson.ReportedModel(message) ?? turn.ReportedModel;
                     if (ClaudeCodeJson.TryGetArray(message, "content", out var content))
                     {
                         foreach (var block in content.EnumerateArray())
@@ -309,6 +321,7 @@ internal static partial class ClaudeCodeTranscriptReader
     private static void AddCommandOutput(ref TurnBuilder? turn, ref AssistantBuilder? assistant, Node node, string? entrypoint, string output)
     {
         turn ??= new TurnBuilder(node, entrypoint, null);
+        turn.IsLocalCommand = true;
         turn.Items.Add(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(output)]));
         turn.LastUuid = node.Uuid;
         assistant = null;
@@ -349,7 +362,12 @@ internal static partial class ClaudeCodeTranscriptReader
             ParseTimestamp(turn.First.Timestamp),
             turn.First.Uuid,
             turn.LastUuid,
-            turn.TriggerText));
+            turn.TriggerText)
+        {
+            IsLocalCommand = turn.IsLocalCommand,
+            IsIncomplete = turn.IsIncomplete,
+            ReportedModel = turn.ReportedModel,
+        });
     }
 
     private static string? ReadOriginKind(JsonElement line)

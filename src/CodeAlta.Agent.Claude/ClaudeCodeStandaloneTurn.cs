@@ -91,7 +91,7 @@ internal static class ClaudeCodeStandaloneTurn
 
             running = true;
             await SendPromptAsync(connection, request.Conversation, prompt, cancellationToken).ConfigureAwait(false);
-            var response = await ReadAnswerAsync(options, connection, events.Reader, onUpdate, cancellationToken).ConfigureAwait(false);
+            var response = await ReadAnswerAsync(options, connection, events.Reader, request.IsPromptPrediction, onUpdate, cancellationToken).ConfigureAwait(false);
             answered = true;
             return response;
         }
@@ -195,6 +195,7 @@ internal static class ClaudeCodeStandaloneTurn
         ClaudeCodeModelProviderRuntimeOptions options,
         ClaudeCodeConnection connection,
         ChannelReader<(string? Type, JsonElement Message)> reader,
+        bool isPrediction,
         Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
         CancellationToken cancellationToken)
     {
@@ -202,6 +203,7 @@ internal static class ClaudeCodeStandaloneTurn
         (string Kind, string Text)? apiError = null;
         string? messageId = null;
         string? model = null;
+        var incomplete = false;
         JsonElement? usage = null;
         long? output = null;
         while (true)
@@ -226,10 +228,14 @@ internal static class ClaudeCodeStandaloneTurn
                     if (ClaudeCodeJson.GetString(stream, "type") == "message_start")
                     {
                         messageId = ClaudeCodeJson.TryGetObject(stream, "message", out var started) ? ClaudeCodeJson.GetString(started, "id") : null;
+                        model = ClaudeCodeJson.ReportedModel(started) ?? model;
                     }
-                    else if (ClaudeCodeJson.GetString(stream, "type") == "message_delta" && ClaudeCodeJson.TryGetObject(stream, "usage", out var streamedUsage))
+                    else if (ClaudeCodeJson.GetString(stream, "type") == "message_delta")
                     {
-                        output = ClaudeCodeJson.GetInt64(streamedUsage, "output_tokens");
+                        if (ClaudeCodeJson.TryGetObject(stream, "delta", out var endDelta))
+                            incomplete |= ClaudeCodeJson.IsIncompleteAnswer(endDelta);
+                        if (ClaudeCodeJson.TryGetObject(stream, "usage", out var streamedUsage))
+                            output = ClaudeCodeJson.GetInt64(streamedUsage, "output_tokens");
                     }
                     else if (ClaudeCodeJson.GetString(stream, "type") == "content_block_delta" &&
                              ClaudeCodeJson.GetInt64(stream, "index") is { } index &&
@@ -250,10 +256,13 @@ internal static class ClaudeCodeStandaloneTurn
                 case "assistant" when ClaudeCodeJson.TryGetObject(message, "message", out var assistant) &&
                                       ClaudeCodeJson.TryGetArray(assistant, "content", out var content):
                     var error = ClaudeCodeJson.GetString(message, "error");
-                    model = ClaudeCodeJson.GetString(assistant, "model") ?? model;
+                    model = ClaudeCodeJson.ReportedModel(assistant) ?? model;
+                    incomplete |= error is not null || ClaudeCodeJson.GetBoolean(message, "isApiErrorMessage")
+                        || ClaudeCodeJson.IsIncompleteAnswer(assistant);
                     if (ClaudeCodeJson.TryGetObject(assistant, "usage", out var assistantUsage)) usage = assistantUsage;
                     foreach (var block in content.EnumerateArray())
                     {
+                        if (ClaudeCodeJson.GetString(block, "type") == "tool_use") incomplete = true;
                         if (ClaudeCodeJson.GetString(block, "type") == "text" && ClaudeCodeJson.GetString(block, "text") is { } blockText &&
                             !string.IsNullOrWhiteSpace(blockText))
                         {
@@ -267,10 +276,14 @@ internal static class ClaudeCodeStandaloneTurn
                     break;
                 case "result":
                     var subtype = ClaudeCodeJson.GetString(message, "subtype");
-                    if (ClaudeCodeJson.GetBoolean(message, "is_error") || (subtype is not null && subtype.StartsWith("error", StringComparison.Ordinal)))
+                    var failed = ClaudeCodeJson.GetBoolean(message, "is_error") || (subtype is not null && subtype.StartsWith("error", StringComparison.Ordinal));
+                    if (failed && !isPrediction)
                     {
                         throw ClaudeCodeSession.CreateFailure(options, message, subtype, apiError, rejected: null, sandboxedOnMacOS: false);
                     }
+
+                    model ??= ClaudeCodeJson.ReportedModel(message);
+                    incomplete |= failed || ClaudeCodeJson.IsIncompleteAnswer(message);
 
                     if (parts.Count == 0 && ClaudeCodeJson.GetString(message, "result") is { } result && !string.IsNullOrWhiteSpace(result))
                     {
@@ -283,9 +296,12 @@ internal static class ClaudeCodeStandaloneTurn
                         usage = resultUsage;
                         output = ClaudeCodeJson.GetInt64(resultUsage, "output_tokens") ?? output;
                     }
+                    // Even a parseable fragment can end at the token limit. Keep the billed usage in that case.
                     return new AgentTurnResponse
                     {
-                        AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, parts),
+                        ReportedModel = model,
+                        IsIncomplete = incomplete,
+                        AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, isPrediction && incomplete ? [] : parts),
                         Usage = UsageOf(message, model, usage, output),
                     };
             }
