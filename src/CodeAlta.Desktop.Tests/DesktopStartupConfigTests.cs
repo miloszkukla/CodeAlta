@@ -1,5 +1,7 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Hosting;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -103,6 +105,63 @@ public sealed class DesktopStartupConfigTests
         // A file that cannot be loaded is the recovery screen's business, not a provider question.
         File.WriteAllText(profile.ConfigPath, Broken);
         Assert.IsFalse(DesktopApplication.NeedsProviderSetup(store));
+    }
+
+    [TestMethod]
+    [DataRow("codex-app-server", "")]
+    [DataRow("codex-cli", "native_mode = true")]
+    public async Task NativeCodex_RecognizesSetupBeforeProbingAndKeepsSettingsAndSessionDefaultsAligned(string type, string mode)
+    {
+        using var profile = new Profile(null);
+        var native = $$"""
+            [providers.work]
+            type = "{{type}}"
+            {{mode}}
+            command = '{{Path.Combine(profile.Root, "missing-codex")}}'
+            display_name = "A"
+            models_include_regex = "^gpt-"
+            """;
+        File.WriteAllText(profile.ConfigPath, native);
+        var options = new CatalogOptions { GlobalRoot = profile.Root };
+        var store = new CodeAltaConfigStore(options);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin { UserDataDirectory = profile.Root };
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        await using var registry = new ModelProviderRegistry();
+        Assert.IsTrue(DesktopApplication.NeedsProviderSetup(store, registry));
+        ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(registry, store, profile.Root, null, types);
+        Assert.IsFalse(DesktopApplication.NeedsProviderSetup(store, registry));
+        var provider = await registry.GetOrCreateRuntimeAsync(new("work"));
+        Assert.AreEqual(ModelProviderAvailability.Failed, (await provider.ProbeAsync()).Availability);
+        Assert.IsFalse(DesktopApplication.NeedsProviderSetup(store, registry));
+
+        File.WriteAllText(profile.ConfigPath, native + "\n[providers.direct]\ntype = \"codex\"\ndisplay_name = \"Z\"\n");
+        ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(registry, store, profile.Root, null, types);
+        var settings = new GlobalConfigService(store, registry, profile.Root, "epoch") { PluginProviderTypes = types };
+        var providers = registry.ListProviders();
+        Assert.AreEqual("work", settings.Providers(new("epoch")).StartingProvider);
+        Assert.AreEqual("work", new DesktopDefaultProvider(options).Of(providers)?.ProviderId.Value);
+        Assert.AreEqual("direct", DesktopDefaultProvider.Pick(providers, "direct")?.ProviderId.Value);
+
+        File.WriteAllText(profile.ConfigPath, native + "\nenabled = false\n[providers.future]\ntype = \"unknown-plugin\"\n");
+        await using var disabled = new ModelProviderRegistry();
+        types.RegisterOrReplace(disabled, store, profile.Root, includeDisabled: true);
+        Assert.IsTrue(DesktopApplication.NeedsProviderSetup(store, disabled));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public void MixedDefault_DoesNotPromoteManagedOrUnrelatedPluginProviders()
+    {
+        ModelProviderDescriptor[] providers =
+        [
+            new(new("managed"), "A", "codex-cli"),
+            new(new("other"), "B", "other") { NativeSessionProtocol = "other-protocol" },
+            new(new("direct"), "Z", "codex") { IsDefault = true },
+        ];
+        Assert.AreEqual("direct", DesktopDefaultProvider.Pick(providers, null)?.ProviderId.Value);
+        Assert.AreEqual("managed", DesktopDefaultProvider.Pick(providers, "managed")?.ProviderId.Value);
     }
 
     [TestMethod]

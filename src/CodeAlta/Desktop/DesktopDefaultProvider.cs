@@ -93,15 +93,16 @@ internal sealed class DesktopDefaultProvider
     internal SpaceAssignments Assignments() => _assignments.Current();
 
     /// <summary>
-    /// Gets the configured provider when it is one of the enabled ones, otherwise the first of them that its own
-    /// definition marks as a default (every configured provider is), otherwise the first of them.
+    /// Gets the configured provider when enabled, then the first default candidate in list order.
+    /// Native Codex keeps the same priority it had as a built-in provider.
     /// </summary>
     internal static ModelProviderDescriptor? Pick(IReadOnlyList<ModelProviderDescriptor> enabled, string? configured)
     {
         ArgumentNullException.ThrowIfNull(enabled);
         return (string.IsNullOrWhiteSpace(configured) ? null
             : enabled.FirstOrDefault(provider => string.Equals(provider.ProviderId.Value, configured.Trim(), StringComparison.OrdinalIgnoreCase)))
-            ?? enabled.FirstOrDefault(static provider => provider.IsDefault)
+            ?? enabled.FirstOrDefault(static provider => provider.IsDefault ||
+                provider is { ProviderType: "codex-cli", NativeSessionProtocol: "codex-app-server" })
             ?? enabled.FirstOrDefault();
     }
 }

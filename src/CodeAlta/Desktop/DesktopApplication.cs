@@ -394,10 +394,19 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     /// Whether no model provider is enabled, which is how a new profile starts: the page then opens the
     /// provider settings, as the terminal application does. A configuration that cannot be read asks nothing.
     /// </summary>
-    internal static bool NeedsProviderSetup(CodeAltaConfigStore store)
+    internal static bool NeedsProviderSetup(CodeAltaConfigStore store, CodeAlta.Agent.IModelProviderRegistry? registry = null)
     {
         ArgumentNullException.ThrowIfNull(store);
-        try { return store.LoadGlobal().Providers?.Values.Any(static definition => definition.Enabled != false) != true; }
+        try
+        {
+            var document = store.LoadGlobal();
+            if (document.Providers?.Values.Any(static definition => definition.Enabled != false) == true) return false;
+            // External sections also include unknown types. Only a registered, enabled plugin provider
+            // completes setup, even when its account or model probe has failed.
+            return registry is null || !document.UnsupportedProviders.Any(provider =>
+                registry.TryGetProvider(new(provider.ProviderKey), out var registered) && registered.IsEnabled &&
+                string.Equals(registered.ProviderType, provider.ProviderType, StringComparison.OrdinalIgnoreCase));
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
         {
             return false;
@@ -1781,7 +1790,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // started with it on goes on asking after it is turned off.
         builder.AddBootService(new BootService(epoch, commandReview: true, options.EnableOwnedUserInput, options.Developer)
         {
-            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing,
+            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore, host.ModelProviderRegistry), Closing = state.Closing,
             ScenesDisabled = options.NoScenes,
             ScenesDisabledProvider = () => state.SceneStore?.ScenesDisabled ?? options.NoScenes,
             ScenesConfiguredProvider = () => state.SceneStore?.HasConfiguredScenes() ?? false,
