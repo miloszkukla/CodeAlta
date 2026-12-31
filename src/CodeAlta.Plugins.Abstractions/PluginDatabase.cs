@@ -29,10 +29,10 @@ public delegate ValueTask PluginDatabaseMigration(
 /// </summary>
 /// <remarks>
 /// <para>
-/// There is one database for each instance of CodeAlta (the developer instance has its own), shared with the list of
-/// sessions and with the other plugins. A plugin gives every table, index, view and trigger it creates the name
-/// <see cref="TablePrefix"/> starts: the host checks it when the plugin migrates, so that a plugin cannot create or
-/// drop the objects of another one. A plugin is trusted code: the prefix is a convention the host verifies, not a wall.
+/// Tables belong to a plugin in one instance of CodeAlta. A host may use a separate database per plugin, so
+/// queries and transactions should reference only that plugin's tables. Every table, index, view and trigger
+/// must start with <see cref="TablePrefix"/>. The host checks this convention during migrations. Plugins run
+/// as trusted code.
 /// </para>
 /// <para>
 /// Commands run on the connection they are given; they need no transaction object. A write is one transaction: do

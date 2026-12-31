@@ -34,7 +34,13 @@ internal sealed class PluginPageFile
     internal static bool HasSharedDatabase(IProfileDocuments store, string databasePath)
     {
         var root = Path.Combine(databasePath, "plugin-sql");
-        if (store.Stat(HeadPath(root)) is not null) return true;
+        if (store.Stat(HeadPath(root)) is not null)
+        {
+            // An older host may have opened a new profile and created a second, shared database.
+            if (store.ListMetadata(Path.Combine(root, "owners") + Path.DirectorySeparatorChar).Count != 0)
+                throw new InvalidDataException("This profile has both shared and per-plugin SQL databases. Reconcile them before using SQL plugins.");
+            return true;
+        }
         if (store.Stat(Path.Combine(root, "pages", "0000000000.json")) is not null)
             throw new InvalidDataException("A shared plugin SQL page exists without its header.");
         return false;
