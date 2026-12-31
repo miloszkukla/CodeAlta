@@ -5,6 +5,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -334,7 +335,7 @@ public sealed class FleetServerConnections : IAsyncDisposable
         {
             try
             {
-                var written = File.Exists(_store.FilePath) ? File.GetLastWriteTimeUtc(_store.FilePath) : DateTime.MinValue;
+                var written = ProfileFile.Exists(_store.FilePath) ? ProfileFile.GetLastWriteTimeUtc(_store.FilePath) : DateTime.MinValue;
                 if (written != _seen || _running.IsEmpty && written != DateTime.MinValue || LoadProblem is not null)
                 {
                     _seen = written;
@@ -473,7 +474,7 @@ public sealed class FleetServerConnections : IAsyncDisposable
         ImmutableInterlocked.Update(ref _running, static (map, key) => map.Remove(key), id);
         await running.Connector.DisposeAsync().ConfigureAwait(false);
         running.Source?.Dispose();
-        try { File.Delete(StatePath(id)); }
+        try { ProfileFile.Delete(StatePath(id)); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 
@@ -494,7 +495,7 @@ public sealed class FleetServerConnections : IAsyncDisposable
             {
                 var link = _store.Update(linkId, link => link.State == stored ? link : link with { State = stored, UpdatedAt = DateTimeOffset.UtcNow });
                 // The write is this instance's own: the reload loop does not take it for another command's.
-                _seen = File.GetLastWriteTimeUtc(_store.FilePath);
+                _seen = ProfileFile.GetLastWriteTimeUtc(_store.FilePath);
                 if (state == FleetConnectorState.Online && link is { OrganizationId: null }) _ = ReadOrganizationAsync(link);
             }
 
@@ -521,7 +522,7 @@ public sealed class FleetServerConnections : IAsyncDisposable
             using var client = new FleetServerClient(link.Address, _options.Identity, null, null, link.CertificatePin);
             var organization = await client.GetOrganizationAsync(_stop.Token).ConfigureAwait(false);
             _store.Update(link.Id, current => current with { OrganizationId = organization.Id, OrganizationName = organization.Name });
-            _seen = File.GetLastWriteTimeUtc(_store.FilePath);
+            _seen = ProfileFile.GetLastWriteTimeUtc(_store.FilePath);
             Changed?.Invoke();
         }
         catch (Exception exception) when (exception is FleetServerException or HttpRequestException or IOException or OperationCanceledException or InvalidDataException
@@ -543,7 +544,7 @@ public sealed class FleetServerConnections : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(store);
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(store.LinkFolder(linkId), "state.json")), FleetServerStateJson.Default.FleetServerRuntimeState);
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(Path.Combine(store.LinkFolder(linkId), "state.json")), FleetServerStateJson.Default.FleetServerRuntimeState);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException or ArgumentException)
         {

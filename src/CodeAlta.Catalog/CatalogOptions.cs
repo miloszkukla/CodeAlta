@@ -81,7 +81,8 @@ public sealed class CatalogOptions
     /// Gets the folder the git worktrees CodeAlta creates go to by default: one folder for each project, and in
     /// it one folder for each worktree.
     /// </summary>
-    public string WorktreesRoot => Path.Combine(GlobalRoot, "worktrees");
+    public string WorktreesRoot => Core.Storage.ProfileDocuments.NativeFor(GlobalRoot)?.WorktreesRoot(GlobalRoot)
+        ?? Path.Combine(GlobalRoot, "worktrees");
 
     /// <summary>
     /// Gets the projects root path under the global catalog.

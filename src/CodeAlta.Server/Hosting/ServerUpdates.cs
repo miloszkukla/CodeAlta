@@ -1,5 +1,6 @@
 using System.Globalization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Update;
 using CodeAlta.Server.Storage.Documents;
@@ -289,6 +290,7 @@ internal sealed class ServerUpdates : IAsyncDisposable
         {
             try
             {
+                using var instance = ProfileLock.AcquireInstance(paths.DataRoot);
                 if (!documents.Exists) return null;
                 var copy = BackupPath(paths, target, DateTimeOffset.UtcNow);
                 documents.CopyTo(copy);
@@ -332,6 +334,7 @@ internal sealed class ServerUpdates : IAsyncDisposable
     {
         if (CoordinatorDocuments.For(paths.DatabasePath) is { } documents)
         {
+            using var instance = ProfileLock.AcquireInstance(paths.DataRoot);
             documents.RestoreFrom(backup);
             return;
         }

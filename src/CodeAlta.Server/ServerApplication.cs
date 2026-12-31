@@ -405,8 +405,6 @@ public sealed partial class ServerApplication
             if (store.Read() is { } selected && (selected.Current is not null || selected.RollingBack is not null)) return await RunLauncherAsync(paths, store, lease).ConfigureAwait(false);
         }
 
-        // Open while this process runs a server: a version it starts next (the launcher hop below) opens the file itself.
-        using var logFile = KeepsLog ? ServerLogFile.Open(paths, _error) : null;
         CoordinatorServer server;
         ServerUpdates? updates = null;
         try
@@ -414,13 +412,7 @@ public sealed partial class ServerApplication
             var serverOptions = new CoordinatorServerOptions
             {
                 DataRoot = paths.DataRoot,
-                AddLogging = KeepsLog
-                    ? logging =>
-                    {
-                        if (logFile is not null) logging.AddProvider(logFile.Provider);
-                        ServerLogging.AddSystemLog(logging, Environment.GetEnvironmentVariable);
-                    }
-                    : null,
+                AddLogging = KeepsLog ? logging => ServerLogging.AddSystemLog(logging, Environment.GetEnvironmentVariable) : null,
                 Urls = urls,
                 CertificatePath = options.Certificate,
                 CertificatePassword = password,
@@ -436,7 +428,8 @@ public sealed partial class ServerApplication
                 // A campaign a new policy revokes during the server's step: its switch, while it waits (only that one).
                 CancelUpdate = (requestedBy, reason) => store.CancelPending(reason, requestedBy),
             };
-            server = await CoordinatorServer.StartAsync(ConfigureServer?.Invoke(serverOptions) ?? serverOptions).ConfigureAwait(false);
+            server = await CoordinatorServer.StartAsync(ConfigureServer?.Invoke(serverOptions) ?? serverOptions,
+                CancellationToken.None, processLogErrors: KeepsLog ? _error : null).ConfigureAwait(false);
         }
         catch (DataRootInUseException exception)
         {
@@ -519,7 +512,6 @@ public sealed partial class ServerApplication
         if (updates?.RestartRequested != true) return ServerExitCodes.Success;
         // A launcher waits for this process and starts the newly selected version; without one, this process becomes it.
         if (UpdateLauncher.IsSupervised) return UpdateLauncher.RestartExitCode;
-        logFile?.Dispose();
         // The server released its document provider. The launcher can now own backup and rollback.
         using var launcherStorage = ProfileStorage.Open(paths.DataRoot);
         return await RunLauncherAsync(paths, store, lease).ConfigureAwait(false);

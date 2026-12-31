@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using System.Globalization;
 using System.Runtime.Versioning;
 using Microsoft.Extensions.DependencyInjection;
@@ -121,18 +122,19 @@ internal sealed class ServerLogFile : IDisposable
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(error);
         if (LogManager.IsInitialized) return null;
-        FileLogWriter writer;
+        LogWriter writer;
         try
         {
-            // It makes the logs folder and opens the file.
-            writer = new FileLogWriter(new FileLogWriterOptions(paths.LogPath)
-            {
-                AutoFlush = true,
-                FileSizeLimitBytes = 10L * 1024 * 1024,
-                RollingInterval = FileRollingInterval.Daily,
-                RetainedFileCountLimit = 10,
-                FailureMode = FileLogWriterFailureMode.Ignore,
-            });
+            writer = ProfileLog.For(paths.LogPath) is { } log
+                ? new StreamLogWriter(log.OpenWriter(), ownsStream: true) { AutoFlush = false }
+                : new FileLogWriter(new FileLogWriterOptions(paths.LogPath)
+                {
+                    AutoFlush = true,
+                    FileSizeLimitBytes = 10L * 1024 * 1024,
+                    RollingInterval = FileRollingInterval.Daily,
+                    RetainedFileCountLimit = 10,
+                    FailureMode = FileLogWriterFailureMode.Ignore,
+                });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

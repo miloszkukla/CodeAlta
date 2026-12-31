@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -16,6 +17,10 @@ internal static class ConfigFileLock
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
+    // Keep synchronous reentrancy for config editors that call another editor on the same thread.
+    [ThreadStatic]
+    private static Dictionary<string, SharedOwner>? _shared;
+
     /// <summary>Takes the lock of a file, waiting while another writer holds it. Disposing the result releases it, on the same thread.</summary>
     /// <param name="path">The path of the file.</param>
     /// <param name="onContended">Optional test seam invoked when the lock is already held by another thread or process before waiting.</param>
@@ -25,6 +30,20 @@ internal static class ConfigFileLock
     internal static IDisposable Acquire(string path, Action? onContended = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (ProfileDocuments.For(path) is not null)
+        {
+            var name = Name(path);
+            _shared ??= new(StringComparer.Ordinal);
+            if (!_shared.TryGetValue(name, out var owner))
+            {
+                try { owner = new SharedOwner(ProfileLock.Acquire(path + ".lock", Wait)); }
+                catch (TimeoutException exception) { throw new IOException($"Another writer holds '{path}'.", exception); }
+                _shared.Add(name, owner);
+            }
+            owner.Holds++;
+            return new SharedHold(name, owner);
+        }
+
         var mutex = new Mutex(false, Name(path));
         try
         {
@@ -53,6 +72,24 @@ internal static class ConfigFileLock
         var full = Path.GetFullPath(path);
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) full = full.ToUpperInvariant();
         return "CodeAlta.config." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(full)), 0, 16);
+    }
+
+    private sealed class SharedOwner(ProfileLock held)
+    {
+        internal ProfileLock Lock { get; } = held;
+        internal int Holds;
+    }
+
+    private sealed class SharedHold(string name, SharedOwner owner) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0 || --owner.Holds != 0) return;
+            _shared!.Remove(name);
+            owner.Lock.Dispose();
+        }
     }
 
     private sealed class Held(Mutex mutex) : IDisposable

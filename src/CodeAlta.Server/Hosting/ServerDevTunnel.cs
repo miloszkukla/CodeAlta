@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Processes;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol.Api;
 
 namespace CodeAlta.Server.Hosting;
@@ -52,7 +53,7 @@ internal sealed class ServerDevTunnel(ServerPaths paths, IServerDevTunnelCommand
         // Only one configurator may create a tunnel for this root. This long lock is separate from the short state
         // writes: a running host can still report its address while a device-code login or a CLI call waits.
         using var configuring = await _writes.AcquireAsync(ConfigurationPath + ".configure", cancellationToken).ConfigureAwait(false);
-        using var otherConfigurator = await LockFile.AcquireAsync(ConfigurationPath + ".configure.lock", cancellationToken).ConfigureAwait(false);
+        using var otherConfigurator = await ProfileLock.AcquireAsync(ConfigurationPath + ".configure.lock", cancellationToken).ConfigureAwait(false);
         var user = await RunAsync(["user", "show"], cancellationToken).ConfigureAwait(false);
         if (user.ExitCode != 0 || !user.Output.Contains("Logged in as", StringComparison.OrdinalIgnoreCase)
             || user.Output.Contains("Not logged in", StringComparison.OrdinalIgnoreCase))
@@ -134,7 +135,7 @@ internal sealed class ServerDevTunnel(ServerPaths paths, IServerDevTunnelCommand
                     || !address.Host.EndsWith(".devtunnels.ms", StringComparison.OrdinalIgnoreCase)
                     || !address.Host.Split('.')[0].EndsWith("-" + saved.Port.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)) continue;
                 using var localWrite = _writes.Acquire(ConfigurationPath);
-                using var write = LockFile.Acquire(ConfigurationPath + ".lock", Patience);
+                using var write = ProfileLock.Acquire(ConfigurationPath + ".lock", Patience);
                 if (Read() is not { } current || current.TunnelId != saved.TunnelId || current.Port != saved.Port) continue;
                 WriteLocked(current with { Address = address.GetLeftPart(UriPartial.Authority) });
                 reportAddress(address.GetLeftPart(UriPartial.Authority));
@@ -182,7 +183,7 @@ internal sealed class ServerDevTunnel(ServerPaths paths, IServerDevTunnelCommand
     private ServerDevTunnelConfiguration Write(ServerDevTunnelConfiguration configuration)
     {
         using var local = _writes.Acquire(ConfigurationPath);
-        using var other = LockFile.Acquire(ConfigurationPath + ".lock", Patience);
+        using var other = ProfileLock.Acquire(ConfigurationPath + ".lock", Patience);
         // A host may have reported its first URL after Configure read its snapshot, during a CLI call.
         if (Read() is { } current && current.TunnelId == configuration.TunnelId && current.Port == configuration.Port)
             configuration = configuration with { Address = current.Address ?? configuration.Address };

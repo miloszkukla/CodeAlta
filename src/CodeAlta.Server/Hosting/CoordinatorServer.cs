@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Server.Api;
@@ -178,18 +179,20 @@ public sealed class CoordinatorServer : IAsyncDisposable
     private readonly ICoordinatorStore _store;
     private readonly FileStream _lock;
     private readonly IDisposable _profileStorage;
+    private readonly ServerLogFile? _logFile;
     private readonly ServerPaths _paths;
     private readonly ServerTelemetry _telemetry;
     private int _disposed;
 
     private CoordinatorServer(WebApplication app, ICoordinatorStore store, FileStream dataRootLock, ServerPaths paths, IReadOnlyList<Uri> addresses, SetupCode? setupCode,
-        ServerTelemetry telemetry, IDisposable profileStorage, string? certificatePin)
+        ServerTelemetry telemetry, IDisposable profileStorage, ServerLogFile? logFile, string? certificatePin)
     {
         CertificatePin = certificatePin;
         _app = app;
         _store = store;
         _lock = dataRootLock;
         _profileStorage = profileStorage;
+        _logFile = logFile;
         _paths = paths;
         _telemetry = telemetry;
         Addresses = addresses;
@@ -239,20 +242,33 @@ public sealed class CoordinatorServer : IAsyncDisposable
     /// <exception cref="ArgumentException">The data root is not absolute, or an address is not valid.</exception>
     /// <exception cref="InvalidOperationException">Another server uses the data root, or the database is newer than this server.</exception>
     /// <exception cref="IOException">An address is in use, or the data root cannot be written.</exception>
-    public static async Task<CoordinatorServer> StartAsync(CoordinatorServerOptions options, CancellationToken cancellationToken = default)
+    public static Task<CoordinatorServer> StartAsync(CoordinatorServerOptions options, CancellationToken cancellationToken = default)
+        => StartAsync(options, cancellationToken, processLogErrors: null);
+
+    internal static async Task<CoordinatorServer> StartAsync(CoordinatorServerOptions options, CancellationToken cancellationToken, TextWriter? processLogErrors)
     {
         ArgumentNullException.ThrowIfNull(options);
         var paths = new ServerPaths(options.DataRoot);
         Directory.CreateDirectory(paths.DataRoot);
         var dataRootLock = AcquireLock(paths);
         IDisposable? profileStorage = null;
+        ServerLogFile? logFile = null;
         IServerStore? store = null;
         ServerMetrics? metrics = null;
         ServerTelemetry? telemetry = null;
         X509Certificate2? certificate = null;
         try
         {
-            profileStorage = ProfileStorage.Open(paths.DataRoot, options.EnvironmentVariable);
+            try
+            {
+                profileStorage = ProfileLock.OwnInstance(ProfileStorage.Open(paths.DataRoot, options.EnvironmentVariable), paths.DataRoot);
+            }
+            catch (ProfileInUseException exception)
+            {
+                throw new DataRootInUseException("Another CodeAlta Server holds the shared profile.", exception);
+            }
+            // The profile owns the log's backing store throughout startup, shutdown and failure cleanup.
+            if (processLogErrors is not null) logFile = ServerLogFile.Open(paths, processLogErrors);
             var sealer = ServerSecretSealer.Create(paths.KeysRoot);
             store = IServerStore.Open(new CoordinatorStoreOptions
             {
@@ -275,7 +291,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
             var urls = options.Urls.Count == 0 ? [CoordinatorServerOptions.DefaultUrl] : options.Urls;
             ServerBindings.Require(urls, options.AllowInsecureHttp);
             certificate = Certificate(options, urls, paths, sealer, time);
-            var app = Build(options, urls, store, codes, telemetry, certificate);
+            var app = Build(options, urls, store, codes, telemetry, certificate, logFile);
             try
             {
                 telemetry.SetLog(app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("CodeAlta.Server.Telemetry"));
@@ -309,7 +325,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
             }
 
             var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Select(static address => new Uri(address)).ToArray();
-            var server = new CoordinatorServer(app, store, dataRootLock, paths, addresses, setupCode, telemetry, profileStorage,
+            var server = new CoordinatorServer(app, store, dataRootLock, paths, addresses, setupCode, telemetry, profileStorage, logFile,
                 certificate is null ? null : CodeAlta.Fleet.Protocol.FleetServerCertificates.Pin(certificate));
             server.WriteState(time.GetUtcNow());
             return server;
@@ -318,6 +334,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
         {
             await using var releaseLock = dataRootLock.ConfigureAwait(false);
             using var releaseStorage = profileStorage;
+            using var releaseLog = logFile;
             certificate?.Dispose();
             telemetry?.Dispose();
             metrics?.Dispose();
@@ -348,6 +365,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await using var releaseLock = _lock.ConfigureAwait(false);
         using var releaseStorage = _profileStorage;
+        using var releaseLog = _logFile;
         try
         {
             await _app.Services.GetRequiredService<UpdateCampaignService>().DisposeAsync().ConfigureAwait(false);
@@ -423,7 +441,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
     }
 
     private static WebApplication Build(CoordinatorServerOptions options, IReadOnlyList<string> urls, IServerStore store, SetupCodeStore codes, ServerTelemetry telemetry,
-        X509Certificate2? certificate)
+        X509Certificate2? certificate, ServerLogFile? logFile)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory, Args = [] });
         if (options.HostConfiguration is { } added) builder.Configuration.AddInMemoryCollection(added);
@@ -436,6 +454,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
         {
             // The start and the stop, not a line per request: a request log would name every device's calls.
             builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+            if (logFile is not null) builder.Logging.AddProvider(logFile.Provider);
             options.AddLogging?.Invoke(builder.Logging);
         }
 

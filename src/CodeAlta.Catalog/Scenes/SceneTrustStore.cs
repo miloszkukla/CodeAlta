@@ -132,7 +132,7 @@ public sealed class SceneTrustStore
 
         using var processLock = _locks.Acquire(_path);
         var lockPath = _path + ".lock";
-        using var fileLock = LockFile.Acquire(lockPath, TimeSpan.FromSeconds(5));
+        using var fileLock = ProfileLock.Acquire(lockPath, TimeSpan.FromSeconds(5));
         var state = Read();
         edit(state);
         WriteAtomic(state);

@@ -3,6 +3,7 @@ using CodeAlta.Agent.Runtime;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Catalog.Secrets;
@@ -102,7 +103,18 @@ public sealed class MasterKeySecretProtector : ISecretProtector
             if (key is not null) throw new SecretStoreUnavailableException($"The key of the secrets in the {Describe(Kind)} is damaged.");
             if (!create) return null;
             key = RandomNumberGenerator.GetBytes(KeySize);
-            _keys.Save(key);
+            if (_keys is FileSecretKeyStore { IsDocument: true } file)
+            {
+                if (!file.TryCreate(key))
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                    // Another account in the same folder may have created its shared key first.
+                    if (file.Load() is not { Length: KeySize } saved)
+                        throw new SecretStoreUnavailableException("The saved profile key cannot be read.");
+                    key = saved;
+                }
+            }
+            else _keys.Save(key);
             return _key = key;
         }
     }
@@ -133,12 +145,26 @@ public sealed class FileSecretKeyStore : ISecretKeyStore
     /// <inheritdoc />
     public string Kind => SecretProtectionKinds.File;
 
+    internal bool IsDocument => ProfileFile.IsRemote(_path);
+
+    internal bool TryCreate(byte[] key)
+    {
+        try
+        {
+            return ProfileFile.TryCreate(_path, Encoding.UTF8.GetBytes(Convert.ToHexString(key)));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new SecretStoreUnavailableException("The profile key could not be saved.", exception);
+        }
+    }
+
     /// <inheritdoc />
     public byte[]? Load()
     {
         try
         {
-            return File.Exists(_path) ? Convert.FromHexString(File.ReadAllText(_path).Trim()) : null;
+            return SafeFile.ReadAllText(_path) is { } text ? Convert.FromHexString(text.Trim()) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or FormatException)
         {
@@ -152,9 +178,7 @@ public sealed class FileSecretKeyStore : ISecretKeyStore
         ArgumentNullException.ThrowIfNull(key);
         try
         {
-            var temporary = _path + ".tmp";
-            LocalSecretStore.WritePrivateFile(temporary, Convert.ToHexString(key));
-            StagedFileReplacement.MoveOverWithoutGap(temporary, _path);
+            LocalSecretStore.ReplacePrivateFile(_path, Convert.ToHexString(key));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -163,7 +187,7 @@ public sealed class FileSecretKeyStore : ISecretKeyStore
     }
 
     /// <inheritdoc />
-    public void Delete() => File.Delete(_path);
+    public void Delete() => ProfileFile.Delete(_path);
 }
 
 /// <summary>

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Desktop.Mcp;
 using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
@@ -413,7 +414,7 @@ internal sealed class DesktopNode : IAsyncDisposable
     /// <returns>The devices, in the order they paired.</returns>
     /// <exception cref="IOException">The devices cannot be read.</exception>
     /// <exception cref="InvalidDataException">The file of the devices is not valid.</exception>
-    public IReadOnlyList<TrustedDevice> Devices() => File.Exists(Path.Combine(_fleetRoot, TrustedDeviceStore.FileName)) ? _trusted.List() : [];
+    public IReadOnlyList<TrustedDevice> Devices() => ProfileFile.Exists(Path.Combine(_fleetRoot, TrustedDeviceStore.FileName)) ? _trusted.List() : [];
 
     /// <summary>Gives a computer paired with this one a permission, or takes it away; it applies at its next call.</summary>
     /// <param name="deviceId">The device.</param>

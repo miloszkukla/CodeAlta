@@ -2,17 +2,17 @@ namespace CodeAlta.Catalog;
 
 /// <summary>
 /// The lease of a session this process holds (<see cref="SessionLeaseStore.TryAcquire"/>): while it is not disposed, no
-/// other process, and no other lease of this process, can take the session. The operating system releases it when the
-/// process ends, so a crash leaves nothing to clean up.
+/// other process, and no other lease of this process, can take the session. Local leases use a file handle. Shared profiles
+/// use a conditional document and an operating-system handle that proves local abandonment.
 /// </summary>
 public sealed class SessionLease : IDisposable
 {
-    private FileStream? _stream;
+    private IDisposable? _held;
 
-    internal SessionLease(string path, FileStream stream, SessionLeaseHolder holder)
+    internal SessionLease(string path, IDisposable held, SessionLeaseHolder holder)
     {
         Path = path;
-        _stream = stream;
+        _held = held;
         Holder = holder;
     }
 
@@ -26,13 +26,18 @@ public sealed class SessionLease : IDisposable
     public SessionLeaseHolder Holder { get; }
 
     /// <summary>Gets whether the lease was released.</summary>
-    public bool IsReleased => Volatile.Read(ref _stream) is null;
+    public bool IsReleased => Volatile.Read(ref _held) is null;
 
     /// <summary>Releases the lease and deletes its file, best effort. Repeated calls do nothing.</summary>
     public void Dispose()
     {
-        var stream = Interlocked.Exchange(ref _stream, null);
-        if (stream is null) return;
+        var held = Interlocked.Exchange(ref _held, null);
+        if (held is not FileStream stream)
+        {
+            held?.Dispose();
+            return;
+        }
+
         if (OperatingSystem.IsWindows())
         {
             // Nobody may delete the file while the handle is open, this process included: the handle shares no deletion.

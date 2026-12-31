@@ -4,6 +4,7 @@ using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -148,7 +149,7 @@ public sealed class FleetOrganizationDevices
         ArgumentException.ThrowIfNullOrEmpty(firstHash);
         ArgumentException.ThrowIfNullOrEmpty(organizationId);
         FleetDeviceListPin? held = null;
-        try { held = JsonSerializer.Deserialize(File.ReadAllBytes(pinPath), FleetOrganizationJson.Default.FleetDeviceListPin); }
+        try { held = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(pinPath), FleetOrganizationJson.Default.FleetDeviceListPin); }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException) { }
         if (held is { Root.Length: > 0 })
         {
@@ -156,7 +157,7 @@ public sealed class FleetOrganizationDevices
             return;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(pinPath))!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(pinPath))!);
         FleetFiles.WriteAtomically(pinPath, JsonSerializer.SerializeToUtf8Bytes(new FleetDeviceListPin(firstHash, organizationId), FleetOrganizationJson.Default.FleetDeviceListPin));
     }
 
@@ -198,7 +199,7 @@ public sealed class FleetOrganizationDevices
         if (_pinPath is null) return null;
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(_pinPath), FleetOrganizationJson.Default.FleetDeviceListPin) is { Root.Length: > 0 } pin ? pin : null;
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_pinPath), FleetOrganizationJson.Default.FleetDeviceListPin) is { Root.Length: > 0 } pin ? pin : null;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {
@@ -216,7 +217,7 @@ public sealed class FleetOrganizationDevices
         if (_pinPath is null || stored is not null && stored.Sequence >= pin.Sequence) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_pinPath)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_pinPath)!);
             FleetFiles.WriteAtomically(_pinPath, JsonSerializer.SerializeToUtf8Bytes(pin, FleetOrganizationJson.Default.FleetDeviceListPin));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

@@ -528,7 +528,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         var lockPath = Path.Combine(root, ".background.lock");
 
         using var processLock = await _stateLocks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
 
         var today = _timeProvider.GetUtcNow().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         BackgroundRunStateDto state = new() { UtcDate = today, RunsToday = 0 };
@@ -600,7 +600,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         var statePath = Path.Combine(root, BackgroundStateFileName);
         var lockPath = Path.Combine(root, ".background.lock");
         using var processLock = await _stateLocks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
 
         var now = _timeProvider.GetUtcNow();
         var today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

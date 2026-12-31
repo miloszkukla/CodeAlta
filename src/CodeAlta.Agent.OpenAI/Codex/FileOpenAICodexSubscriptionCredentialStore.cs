@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.OpenAI.Codex;
 
@@ -24,14 +25,12 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
         var path = GetCredentialPath(providerKey);
         // A refresh may replace the file while it is read: the read finds the previous credential or the new one, never
         // none, and keeps the content it opened.
-        await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(path, cancellationToken).ConfigureAwait(false);
-        if (stream is null)
+        var protectedBytes = await SafeFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        if (protectedBytes is null)
         {
             return null;
         }
 
-        var protectedBytes = new byte[checked((int)stream.Length)];
-        await stream.ReadExactlyAsync(protectedBytes, cancellationToken).ConfigureAwait(false);
         var jsonBytes = Unprotect(protectedBytes);
         return JsonSerializer.Deserialize(
             jsonBytes,
@@ -50,7 +49,7 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(
             credential,
             OpenAICodexSubscriptionJsonSerializerContext.Default.OpenAICodexSubscriptionCredential);
-        var protectedBytes = Protect(jsonBytes);
+        var protectedBytes = Protect(jsonBytes, ProfileFile.IsRemote(path));
         return SafeFile.WritePrivateBytesAsync(path, protectedBytes, hideOnWindows: false, cancellationToken);
     }
 
@@ -58,8 +57,8 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         var path = GetCredentialPath(providerKey) + ".lock";
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        return await LockFile.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
+        return await ProfileLock.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask DeleteAsync(
@@ -69,9 +68,9 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         cancellationToken.ThrowIfCancellationRequested();
         var path = GetCredentialPath(providerKey);
-        if (File.Exists(path))
+        if (ProfileFile.Exists(path))
         {
-            File.Delete(path);
+            ProfileFile.Delete(path);
         }
 
         return ValueTask.CompletedTask;
@@ -84,9 +83,9 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
         return Path.Combine(_rootPath, "auth", "openai-codex-subscription", safeProviderKey + ".credential");
     }
 
-    private static byte[] Protect(byte[] bytes)
+    private static byte[] Protect(byte[] bytes, bool remote)
     {
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() && !remote)
         {
             return Encoding.UTF8.GetBytes("dpapi:" + Convert.ToBase64String(WindowsDataProtection.Protect(bytes)));
         }

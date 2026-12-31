@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Identity;
 
 namespace CodeAlta.Fleet.Client;
@@ -103,7 +104,7 @@ public sealed class PairedMachineStore
     private bool Change(Func<List<PairedMachine>, bool> change)
     {
         var directory = Path.GetDirectoryName(FilePath)!;
-        FleetFiles.EnsurePrivateDirectory(directory);
+        if (!ProfileFile.IsRemote(FilePath)) FleetFiles.EnsurePrivateDirectory(directory);
         using var held = AcquireLock(FilePath + ".lock");
         var machines = Load(FilePath).ToList();
         if (!change(machines)) return false;
@@ -120,11 +121,11 @@ public sealed class PairedMachineStore
         return true;
     }
 
-    private static FileStream AcquireLock(string path)
+    private static ProfileLock AcquireLock(string path)
     {
         try
         {
-            return LockFile.Acquire(path, LockWait);
+            return ProfileLock.Acquire(path, LockWait);
         }
         catch (TimeoutException exception)
         {

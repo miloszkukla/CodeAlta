@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Catalog.Secrets;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Tests;
 
@@ -9,6 +10,55 @@ public sealed class LocalSecretStoreTests
     private const string Value = "sk-test-0123456789abcdef";
 
     public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
+    public void DocumentSecrets_RotateAcrossStoresAndPersistBindingsCheckpointsAndUses()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root, documents);
+        var writer = new LocalSecretStore(root);
+        var reader = new LocalSecretStore(root);
+        writer.SetSecret("TOKEN", Value, "test");
+        Assert.IsTrue(reader.TryGetSecret("TOKEN", out var read));
+        Assert.AreEqual(Value, read);
+        Assert.IsFalse(ProfileFile.ReadAllText(Path.Combine(writer.FolderPath, "store.json")).Contains(Value, StringComparison.Ordinal));
+        var key = Path.Combine(writer.FolderPath, "key");
+        var version = documents.Get(key)!.Version;
+        writer.RotateSecret("TOKEN", "replaced", "test");
+        Assert.IsTrue(reader.TryGetSecret("TOKEN", out read));
+        Assert.AreEqual("replaced", read);
+        Assert.AreEqual(version, documents.Get(key)!.Version);
+        writer.Bindings.Bind("BOUND", "vault", "item", "test", "test");
+        Assert.AreEqual("item", reader.Bindings.List().Single().Reference);
+        writer.AdvanceFleetCheckpoint("org", FleetCheckpoint.Empty with { Secrets = new Dictionary<string, int> { ["id"] = 2 } });
+        Assert.AreEqual(2, reader.ReadFleetCheckpoint("org").Secrets["id"]);
+        var uses = new SecretUseLog(root);
+        uses.Record(new("link", "id", "secret", "TOKEN", "machine", null, 2, false, DateTimeOffset.UtcNow), "run");
+        Assert.AreEqual("id", new SecretUseLog(root).Read().Single().SecretId);
+        uses.Forget("link");
+        Assert.IsEmpty(uses.Read());
+        writer.Delete();
+        Assert.IsEmpty(documents.List(root + Path.DirectorySeparatorChar));
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
+    [TestMethod]
+    public void DocumentSecrets_DoNotReplaceACorruptOrMissingKey()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        var store = new LocalSecretStore(root);
+        store.SetSecret("TOKEN", Value, "test");
+        var key = Path.Combine(store.FolderPath, "key");
+        ProfileFile.WriteAllText(key, "corrupt");
+        Assert.ThrowsExactly<SecretStoreUnavailableException>(() => new LocalSecretStore(root).SetSecret("SECOND", "test", "test"));
+        Assert.AreEqual("corrupt", ProfileFile.ReadAllText(key));
+        ProfileFile.Delete(key);
+        Assert.ThrowsExactly<SecretStoreUnavailableException>(() => new LocalSecretStore(root).SetSecret("SECOND", "test", "test"));
+        Assert.IsFalse(ProfileFile.Exists(key));
+        Assert.IsFalse(Directory.Exists(root));
+    }
 
     [TestMethod]
     public void ASecret_IsListedByName_AndItsValueIsNeverInTheFile_WithTheFileKey()

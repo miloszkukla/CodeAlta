@@ -6,11 +6,32 @@ using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugins.Abstractions;
 using ModelContextProtocol.Authentication;
 using XenoAtom.CommandLine;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Tests;
 
 public sealed partial class McpRuntimeServiceTests
 {
+    [TestMethod]
+    public async Task DocumentCredentials_McpOAuthReadsItsClientSecretAfterReopening()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        var path = Path.Combine(root, "auth", "mcp", "docs.json");
+        var cache = new McpOAuthTokenCache(path, "docs", new LocalSecretStore(root));
+        await cache.StoreTokensAsync(new TokenContainer
+        {
+            AccessToken = "test-access", ClientId = "docs", ClientSecret = "test-client",
+            TokenType = "Bearer", ObtainedAt = DateTimeOffset.UtcNow,
+        }, default);
+        var reopened = new McpOAuthTokenCache(path, "docs", new LocalSecretStore(root));
+        Assert.IsTrue(reopened.GetStatus("docs").HasToken);
+        Assert.AreEqual("test-client", (await reopened.GetTokensAsync(default))?.ClientSecret);
+        reopened.Delete();
+        Assert.IsFalse(cache.Exists);
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
     [TestMethod]
     public void ConfigCache_ReadsTheFilesAgainOnlyWhenOneOfThemChanged()
     {

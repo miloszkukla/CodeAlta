@@ -395,7 +395,7 @@ internal sealed class FleetSessionPrincipals
     private void Save()
     {
         if (_unreadable) throw new IOException($"The records of whose work each session is ('{_path}') do not read: nothing is written over them until they are repaired or removed.");
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
         FleetFiles.WriteAtomically(_path, JsonSerializer.SerializeToUtf8Bytes(_items, FleetSessionPrincipalJson.Default.ListFleetSessionPrincipal));
     }
 
@@ -451,7 +451,7 @@ internal sealed class FleetPairedOwner(string fleetRoot)
         }
 
         owners[organizationId] = owner;
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
         FleetFiles.WriteAtomically(_path, JsonSerializer.SerializeToUtf8Bytes(owners, FleetSessionPrincipalJson.Default.DictionaryStringString));
     }
 }

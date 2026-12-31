@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -244,7 +245,7 @@ public sealed class FleetOrganizationAccess
         try
         {
             // A pin is only ever written with its root, its version and its tip: one that is there without them was damaged.
-            return JsonSerializer.Deserialize(File.ReadAllBytes(_pinPath), FleetAccessPinJson.Default.AccessPin) is { Root.Length: > 0, Number: > 0, Tip.Length: > 0 } pin
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_pinPath), FleetAccessPinJson.Default.AccessPin) is { Root.Length: > 0, Number: > 0, Tip.Length: > 0 } pin
                 ? pin
                 : throw new FleetAccessDocumentException(0, "the anchor of the access document of this server does not read");
         }
@@ -267,7 +268,7 @@ public sealed class FleetOrganizationAccess
         try
         {
             if (ReadPin() is { } stored && (stored.Number > pin.Number || stored.Number == pin.Number && stored.Last is not null)) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(_pinPath)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_pinPath)!);
             FleetFiles.WriteAtomically(_pinPath, JsonSerializer.SerializeToUtf8Bytes(pin, FleetAccessPinJson.Default.AccessPin));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

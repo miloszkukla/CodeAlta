@@ -179,7 +179,7 @@ internal sealed class ExternalPluginFile<T>(string path, FilePathLocks locks, Js
         using var local = await locks.AcquireAsync(path, token).ConfigureAwait(false);
         ExternalPluginPaths.CreateDirectory(Path.GetDirectoryName(path)!);
         ExternalPluginPaths.Check(path + ".lock");
-        await using var held = await LockFile.AcquireAsync(path + ".lock", TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+        await using var held = await ProfileLock.AcquireAsync(path + ".lock", TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
         if (change(Read()) is not { } state) return;
         if (!valid(state)) throw Damaged();
         var bytes = JsonSerializer.SerializeToUtf8Bytes(state, type);

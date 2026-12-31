@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Text.Json;
 using CodeAlta.Agent.Telemetry;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Server;
@@ -205,7 +206,7 @@ internal sealed class NodeTelemetry : IDisposable
         try
         {
             var path = SettingsPath(link.Id);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
             SafeFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(signed, FleetTelemetryJsonContext.Default.FleetSignedTelemetrySettings));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -271,7 +272,7 @@ internal sealed class NodeTelemetry : IDisposable
             try
             {
                 // Verified when the server pushed it, and kept in the node's own state root since.
-                var signed = JsonSerializer.Deserialize(File.ReadAllBytes(SettingsPath(link.Id)), FleetTelemetryJsonContext.Default.FleetSignedTelemetrySettings);
+                var signed = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(SettingsPath(link.Id)), FleetTelemetryJsonContext.Default.FleetSignedTelemetrySettings);
                 if (signed is not null && FleetTelemetrySettingsDocuments.TryParse(signed.Payload, out var settings))
                     _accepted[link.Id] = new Accepted(link.Id, link.Address, link.OrganizationId ?? settings.OrganizationId, signed, settings, link.CertificatePin);
             }

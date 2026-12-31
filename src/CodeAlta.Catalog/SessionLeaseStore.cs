@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -11,7 +12,11 @@ namespace CodeAlta.Catalog;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A lease is an open handle on its file, held as long as the lease, with a small JSON content naming the holder. The
+/// Shared profiles keep the lease and its holder in a single document under <c>.locks/</c>.
+/// Conditional creation and release prevent two machines from claiming the same session.
+/// </para>
+/// <para>
+/// A local lease is an open handle on its file, held as long as the lease, with a small JSON content naming the holder. The
 /// handle is the truth, not the content: the operating system closes it when the process ends, so the lease of a process
 /// that crashed can be taken again at once, without a check of process ids and without cleanup. A file without a holder
 /// is free, whatever it says.
@@ -80,7 +85,9 @@ public sealed class SessionLeaseStore
     /// <returns><see langword="true"/> when it can.</returns>
     public static bool IsValidSessionId(string? sessionId) => SessionFileName.IsValid(sessionId);
 
-    /// <summary>Gets the path of the lease file of a session.</summary>
+    private string DocumentDirectory => Path.Combine(LeasesDirectory, ".locks");
+
+    /// <summary>Gets the path of the lease file or document of a session.</summary>
     /// <param name="sessionId">The session id.</param>
     /// <returns>The path.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sessionId"/> is <see langword="null"/>.</exception>
@@ -88,7 +95,9 @@ public sealed class SessionLeaseStore
     public string GetLeasePath(string sessionId)
     {
         SessionFileName.Validate(sessionId, nameof(sessionId));
-        return Path.Combine(LeasesDirectory, sessionId + Extension);
+        return ProfileDocuments.For(DocumentDirectory) is not null
+            ? Path.Combine(DocumentDirectory, sessionId.ToLowerInvariant() + ".json")
+            : Path.Combine(LeasesDirectory, sessionId + Extension);
     }
 
     /// <summary>
@@ -105,6 +114,15 @@ public sealed class SessionLeaseStore
     {
         var path = GetLeasePath(sessionId);
         ArgumentNullException.ThrowIfNull(owner);
+        if (ProfileDocuments.For(DocumentDirectory) is { } documents)
+        {
+            var holder = new SessionLeaseHolder(sessionId, owner.Kind, Environment.ProcessId, _processStart.Value, owner.InstanceId, _time.GetUtcNow());
+            var detail = LeaseContent.From(holder);
+            detail.SessionId = sessionId;
+            var content = JsonSerializer.SerializeToUtf8Bytes(detail, SessionFilesJsonContext.Default.LeaseContent);
+            return ProfileLock.TryAcquireDocument(documents, path, content) is { } held ? new SessionLease(path, held, holder) : null;
+        }
+
         for (var attempt = 0; attempt < Attempts; attempt++)
         {
             if (attempt > 0) Thread.Sleep(RetryDelay);
@@ -150,6 +168,8 @@ public sealed class SessionLeaseStore
     public SessionLeaseHolder? TryReadHolder(string sessionId)
     {
         var path = GetLeasePath(sessionId);
+        if (ProfileDocuments.For(DocumentDirectory) is { } documents)
+            return documents.Get(path) is { } document ? ReadRemoteHolder(document, sessionId) : null;
         if (!IsHeld(path)) return null;
         for (var attempt = 0; attempt < Attempts; attempt++)
         {
@@ -168,8 +188,19 @@ public sealed class SessionLeaseStore
     /// <exception cref="UnauthorizedAccessException">Access to the folder is denied.</exception>
     public IReadOnlyList<SessionLeaseHolder> ListHeld()
     {
-        if (!Directory.Exists(LeasesDirectory)) return [];
         var held = new List<SessionLeaseHolder>();
+        if (ProfileDocuments.For(DocumentDirectory) is { } documents)
+        {
+            foreach (var document in documents.List(DocumentDirectory + Path.DirectorySeparatorChar))
+            {
+                if (Path.GetDirectoryName(document.Path) != DocumentDirectory || Path.GetExtension(document.Path) != ".json") continue;
+                var id = Path.GetFileNameWithoutExtension(document.Path);
+                if (SessionFileName.IsValid(id) && ReadRemoteHolder(document, id) is { } holder) held.Add(holder);
+            }
+            return held;
+        }
+
+        if (!Directory.Exists(LeasesDirectory)) return [];
         foreach (var path in Directory.EnumerateFiles(LeasesDirectory, "*", SearchOption.TopDirectoryOnly))
         {
             if (!string.Equals(Path.GetExtension(path), Extension, StringComparison.OrdinalIgnoreCase)) continue;
@@ -179,6 +210,22 @@ public sealed class SessionLeaseStore
         }
 
         return held;
+    }
+
+    private static SessionLeaseHolder? ReadRemoteHolder(ProfileDocument document, string sessionId)
+    {
+        if (ProfileLock.IsAbandoned(document)) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(document.Content);
+            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("holder", out var value)
+                && value.Deserialize(SessionFilesJsonContext.Default.LeaseContent) is { SessionId: { } id } detail
+                && string.Equals(id, sessionId, StringComparison.OrdinalIgnoreCase) && detail.ToHolder(id) is { } holder)
+                return holder;
+        }
+        catch (JsonException) { }
+        // An unreadable owner still excludes a second writer.
+        return new SessionLeaseHolder(sessionId, null, null, null, null, null);
     }
 
     // The handle of a lease, or null when the file is held: by a holder, or for a moment by a probe or a release.
@@ -280,6 +327,10 @@ public sealed class SessionLeaseStore
     // The content of a lease file, as the other processes read it.
     internal sealed class LeaseContent
     {
+        [JsonPropertyName("sessionId")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? SessionId { get; set; }
+
         [JsonPropertyName("ownerKind")]
         public string? OwnerKind { get; set; }
 

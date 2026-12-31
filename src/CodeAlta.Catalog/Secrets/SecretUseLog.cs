@@ -3,6 +3,7 @@ using CodeAlta.Agent.Runtime;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Secrets;
 
@@ -62,10 +63,10 @@ public sealed class SecretUseLog
             try
             {
                 using var held = ConfigFileLock.Acquire(FilePath);
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
                 var line = JsonSerializer.Serialize(new SecretUse(value.Source, value.SecretId, value.Name, value.Version, runId, DateTimeOffset.UtcNow),
                     SecretUseJsonContext.Default.SecretUse);
-                File.AppendAllText(FilePath, line + "\n", Encoding.UTF8);
+                ProfileFile.AppendAllText(FilePath, line + "\n", Encoding.UTF8);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -130,6 +131,12 @@ public sealed class SecretUseLog
                 if (kept.Count > MaximumKept) kept = [.. kept.Skip(kept.Count - MaximumKept)];
                 var text = new StringBuilder();
                 foreach (var use in kept) text.Append(JsonSerializer.Serialize(use, SecretUseJsonContext.Default.SecretUse)).Append('\n');
+                if (ProfileFile.IsRemote(FilePath))
+                {
+                    ProfileFile.WriteAllText(FilePath, text.ToString());
+                    return;
+                }
+
                 var temporary = FilePath + ".tmp";
                 File.WriteAllText(temporary, text.ToString(), Encoding.UTF8);
                 StagedFileReplacement.MoveOverWithoutGap(temporary, FilePath);
@@ -143,9 +150,9 @@ public sealed class SecretUseLog
 
     private List<SecretUse> ReadFile()
     {
-        if (!File.Exists(FilePath)) return [];
+        if (!ProfileFile.Exists(FilePath)) return [];
         var uses = new List<SecretUse>();
-        foreach (var line in File.ReadLines(FilePath))
+        foreach (var line in ProfileFile.ReadLines(FilePath))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             try

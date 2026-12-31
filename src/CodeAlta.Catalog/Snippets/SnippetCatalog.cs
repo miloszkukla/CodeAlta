@@ -365,7 +365,7 @@ public sealed partial class SnippetCatalog
         SnippetSaveResult result;
 
         using (await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false))
-        await using (await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false))
+        await using (await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false))
         {
             var existingInScope = ReadScopeFolder(request.Scope, normSpace, normProject, root, folder, forWrite: true);
             var isUpdate = !string.IsNullOrWhiteSpace(request.ExpectedRevision);
@@ -468,7 +468,7 @@ public sealed partial class SnippetCatalog
         SnippetDeleteResult result;
 
         using (await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false))
-        await using (await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false))
+        await using (await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false))
         {
             var normalizedId = id.Trim();
             var targetPath = Path.Combine(folder, normalizedId + Extension);
@@ -555,8 +555,8 @@ public sealed partial class SnippetCatalog
 
         using (await _locks.AcquireAsync(firstLock, cancellationToken).ConfigureAwait(false))
         using (await _locks.AcquireAsync(secondLock, cancellationToken).ConfigureAwait(false))
-        await using (await LockFile.AcquireAsync(firstLock, LockTimeout, cancellationToken).ConfigureAwait(false))
-        await using (await LockFile.AcquireAsync(secondLock, LockTimeout, cancellationToken).ConfigureAwait(false))
+        await using (await ProfileLock.AcquireAsync(firstLock, LockTimeout, cancellationToken).ConfigureAwait(false))
+        await using (await ProfileLock.AcquireAsync(secondLock, LockTimeout, cancellationToken).ConfigureAwait(false))
         {
             var normalizedId = id.Trim();
             var sourcePath = Path.Combine(srcFolder, normalizedId + Extension);

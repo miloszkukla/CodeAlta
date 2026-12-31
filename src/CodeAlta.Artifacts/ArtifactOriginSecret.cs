@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -38,6 +39,19 @@ public static class ArtifactOriginSecret
     public static byte[] LoadOrCreate(string globalRoot)
     {
         var path = PathOf(globalRoot);
+        if (ProfileFile.IsRemote(path))
+        {
+            var saved = SafeFile.ReadAllBytes(path);
+            if (saved is null)
+            {
+                var created = RandomNumberGenerator.GetBytes(Length);
+                if (ProfileFile.TryCreate(path, created)) return created;
+                saved = ProfileFile.ReadAllBytes(path);
+            }
+
+            return saved.Length == Length ? saved : throw new InvalidDataException("Invalid stored artifact origin key.");
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var held = LockFile.Acquire(path + ".lock", LockTimeout);
         if (SafeFile.ReadAllBytes(path) is { Length: Length } existing) return existing;

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -174,9 +175,9 @@ public sealed class FleetServerLinkStore
         }
 
         var folder = LinkFolder(id);
-        if (Directory.Exists(folder))
+        if (ProfileDirectory.Exists(folder))
         {
-            try { Directory.Delete(folder, recursive: true); }
+            try { ProfileDirectory.Delete(folder, recursive: true); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Left for a later removal: nothing reads it. */ }
         }
 
@@ -205,7 +206,7 @@ public sealed class FleetServerLinkStore
     private List<FleetServerLink> Read()
     {
         byte[] bytes;
-        try { bytes = File.ReadAllBytes(_path); }
+        try { bytes = ProfileFile.ReadAllBytes(_path); }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return []; }
 
         FleetServerLinksFile? file;

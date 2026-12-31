@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog.Logging;
 using XenoAtom.Logging;
@@ -37,7 +38,6 @@ internal static class DesktopLogging
         flushPending = null;
         if (LogManager.IsInitialized) return null;
         var directory = Path.Combine(dataRoot, "logs");
-        Directory.CreateDirectory(directory);
         var config = new LogManagerConfig
         {
             ErrorHandler = static failure => Console.Error.WriteLine($"[CodeAlta desktop logging] {failure.Exception.Message}"),
@@ -83,8 +83,14 @@ internal static class DesktopLogging
     // Perform startup archival before constructing FileLogWriter so a locked file on Windows never triggers
     // FileLogWriter's throwing constructor path (which would leak an undisposed FileStream). When the existing
     // file cannot be renamed, disable size/interval rolling so appends still succeed even past 10 MiB.
-    private static FileLogWriter CreateFileWriter(string logPath, LogFormatter formatter, out Exception? rotationFailure)
+    private static LogWriter CreateFileWriter(string logPath, LogFormatter formatter, out Exception? rotationFailure)
     {
+        if (ProfileLog.For(logPath) is { } log)
+        {
+            rotationFailure = null;
+            return new StreamLogWriter(log.OpenWriter(), ownsStream: true) { Formatter = formatter, AutoFlush = false };
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
         rotationFailure = TryRotateExistingLogOnStartup(logPath, RetainedLogFileCountLimit);
         var rollingAvailable = rotationFailure is null;
         return new FileLogWriter(new FileLogWriterOptions(logPath)
@@ -210,7 +216,7 @@ internal static class DesktopLogging
         => string.IsNullOrWhiteSpace(value) ? []
             : value.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.Ordinal).ToArray();
 
-    private sealed class PendingLogFlush(FileLogWriter file) : LogWriter
+    private sealed class PendingLogFlush(LogWriter file) : LogWriter
     {
         internal const string LoggerName = "CodeAlta.Desktop.LogFlush";
 

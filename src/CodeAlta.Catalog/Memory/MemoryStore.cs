@@ -243,7 +243,7 @@ public sealed class MemoryStore
 
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var now = DateTimeOffset.UtcNow;
         var id = string.IsNullOrWhiteSpace(request.Id) ? GenerateAvailableId(name, scopeDir) : request.Id.Trim();
@@ -383,7 +383,7 @@ public sealed class MemoryStore
 
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         if (!ProfileFile.Exists(existing.FilePath)) return (false, $"Memory '{id}' was already removed.");
         // Re-verify provenance under the scope lock so a concurrent promotion/edit to User origin cannot be bypassed.
@@ -439,7 +439,7 @@ public sealed class MemoryStore
 
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var pendingPath = Path.Combine(scopeDir, "pending", id.Trim() + ".md");
         if (!ProfileFile.Exists(pendingPath)) return new(false, null, false, "not_found", $"Pending memory '{id}' was not found.");
@@ -533,7 +533,7 @@ public sealed class MemoryStore
         if (!ProfileDirectory.Exists(scopeDir)) return (false, "Pending memory was not found.");
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         if (!ProfileFile.Exists(pendingPath)) return (false, $"Pending memory '{id}' was not found.");
         ProfileFile.Delete(pendingPath);
@@ -562,7 +562,7 @@ public sealed class MemoryStore
 
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         if (!ProfileFile.Exists(trashPath)) return (false, "Trashed memory was not found.");
         var restoredId = GenerateAvailableIdFromStem(restoredBaseId, scopeDir);
@@ -717,7 +717,7 @@ public sealed class MemoryStore
                 var scopeDir = GetScopeDirectory(record.Scope, record.ScopeIdentifier);
                 var lockPath = Path.Combine(scopeDir, ".scope.lock");
                 using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-                await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+                await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
                 if (ProfileFile.Exists(record.FilePath))
                 {
                     ProfileFile.Delete(record.FilePath);

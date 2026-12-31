@@ -356,7 +356,7 @@ internal partial class Program
         try
         {
             var profile = CodeAltaInstanceProfile.FromArguments(args);
-            owner.Storage = ProfileStorage.Open(profile.GlobalRoot);
+            owner.Storage = ProfileLock.OwnInstance(ProfileStorage.Open(profile.GlobalRoot), profile.StateRoot);
             CodeAltaNetwork.Start(profile.GlobalRoot);
             using var telemetry = CodeAltaTelemetry.StartFromEnvironment("altatui");
             owner.LoggingRequired = true;

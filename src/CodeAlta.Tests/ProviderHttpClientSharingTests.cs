@@ -12,6 +12,7 @@ using CodeAlta.Agent.OpenAI.Codex;
 using CodeAlta.Agent.Xai;
 using CodeAlta.Catalog;
 using CodeAlta.Hosting;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Tests;
 
@@ -24,6 +25,34 @@ namespace CodeAlta.Tests;
 public sealed class ProviderHttpClientSharingTests
 {
     private static readonly TimeSpan Hang = TestTime.Seconds(30);
+
+    [TestMethod]
+    public async Task DocumentCredentials_RoundTripAndDeleteWithoutLocalCopies()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        var copilot = new CopilotDirectCredentialStore(root, "copilot");
+        var xai = new XaiDirectCredentialStore(root, "xai");
+        var codex = new FileOpenAICodexSubscriptionCredentialStore(root);
+        var mistral = new MistralVibeCredentialStore(new("mistral-vibe", root));
+        await copilot.WriteAsync(new() { GitHubToken = "test-copilot" }, default);
+        await using (await xai.AcquireLockAsync(default)) await xai.WriteAsync(new() { AccessToken = "test-xai" }, default);
+        await using (await codex.AcquireLockAsync("codex")) await codex.SaveAsync("codex", new() { ClientId = "test-codex" });
+        await mistral.WriteAsync(new() { ApiKey = "test-mistral" }, default);
+        Assert.AreEqual("test-copilot", (await copilot.ReadAsync(default))?.GitHubToken);
+        Assert.AreEqual("test-xai", (await xai.ReadAsync(default))?.AccessToken);
+        Assert.AreEqual("test-codex", (await codex.LoadAsync("codex"))?.ClientId);
+        Assert.AreEqual("test-mistral", (await mistral.ReadAsync(default))?.ApiKey);
+        await copilot.DeleteAsync(default);
+        await xai.DeleteAsync(default);
+        await codex.DeleteAsync("codex");
+        await mistral.DeleteAsync(default);
+        Assert.IsNull(await copilot.ReadAsync(default));
+        Assert.IsNull(await xai.ReadAsync(default));
+        Assert.IsNull(await codex.LoadAsync("codex"));
+        Assert.IsNull(await mistral.ReadAsync(default));
+        Assert.IsFalse(Directory.Exists(root));
+    }
 
     [TestMethod]
     [DataRow("mistral")]

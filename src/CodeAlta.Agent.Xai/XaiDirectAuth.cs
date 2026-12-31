@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Agent.Xai;
@@ -158,10 +159,10 @@ internal sealed class XaiDirectCredentialStore
         {
             // A refresh may replace the file while it is read: the read finds the previous credential or the new one,
             // never none, and keeps the content it opened.
-            await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(_path, cancellationToken).ConfigureAwait(false);
-            return stream is null
+            var bytes = await SafeFile.ReadAllBytesAsync(_path, cancellationToken).ConfigureAwait(false);
+            return bytes is null
                 ? null
-                : await JsonSerializer.DeserializeAsync(stream, XaiDirectJsonContext.Default.XaiDirectCredentialCache, cancellationToken).ConfigureAwait(false);
+                : JsonSerializer.Deserialize(bytes, XaiDirectJsonContext.Default.XaiDirectCredentialCache);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -182,8 +183,8 @@ internal sealed class XaiDirectCredentialStore
     public async ValueTask<IAsyncDisposable> AcquireLockAsync(CancellationToken cancellationToken)
     {
         var path = _path + ".lock";
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        return await LockFile.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
+        return await ProfileLock.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask DeleteAsync(CancellationToken cancellationToken)
@@ -191,9 +192,9 @@ internal sealed class XaiDirectCredentialStore
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            if (File.Exists(_path))
+            if (ProfileFile.Exists(_path))
             {
-                File.Delete(_path);
+                ProfileFile.Delete(_path);
             }
         }
         catch (DirectoryNotFoundException)

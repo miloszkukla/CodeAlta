@@ -92,7 +92,7 @@ internal static class DesktopStartupFailure
         ArgumentNullException.ThrowIfNull(notify);
         ArgumentNullException.ThrowIfNull(error);
         if (Describe(failure) is not { } text) return;
-        var logs = Path.Combine(options.DataRoot, "logs");
+        var logs = Path.Combine(options.SettingsRoot, "logs");
         if (options.StartToken is { } token) Tell(token, text);
         if (OperatingSystem.IsWindows()) showMessage($"{text}{Environment.NewLine}{Environment.NewLine}The log is in {logs}");
         else if (options.StartToken is null && noTerminal) notify(text, logs);

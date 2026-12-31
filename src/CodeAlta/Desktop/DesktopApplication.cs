@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Search;
+using CodeAlta.Core.Storage;
 using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Hosting;
@@ -60,7 +61,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         DesktopApplication? desktop = null;
         try
         {
-            profileStorage = ProfileStorage.Open(options.CatalogRoot);
+            profileStorage = ProfileLock.OwnInstance(ProfileStorage.Open(options.CatalogRoot), options.StateRoot ?? options.CatalogRoot);
             options = options with { Network = CodeAltaNetwork.Start(options.CatalogRoot) };
             using var telemetry = CodeAltaTelemetry.StartFromEnvironment("alta");
             return RunWithCapture(options, (launch, capture) =>
@@ -145,7 +146,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     {
         // The secrets of the machine never land in the log: their values are masked in its file and its rows.
         var masker = new CodeAlta.Agent.Runtime.AgentSecretMasker(new CodeAlta.Catalog.Secrets.LocalSecretStore(options.CatalogRoot).GetSecretValues);
-        var capture = DesktopLogging.Initialize(options.DataRoot, LoggingSettingsOf(options), masker, out var flushPending);
+        var capture = DesktopLogging.Initialize(options.SettingsRoot, LoggingSettingsOf(options), masker, out var flushPending);
         var result = 1;
         try
         {
@@ -650,7 +651,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // A web view that cannot start (no WebView2 Runtime, no display) is said where the user started CodeAlta.
             if (!_windowShown) DesktopStartupFailure.Report(options, failure);
             // Shown, the window still has the start-up screen: it says why instead of waiting for nothing.
-            else if (_startupStatus is { } status) status.Text = StartFailure(failure, Path.Combine(options.DataRoot, "logs"));
+            else if (_startupStatus is { } status) status.Text = StartFailure(failure, Path.Combine(options.SettingsRoot, "logs"));
             state.BodyFailed = true;
             state.Closing.Begin();
             state.CloseRequested.TrySetResult();

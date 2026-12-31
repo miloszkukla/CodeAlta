@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 
@@ -285,9 +286,8 @@ public sealed class FleetOrganizationPolicy
 
     private static PolicyKept? ReadKept(string path)
     {
-        using var stream = StagedFileReplacement.OpenReplacedFile(path);
-        if (stream is null) return null;
-        return JsonSerializer.Deserialize(stream, FleetPolicyKeptJson.Default.PolicyKept)
+        if (SafeFile.ReadAllBytes(path) is not { } bytes) return null;
+        return JsonSerializer.Deserialize(bytes, FleetPolicyKeptJson.Default.PolicyKept)
             is { Root.Length: > 0, Number: > 0, Tip.Length: > 0, Rules: not null } kept
                 ? kept : throw new JsonException("Invalid kept policy.");
     }
@@ -338,7 +338,7 @@ public sealed class FleetOrganizationPolicy
         try
         {
             if (Read(out _) is { } stored && stored.Number > state.Number) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
             FleetFiles.WriteAtomically(_path, JsonSerializer.SerializeToUtf8Bytes(new PolicyKept(state.FirstHash!, state.Number, state.LastHash!, state.OrganizationId, state.DeviceListSequence,
                 state.AccessNumber, state.Rules, state.Stop, state.SignerDeviceId, state.Time), FleetPolicyKeptJson.Default.PolicyKept));
         }

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Identity;
 
@@ -29,6 +30,7 @@ public sealed class DeviceIdentity : IDisposable
     private const string AlgorithmName = "ecdsa-p256";
     private const string DpapiProtection = "dpapi-current-user";
     private const string OwnerOnlyFileProtection = "owner-only-file";
+    private const string ProfileProtection = "protected-profile";
     private const int DeviceIdBytes = 16;
     private const int DeviceIdLength = 26;
     private const string P256Oid = "1.2.840.10045.3.1.7";
@@ -94,7 +96,7 @@ public sealed class DeviceIdentity : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(fleetRoot);
         ArgumentNullException.ThrowIfNull(timeProvider);
         var path = Path.Combine(Path.GetFullPath(fleetRoot), KeyFileName);
-        if (File.Exists(path))
+        if (ProfileFile.Exists(path))
         {
             return Load(path, timeProvider);
         }
@@ -104,7 +106,7 @@ public sealed class DeviceIdentity : IDisposable
         {
             var now = timeProvider.GetUtcNow();
             var createdAt = DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds());
-            if (FleetFiles.TryWriteNew(path, Serialize(key, createdAt)))
+            if (FleetFiles.TryWriteNew(path, Serialize(key, createdAt, Protection(path))))
             {
                 return new DeviceIdentity(key, createdAt, path, timeProvider);
             }
@@ -264,7 +266,10 @@ public sealed class DeviceIdentity : IDisposable
             && (curve.Oid.Value == P256Oid || curve.Oid.FriendlyName is "nistP256" or "ECDSA_P256" or "secp256r1" or "prime256v1");
     }
 
-    private static byte[] Serialize(ECDsa key, DateTimeOffset createdAt)
+    private static string Protection(string path)
+        => ProfileFile.IsRemote(path) ? ProfileProtection : OperatingSystem.IsWindows() ? DpapiProtection : OwnerOnlyFileProtection;
+
+    private static byte[] Serialize(ECDsa key, DateTimeOffset createdAt, string protection)
     {
         var privateKey = key.ExportPkcs8PrivateKey();
         try
@@ -273,8 +278,8 @@ public sealed class DeviceIdentity : IDisposable
             {
                 Version = KeyFileVersion,
                 Algorithm = AlgorithmName,
-                Protection = OperatingSystem.IsWindows() ? DpapiProtection : OwnerOnlyFileProtection,
-                PrivateKey = Convert.ToBase64String(OperatingSystem.IsWindows() ? WindowsDataProtection.Protect(privateKey) : privateKey),
+                Protection = protection,
+                PrivateKey = Convert.ToBase64String(OperatingSystem.IsWindows() && protection == DpapiProtection ? WindowsDataProtection.Protect(privateKey) : privateKey),
                 PublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
                 CreatedAt = createdAt,
             };
@@ -291,7 +296,7 @@ public sealed class DeviceIdentity : IDisposable
         DeviceKeyFile? file;
         try
         {
-            file = JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetIdentityJsonContext.Default.DeviceKeyFile);
+            file = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetIdentityJsonContext.Default.DeviceKeyFile);
         }
         catch (JsonException exception)
         {
@@ -303,7 +308,7 @@ public sealed class DeviceIdentity : IDisposable
             throw new InvalidDataException($"The device key file '{path}' has an unknown version or algorithm.");
         }
 
-        var expectedProtection = OperatingSystem.IsWindows() ? DpapiProtection : OwnerOnlyFileProtection;
+        var expectedProtection = Protection(path);
         if (!string.Equals(file.Protection, expectedProtection, StringComparison.Ordinal))
         {
             throw new InvalidDataException($"The device key file '{path}' is protected as '{file.Protection}', which this system cannot read.");
@@ -315,7 +320,7 @@ public sealed class DeviceIdentity : IDisposable
         try
         {
             var stored = Convert.FromBase64String(file.PrivateKey);
-            privateKey = OperatingSystem.IsWindows() ? WindowsDataProtection.Unprotect(stored) : stored;
+            privateKey = OperatingSystem.IsWindows() && expectedProtection == DpapiProtection ? WindowsDataProtection.Unprotect(stored) : stored;
             key.ImportPkcs8PrivateKey(privateKey, out var read);
             if (read != privateKey.Length || !IsP256(key))
             {

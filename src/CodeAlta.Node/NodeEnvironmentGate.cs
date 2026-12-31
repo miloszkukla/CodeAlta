@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
@@ -143,13 +144,15 @@ internal sealed class NodeEnvironmentGate
     {
         lock (_gate)
         {
+            using var held = ProfileFile.IsRemote(_usedPath) ? ProfileLock.Acquire(_usedPath + ".lock", TimeSpan.FromSeconds(10)) : null;
             List<string> used;
-            try { used = JsonSerializer.Deserialize(File.ReadAllBytes(_usedPath), NodeEnvironmentJsonContext.Default.ListString) ?? []; }
-            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException) { used = []; }
+            try { used = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_usedPath), NodeEnvironmentJsonContext.Default.ListString) ?? []; }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { used = []; }
+            catch (JsonException) when (!ProfileFile.IsRemote(_usedPath)) { used = []; }
             if (used.Contains(approvalId, StringComparer.Ordinal)) return false;
             used.Add(approvalId);
             if (used.Count > MaximumUsed) used.RemoveRange(0, used.Count - MaximumUsed);
-            Directory.CreateDirectory(Path.GetDirectoryName(_usedPath)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_usedPath)!);
             // A missing list takes no approval as used: it is never missing while it is replaced.
             SafeFile.WriteAllBytesWithoutGap(_usedPath, JsonSerializer.SerializeToUtf8Bytes(used, NodeEnvironmentJsonContext.Default.ListString));
             return true;

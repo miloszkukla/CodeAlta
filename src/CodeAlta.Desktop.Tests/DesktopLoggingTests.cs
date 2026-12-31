@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using CodeAlta.Desktop;
 using NeoAstra;
 using XenoAtom.Logging;
@@ -38,6 +39,34 @@ public sealed class DesktopLoggingTests
             Console.SetError(previousError);
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void DocumentLog_FlushesMaskedText_WithoutCreatingALocalLog()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var options = Launch(root);
+        using var registration = ProfileDocuments.Register(options.CatalogRoot, new InMemoryProfileDocuments());
+        var log = ProfileLog.For(Path.Combine(options.SettingsRoot, "logs", "codealta.log"))!;
+        var masker = new CodeAlta.Agent.Runtime.AgentSecretMasker(static () => ["sensitive-value"]);
+        Assert.IsFalse(LogManager.IsInitialized);
+        try
+        {
+            Assert.IsNotNull(DesktopLogging.Initialize(options.SettingsRoot, null, masker, out var flush));
+            LogManager.GetLogger("CodeAlta.Desktop.Test").Info("masked sensitive-value");
+            flush!();
+            var text = log.ReadTail(20, out _);
+            Assert.IsNotNull(text);
+            StringAssert.Contains(text, "masked ***");
+            Assert.IsFalse(text.Contains("sensitive-value", StringComparison.Ordinal));
+            LogManager.GetLogger("CodeAlta.Desktop.Test").Info("last message");
+        }
+        finally
+        {
+            LogManager.Shutdown();
+        }
+        StringAssert.Contains(log.ReadTail(20, out _)!, "last message");
+        Assert.IsFalse(Directory.Exists(root));
     }
 
     [TestMethod]

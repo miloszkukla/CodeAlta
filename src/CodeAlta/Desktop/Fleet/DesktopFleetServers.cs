@@ -5,6 +5,7 @@ using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
 using CodeAlta.Orchestration.Hosting;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Fleet;
 
@@ -361,7 +362,7 @@ internal sealed partial class DesktopFleetServers : IAsyncDisposable
             }
             catch
             {
-                try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+                try { if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Nothing reads a folder without its link. */ }
                 throw;
             }
@@ -847,7 +848,7 @@ internal sealed partial class DesktopFleetServers : IAsyncDisposable
             }
             catch
             {
-                try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+                try { if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Nothing reads a folder without its link. */ }
                 throw;
             }
