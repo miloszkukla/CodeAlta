@@ -17,7 +17,9 @@ public sealed class ArtifactCatalogDocumentsTests
         ProfileFile.WriteAllText(Path.Combine(folder, "generated", "board.json"),
             """{"artboards":[{"id":"cover","file":"cover.html","width":900,"height":600}]}""");
         ProfileFile.WriteAllText(Path.Combine(folder, "cover.html"), "<h1>Cover</h1>");
-        var target = ArtifactBannerRenderer.ResolveTarget(folder, new ArtifactManifest());
+        var manifest = new ArtifactManifest { Id = Guid.NewGuid().ToString("D"), Type = "page", Entry = "cover.html", Card = new() { Title = "Cover" } };
+        ProfileFile.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName), ArtifactManifestFile.Write(manifest));
+        var target = ArtifactBannerRenderer.ResolveTarget(folder, manifest);
         Assert.AreEqual(("cover.html", 900, 600), (target.TargetPath, target.ViewportWidth, target.ViewportHeight));
         var banner = Path.Combine(folder, ArtifactService.AutoBannerPath);
         await ArtifactBannerRenderer.WriteBannerAtomicallyAsync(folder, [1, 2], overwrite: false, default);
