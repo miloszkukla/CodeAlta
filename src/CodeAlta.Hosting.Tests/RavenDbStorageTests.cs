@@ -360,6 +360,26 @@ public sealed class RavenDbStorageTests
     }
 
     [TestMethod]
+    public void SharedPluginDatabaseRequiresAFreshProfileAndLeavesTheOldDataIntact()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var peer = profile.Open(profile.Right);
+        var left = new CatalogOptions { GlobalRoot = profile.Left };
+        var right = new CatalogOptions { GlobalRoot = profile.Right };
+        var head = Path.Combine(left.ApplicationDatabasePath, "plugin-sql", "head.json");
+        var bytes = """{"Revision":2,"Length":16384}"""u8.ToArray();
+        var version = first.Documents!.Commit([new(head, bytes, "", Json: true)])[0];
+
+        var error = Assert.ThrowsExactly<InvalidDataException>(() => ApplicationDatabase.Create(right));
+        StringAssert.Contains(error.Message, "empty profile");
+        var retained = first.Documents.Get(head)!;
+        Assert.AreEqual(version, retained.Version);
+        CollectionAssert.AreEqual(bytes, retained.Content);
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(right.ApplicationDatabasePath)));
+    }
+
+    [TestMethod]
     public async Task PluginSqlCallbacksPersistAcrossPeersAndReopenWithoutRewritingUnchangedPages()
     {
         using var profile = new TestProfile();

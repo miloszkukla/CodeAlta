@@ -231,9 +231,10 @@ export CODEALTA_RAVENDB_PROFILE=personal
 - **Profile** identifies the same data across restarts. If omitted, it derives from the absolute profile path. Keep independent profiles and servers under separate names. The database contains sensitive prompts, settings and attachments. Use a trusted database and restrict access.
 - **Project settings** stay with the checkout by default. To store the supported `.alta` catalogs, tasks, plans and settings in RavenDB, set `CODEALTA_RAVENDB_PROJECTS` to the absolute paths of existing project directories, separated by `:` on Linux and macOS or `;` on Windows. The absolute path identifies the project. Source files and worktrees stay on disk.
 
-Each save writes directly to RavenDB. A new namespace starts empty. Existing local profiles and older
-checkpoint backups are **not imported**. If the profile already has the experimental SQL projection,
-use a new profile name or migrate that data separately before opening it with this version.
+Each save writes directly to RavenDB. To start fresh, set `CODEALTA_RAVENDB_PROFILE` to an unused
+name and keep it across restarts. CodeAlta leaves existing profiles and backups in place. If you
+used a build with the experimental SQL projection or shared plugin database, choose a new profile
+name before opening the application database. CodeAlta cannot open those older layouts.
 Leave the switch unset or choose `FileSystem` to use local storage. Switching providers leaves the
 other provider's data in place. If RavenDB is unavailable, CodeAlta reports a storage error.
 There is no background copy or offline fallback.
@@ -241,9 +242,8 @@ There is no background copy or offline fallback.
 Plugins that use the connection supplied by `IPluginDatabase` can keep their existing SQL.
 CodeAlta runs the SQL locally, reads the required pages from RavenDB on demand and commits changed
 pages together. There is no local database file. RavenDB queries cannot inspect individual SQL rows.
-Each plugin in a new profile has its own SQL database, so two plugins can write concurrently
-from separate machines. SQL joins across plugins are unavailable in these profiles. Older profiles
-with a shared SQL database keep their original layout and conflicts. Upgrade all hosts together.
+Each SQL plugin has its own tables and can join them. Plugins on separate machines can write
+to different plugin databases independently. Cross-plugin queries are unsupported.
 The built-in Statistics plugin queries RavenDB documents directly. Files a plugin opens independently
 stay on disk.
 

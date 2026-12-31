@@ -125,7 +125,7 @@ separately for these collections. The provider can also place native worktrees a
 under a private, scope-specific directory below `CODEALTA_RAVENDB_NATIVE_ROOT`.
 
 Do not edit linked records or transaction heads independently in Studio. Keep consistent backups.
-The previous experimental schema-and-row projection requires a separate migration before reuse.
+To start fresh, set `CODEALTA_RAVENDB_PROFILE` to an unused name and keep that name across restarts.
 Integration tests use a disposable loopback database when `CODEALTA_TEST_RAVENDB_URL` and
 `CODEALTA_TEST_RAVENDB_DATABASE` are set. They use isolated names and leave the records for inspection.
 
