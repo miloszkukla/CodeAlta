@@ -234,9 +234,15 @@ export CODEALTA_RAVENDB_PROFILE=personal
 Each save writes directly to RavenDB. A new namespace starts empty. Existing local profiles and older
 checkpoint backups are **not imported**. If the profile already has the experimental SQL projection,
 use a new profile name or migrate that data separately before opening it with this version.
-Plugins that only support SQLite require an update to use the document API. Leave the switch unset
-or choose `FileSystem` to use local storage. Switching providers leaves the other provider's data in place. If RavenDB is unavailable,
-CodeAlta reports a storage error. There is no background copy or offline fallback.
+Leave the switch unset or choose `FileSystem` to use local storage. Switching providers leaves the
+other provider's data in place. If RavenDB is unavailable, CodeAlta reports a storage error.
+There is no background copy or offline fallback.
+
+Plugins that use the connection supplied by `IPluginDatabase` can keep their existing SQL.
+CodeAlta runs the SQL locally, reads the required pages from RavenDB on demand and commits changed
+pages together. There is no local database file. RavenDB queries cannot inspect individual SQL rows.
+The built-in Statistics plugin queries RavenDB documents directly. Files a plugin opens independently
+stay on disk.
 
 Settings, catalogs, journals, managed attachments, artifacts, application database records, shared
 locks and application logs live in RavenDB. Keep the operating system and paths consistent when

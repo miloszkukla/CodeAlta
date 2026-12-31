@@ -6,6 +6,9 @@ using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Storage;
 using CodeAlta.NativeEngines;
+using CodeAlta.Plugins;
+using CodeAlta.Plugins.Abstractions;
+using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Hosting.Tests;
 
@@ -355,6 +358,159 @@ public sealed class RavenDbStorageTests
         Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(a.DatabasePath)));
         Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(b.DatabasePath)));
     }
+
+    [TestMethod]
+    public async Task PluginSqlCallbacksPersistAcrossPeersAndReopenWithoutRewritingUnchangedPages()
+    {
+        using var profile = new TestProfile();
+        var payload = RandomNumberGenerator.GetBytes(128 * 1024 + 37);
+        using (var first = profile.Open(profile.Left))
+        using (var second = profile.Open(profile.Right))
+        {
+            await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
+            await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
+            var left = await OpenMetricsAsync(a);
+            var right = await OpenMetricsAsync(b);
+            await left.WriteAsync(async (connection, token) =>
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = "INSERT INTO metrics_samples VALUES ($payload);";
+                command.Parameters.AddWithValue("$payload", payload);
+                await command.ExecuteNonQueryAsync(token);
+            });
+            CollectionAssert.AreEqual(payload, await ReadSampleAsync(right));
+
+            var documents = a.Documents!;
+            var root = Path.Combine(a.DatabasePath, "plugin-sql");
+            var head = Path.Combine(root, "head.json");
+            var pages = Path.Combine(root, "pages") + Path.DirectorySeparatorChar;
+            var version = documents.Stat(head)!.Version;
+            var before = documents.ListMetadata(pages).ToDictionary(page => page.Path, page => page.Version);
+            Assert.IsTrue(before.Count >= 8, "The BLOB spans multiple 16 KiB pages.");
+            await right.WriteAsync((connection, token) => SetMetricAsync(connection, 17, token));
+            Assert.AreEqual(17L, await ReadMetricAsync(left));
+            Assert.AreNotEqual(version, documents.Stat(head)!.Version);
+            var after = documents.ListMetadata(pages);
+            var unchanged = after.Count(page => before.GetValueOrDefault(page.Path) == page.Version);
+            Assert.IsTrue(unchanged >= 7 && unchanged < after.Count, "A counter update must leave the large sample's pages untouched.");
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(a.DatabasePath)));
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(b.DatabasePath)));
+        }
+
+        using var reopened = profile.Open(profile.Left);
+        await using var application = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
+        var metrics = await OpenMetricsAsync(application);
+        Assert.AreEqual(17L, await ReadMetricAsync(metrics));
+        CollectionAssert.AreEqual(payload, await ReadSampleAsync(metrics));
+        Assert.AreEqual("ok", await metrics.ReadAsync(async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA integrity_check;";
+            return (string)(await command.ExecuteScalarAsync(token))!;
+        }));
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(application.DatabasePath)));
+    }
+
+    [TestMethod]
+    public async Task PluginSqlReaderRejectsAPageNewerThanItsInitialHead()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
+        await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
+        var left = await OpenMetricsAsync(a);
+        var right = await OpenMetricsAsync(b);
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
+            await left.ReadAsync(async (connection, token) =>
+            {
+                // The reader has loaded its head, but has not yet requested the counter page.
+                await right.WriteAsync((peer, peerToken) => SetMetricAsync(peer, 23, peerToken), token);
+                await using var command = connection.CreateCommand();
+                command.CommandText = "SELECT n FROM metrics_counter;";
+                return (long)(await command.ExecuteScalarAsync(token))!;
+            }));
+        Assert.AreEqual(23L, await ReadMetricAsync(left));
+    }
+
+    [TestMethod]
+    public async Task PluginSqlCallbacksRollBackAndRejectAStaleWriterWithoutExposingUncommittedRows()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
+        await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
+        var left = await OpenMetricsAsync(a);
+        var right = await OpenMetricsAsync(b);
+        var failure = new InvalidOperationException("Abort this plugin transaction.");
+        var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await left.WriteAsync(async (connection, token) =>
+            {
+                await SetMetricAsync(connection, 10, token);
+                throw failure;
+            }));
+        Assert.AreSame(failure, thrown);
+        Assert.AreEqual(0L, await ReadMetricAsync(left));
+        Assert.AreEqual(0L, await ReadMetricAsync(right));
+
+        // The second host publishes its transaction while the first host is still inside the plugin callback.
+        var attempts = 0;
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
+            await left.WriteAsync(async (connection, token) =>
+            {
+                attempts++;
+                await SetMetricAsync(connection, 11, token);
+                Assert.AreEqual(0L, await ReadMetricAsync(right));
+                await right.WriteAsync((peer, peerToken) => SetMetricAsync(peer, 12, peerToken), token);
+            }));
+        Assert.AreEqual(1, attempts, "A conflicting plugin callback must not be replayed.");
+        Assert.AreEqual(12L, await ReadMetricAsync(left));
+        Assert.AreEqual(12L, await ReadMetricAsync(right));
+    }
+
+    private static async Task<IPluginDatabase> OpenMetricsAsync(IApplicationDatabase application)
+    {
+        IPluginDatabase metrics = new PluginDatabase(application, "builtin:metrics");
+        // Deliberately no IF NOT EXISTS. Reopening must use the persisted schema version.
+        await metrics.MigrateAsync(1, async (connection, from, to, token) =>
+        {
+            Assert.AreEqual(0, from);
+            Assert.AreEqual(1, to);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE metrics_counter (n INTEGER NOT NULL);
+                INSERT INTO metrics_counter VALUES (0);
+                CREATE TABLE metrics_samples (payload BLOB NOT NULL);
+                """;
+            await command.ExecuteNonQueryAsync(token);
+        });
+        return metrics;
+    }
+
+    private static async ValueTask SetMetricAsync(SqliteConnection connection, long value, CancellationToken token)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE metrics_counter SET n = $value;";
+        command.Parameters.AddWithValue("$value", value);
+        Assert.AreEqual(1, await command.ExecuteNonQueryAsync(token));
+    }
+
+    private static ValueTask<long> ReadMetricAsync(IPluginDatabase metrics)
+        => metrics.ReadAsync(async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT n FROM metrics_counter;";
+            return (long)(await command.ExecuteScalarAsync(token))!;
+        });
+
+    private static ValueTask<byte[]> ReadSampleAsync(IPluginDatabase metrics)
+        => metrics.ReadAsync(async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT payload FROM metrics_samples;";
+            return (byte[])(await command.ExecuteScalarAsync(token))!;
+        });
 
     [TestMethod]
     public void PrefixesArePagedAndOnlySelectedProjectMetadataIsRemote()

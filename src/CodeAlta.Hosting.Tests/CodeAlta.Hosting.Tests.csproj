@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CodeAlta.Search\CodeAlta.Search.csproj" />
     <ProjectReference Include="..\CodeAlta.Hosting\CodeAlta.Hosting.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugins\CodeAlta.Plugins.csproj" />
   </ItemGroup>
 
 </Project>
