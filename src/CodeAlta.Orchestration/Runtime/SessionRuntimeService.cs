@@ -2632,6 +2632,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         if (session.SideForkOpened is not null) toolInterceptor = AgentToolInterceptor.ReadOnly(toolInterceptor);
         var providerBoundary = await CreateProviderBoundarySourceAsync(session, hookScope, cancellationToken).ConfigureAwait(false);
         var disableNativeMemory = await ShouldDisableNativeMemoryAsync(session, project, providerKey, cancellationToken).ConfigureAwait(false);
+        // Read before the runtime is created: a provider registered again in between is only attached again once more.
+        var providerVersion = _agentHub.GetProviderRegistrationVersion(providerKey);
         var sessionOptions = new AgentSessionResumeOptions
         {
             SessionId = requestedSessionId,
@@ -2650,7 +2652,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             // and not for a session an agent drives. The setting is read at each prompt.
             PromptSuggestions = ShowsPromptSuggestions && (string.IsNullOrWhiteSpace(session.ParentSessionId) || IsUserCreatedActor(session.CreatedBy)),
             PromptSuggestionInstructions = PromptSuggestionGuidance,
-            PromptSuggestionsEnabled = _configStore.LoadGlobalPromptSuggestions,
+            PromptSuggestionsEnabled = () => _configStore.LoadGlobalPromptSuggestionSettings() is { Enabled: true, Mode: PromptSuggestionMode.Inline },
+            PromptSuggestionStrategy = () => _configStore.LoadGlobalPromptSuggestionSettings() switch
+            {
+                { Enabled: true, Mode: PromptSuggestionMode.Inline } => new AgentPromptSuggestionStrategy.Inline(PromptSuggestionGuidance),
+                { Enabled: true, Mode: PromptSuggestionMode.Separate } settings
+                    when providerBoundary.AllowsStandaloneRequest && _agentHub.GetProviderRegistrationVersion(providerKey) == providerVersion
+                    => new StandalonePromptPrediction(_agentHub, providerKey, settings.Model),
+                _ => null,
+            },
             ProviderKey = providerKey,
             Model = options.Model,
             ReasoningEffort = options.ReasoningEffort,
@@ -2699,8 +2709,6 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             OnConversationHeld = AskWhenConversationHeld ? ConversationHolds.Handler : null,
         };
 
-        // Read before the runtime is created: a provider registered again in between is only attached again once more.
-        var providerVersion = _agentHub.GetProviderRegistrationVersion(sessionOptions.ProviderKey);
         // The lease before the journal: a session another process runs is not attached, and nothing is written for it.
         ClaimEntryLease(session.SessionId);
         try

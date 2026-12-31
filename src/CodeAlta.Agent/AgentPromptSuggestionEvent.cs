@@ -1,8 +1,8 @@
 namespace CodeAlta.Agent;
 
 /// <summary>
-/// The model suggested what the user may write next in a session, once a turn ended: the
-/// <see cref="AgentNextPromptTag"/> that ends its final answer. Like the background tasks, it is told to those who
+/// The next prompt suggested in the final answer or by a separate request after the turn.
+/// Like the background tasks, it is told to those who
 /// listen to the session and is not an event of its history: a suggestion answers the turn that just ended, and says
 /// nothing once another one started. The session keeps the last one in its summary
 /// (<see cref="Runtime.AgentSessionSummary.PromptSuggestion"/>) until its next run starts.

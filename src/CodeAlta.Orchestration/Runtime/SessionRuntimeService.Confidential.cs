@@ -98,7 +98,7 @@ public sealed partial class SessionRuntimeService
 
     // What the session asks at each request whether it is confidential, and for its boundary then. It is built even while
     // the session is not confidential: the setting of a project of its lineage may change while it runs.
-    private async ValueTask<IAgentProviderBoundarySource> CreateProviderBoundarySourceAsync(SessionViewDescriptor session, SessionToolHookScope scope,
+    private async ValueTask<SessionBoundarySource> CreateProviderBoundarySourceAsync(SessionViewDescriptor session, SessionToolHookScope scope,
         CancellationToken cancellationToken)
         => new SessionBoundarySource(this, session, scope, await ReadConfidentialLineageAsync(session, cancellationToken).ConfigureAwait(false));
 
@@ -168,6 +168,9 @@ public sealed partial class SessionRuntimeService
         private volatile bool _recorded;
 
         public bool IsConfidential => _confidential;
+
+        // A standalone prediction runs outside this boundary. Refuse even a newly confidential or unreadable project.
+        internal bool AllowsStandaloneRequest => !_confidential && lineage.IsConfidential(owner._configStore) == false;
 
         public async ValueTask<IAgentProviderBoundary?> GetBoundaryAsync(AgentTurnRequest request, CancellationToken cancellationToken)
         {

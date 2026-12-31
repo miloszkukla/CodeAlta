@@ -81,6 +81,8 @@ public sealed partial class AgentHub
     /// <param name="onText">Receives the text of the answer as it streams.</param>
     /// <param name="cancellationToken">Stops the request.</param>
     /// <returns>The whole answer.</returns>
+    /// <param name="maxOutputTokens">Limits output for short answers when supported by the provider.</param>
+    /// <param name="canSend">Rechecks eligibility after waiting for the provider. A refusal returns no text.</param>
     /// <remarks>
     /// Nothing here passes the boundary of a confidential session: whoever calls it has refused what is confidential.
     /// </remarks>
@@ -90,7 +92,7 @@ public sealed partial class AgentHub
     /// <exception cref="OperationCanceledException">The request was stopped.</exception>
     internal async Task<string> AskWithoutSessionAsync(string providerKey, string? modelId, AgentReasoningEffort? reasoningEffort,
         string workingDirectory, string purpose, string systemMessage, Func<AgentModelInfo?, string> prompt,
-        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken)
+        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken, int? maxOutputTokens = null, Func<bool>? canSend = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
@@ -151,6 +153,7 @@ public sealed partial class AgentHub
             ],
             Tools = [],
             IsStandalone = true,
+            MaxOutputTokens = maxOutputTokens,
             State = new AgentSessionState
             {
                 SessionId = sessionId,
@@ -165,9 +168,20 @@ public sealed partial class AgentHub
         using var slot = _modelProviderRegistry.GetRequestGate(providerId) is { } gate
             ? await gate.AcquireAsync(cancellationToken).ConfigureAwait(false)
             : null;
-        var response = standalone is not null
-            ? await standalone.ExecuteStandaloneTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
-            : await registration.TurnExecutor.ExecuteTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false);
-        return string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
+        if (canSend is not null && !canSend()) return string.Empty;
+        try
+        {
+            var response = standalone is not null
+                ? await standalone.ExecuteStandaloneTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
+                : await registration.TurnExecutor.ExecuteTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false);
+            return string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
+        }
+        finally
+        {
+            // Some raw transports cache connections and continuation state even for a standalone request.
+            // No session will close this synthetic id later.
+            if (standalone is null && registration.TurnExecutor is IAgentProviderSessionCleanup cleanup)
+                await cleanup.DisposeProviderSessionAsync(sessionId).ConfigureAwait(false);
+        }
     }
 }

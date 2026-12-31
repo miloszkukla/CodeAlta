@@ -79,6 +79,7 @@ public sealed class SessionPromptSuggestionTests
         provider.PredictionReply.SetResult("""{"suggestion":"run the tests"}""");
         var result = await offered.WithinAsync(TestDeadlines.Hang);
         Assert.AreEqual(main.RunId.Value, result.AnsweredRunId?.Value);
+        Assert.AreEqual(prediction.SessionId, provider.Released.Single());
         Assert.AreEqual("run the tests", await SuggestionAsync(host, session.SessionId));
         var history = await host.RuntimeService.GetHistoryAsync(session.SessionId);
         Assert.IsFalse(history.OfType<AgentPromptSuggestionEvent>().Any());
@@ -387,9 +388,17 @@ public sealed class SessionPromptSuggestionTests
             },
             CancellationToken.None);
 
-    private sealed class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor
+    private sealed class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IAgentProviderSessionCleanup
     {
         public ConcurrentQueue<AgentTurnRequest> Requests { get; } = new();
+        public ConcurrentQueue<string> Released { get; } = new();
+
+        public ValueTask DisposeProviderSessionAsync(string sessionId)
+        {
+            Released.Enqueue(sessionId);
+            return ValueTask.CompletedTask;
+        }
+
         public IReadOnlyList<string?> Instructions => Requests.Select(AgentInstructionText.DeveloperAndSession).ToArray();
         public TaskCompletionSource<CancellationToken> PredictionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> PredictionReply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

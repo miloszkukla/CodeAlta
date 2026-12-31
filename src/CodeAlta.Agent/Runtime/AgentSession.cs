@@ -19,7 +19,7 @@ namespace CodeAlta.Agent.Runtime;
 /// <summary>
 /// Shared session implementation for provider-backed local raw-API agents.
 /// </summary>
-public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvider, IAgentIdleCompactionProvider, IAgentTargetedAbortProvider, IAgentProviderInitiatedRuns,
+public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcomeProvider, IAgentIdleCompactionProvider, IAgentTargetedAbortProvider, IAgentProviderInitiatedRuns,
     IAgentBackgroundTaskProvider, IAgentPermissionModeProvider, IAgentRemoteControlProvider, IAgentSessionTitleProvider
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.Runtime");
@@ -445,16 +445,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private string? TitleInstructions()
         => TitleMode is AgentSessionTitleMode.Model && _summary.TitleSource is AgentSessionTitleSource.Auto ? _options.TitleInstructions : null;
 
-    // Whether the model is asked now to suggest the next prompt: a session somebody writes in, while the user wants it.
-    private bool SuggestsNextPrompt()
-        => _promptSuggestions && !string.IsNullOrWhiteSpace(_options.PromptSuggestionInstructions) && (_options.PromptSuggestionsEnabled?.Invoke() ?? true);
-
-    // What the session adds to the instructions for the state it is in now: how it is titled, then whether it
-    // suggests the next prompt. Each is a paragraph of its own, which a change of that state adds or removes.
-    private string? SessionInstructions(bool suggestsNextPrompt)
+    // A separate prediction has no effect on the instructions of the answering model.
+    private string? SessionInstructions(AgentPromptSuggestionStrategy? strategy)
     {
         var title = TitleInstructions();
-        var suggestion = suggestsNextPrompt ? _options.PromptSuggestionInstructions : null;
+        var suggestion = (strategy as AgentPromptSuggestionStrategy.Inline)?.Instructions;
         if (string.IsNullOrWhiteSpace(suggestion)) return title;
         return string.IsNullOrWhiteSpace(title) ? suggestion : title.Trim() + Environment.NewLine + Environment.NewLine + suggestion.Trim();
     }
@@ -609,7 +604,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var instructionBundle = AgentInstructionComposer.Compose(_options, _state.LoadedSkills, SessionInstructions(SuggestsNextPrompt()));
+            var instructionBundle = AgentInstructionComposer.Compose(_options, _state.LoadedSkills, SessionInstructions(SuggestionStrategy()));
             // Remote control may be changed during a run: like its status, warnings are live feedback,
             // not concurrent writes to the run-owned history.
             foreach (var diagnostic in instructionBundle.Diagnostics)
@@ -646,15 +641,18 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     // A suggestion answers the turn that just ended: told once the run said it is idle, never an event of the history.
     // The summary keeps it, as it was told, for a host that attaches the session again; the next run makes it say
     // nothing any more (ForgetPromptSuggestionAsync). The run is over: an abort that comes now does not stop the write.
-    private async Task PublishPromptSuggestionAsync(string? suggestion, AgentRunId runId)
+    private async Task PublishPromptSuggestionAsync(string? suggestion, AgentRunId runId, CancellationToken superseded = default)
     {
         if (_disposed || AgentPromptSuggestionEvent.Normalize(suggestion) is not { } text) return;
         var told = Masked(new AgentPromptSuggestionEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, text) { AnsweredRunId = runId });
-        Publish(told);
+        // Check under each writer's own gate. Admission cancels the previous prediction before publishing a
+        // new run or clearing the summary, so a late callback can never overtake that run in either place.
+        Publish(told, superseded);
         try
         {
             var kept = (told as AgentPromptSuggestionEvent)?.Suggestion ?? text;
-            await UpdateSummaryAsync(summary => summary with { PromptSuggestion = kept, PromptSuggestionRunId = runId }, CancellationToken.None).ConfigureAwait(false);
+            await UpdateSummaryAsync(summary => superseded.IsCancellationRequested ? summary
+                : summary with { PromptSuggestion = kept, PromptSuggestionRunId = runId }, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or AgentSessionCacheLockedException)
         {
@@ -689,11 +687,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentPermissionRequestHandler MaskedPermissions(AgentPermissionRequestHandler handler)
         => SecretMasker is null ? handler : (request, token) => handler(Masked(request) as AgentPermissionRequest ?? request, token);
 
-    private void Publish(AgentEvent @event)
+    private void Publish(AgentEvent @event, CancellationToken superseded = default)
     {
         lock (_publication)
         {
-            if (_publicationClosed)
+            if (_publicationClosed || superseded.IsCancellationRequested)
             {
                 return;
             }
@@ -763,6 +761,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     _resolvedModelInfoLoaded = false;
                     _cachedModels = [];
                 }
+                CancelPrediction();
                 _activeRunId = run.Id;
                 _activeRun = run;
                 run.PermissionMode = PermissionMode;
@@ -856,13 +855,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 throw new InvalidOperationException($"The git worktree this session works in, '{_summary.WorktreeDirectory}', no longer exists.");
             var fileChangeTracker = new AgentTurnFileChangeTracker(_summary.ExecutionDirectory);
             // Read once: the run is asked for a suggestion, and tells it, or neither.
-            var suggestsNextPrompt = SuggestsNextPrompt();
+            var strategy = SuggestionStrategy();
             string? nextPrompt = null;
             var (runModelId, runEffort, isModelOverridden, isTemporaryOverride) = ResolveRunModelAndEffort(options);
             _activeRunModelId = runModelId;
             _activeRunContextSize = options.ContextSizeOverride ?? _contextSize;
             _activeRunIsTemporaryOverride = isTemporaryOverride;
-            var instructionBundle = AgentInstructionComposer.Compose(_options, GetPromptIntegratedLoadedSkills(), SessionInstructions(suggestsNextPrompt));
+            var instructionBundle = AgentInstructionComposer.Compose(_options, GetPromptIntegratedLoadedSkills(), SessionInstructions(strategy));
             await AppendInstructionWarningsAsync(instructionBundle, runId, linkedCts.Token).ConfigureAwait(false);
             var requestDeveloperInstructions = CombineDeveloperInstructions(
                 instructionBundle.DeveloperInstructions,
@@ -1036,7 +1035,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         Usage: _state.Usage);
                     await AppendEventsAsync([idleEvent], linkedCts.Token).ConfigureAwait(false);
                     // After the idle event: those who listen take a suggestion only between the runs.
-                    if (suggestsNextPrompt) await PublishPromptSuggestionAsync(nextPrompt, runId).ConfigureAwait(false);
+                    if (strategy is AgentPromptSuggestionStrategy.Inline)
+                        await PublishPromptSuggestionAsync(nextPrompt, runId).ConfigureAwait(false);
+                    else if (strategy is AgentPromptSuggestionStrategy.Separate prediction && !options.IsNonHumanCaller
+                        && !options.IsProviderInitiated && options.SourceSessionId is null
+                        && options.Provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview)
+                        await StartPredictionAsync(prediction, runId, runModelId).ConfigureAwait(false);
                     return runId;
                 }
 
@@ -2184,6 +2188,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         await _stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
+            CancelPrediction();
             run = _activeRun;
             if (run is { CancellationSealed: false }) run.CancellationReserved = true;
         }
@@ -2269,7 +2274,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private async Task<AgentCompactionOutcome> CompactGateHeldAsync(string? instructions, CancellationToken cancellationToken)
     {
         instructions = string.IsNullOrWhiteSpace(instructions) ? null : instructions.Trim();
-        var instructionBundle = AgentInstructionComposer.Compose(_options, _state.LoadedSkills, SessionInstructions(SuggestsNextPrompt()));
+        var instructionBundle = AgentInstructionComposer.Compose(_options, _state.LoadedSkills, SessionInstructions(SuggestionStrategy()));
         await AppendInstructionWarningsAsync(instructionBundle, null, cancellationToken).ConfigureAwait(false);
         var modelInfo = await ResolveModelInfoAsync(cancellationToken).ConfigureAwait(false);
         if (_turnExecutor is IAgentProviderCompaction providerCompaction)
@@ -2446,6 +2451,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         await _stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
+            CancelPrediction();
             run = _activeRun;
             if (run is { CancellationSealed: false }) run.CancellationReserved = true;
         }

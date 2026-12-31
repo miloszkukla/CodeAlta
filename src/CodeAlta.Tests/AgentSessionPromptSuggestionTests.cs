@@ -238,8 +238,45 @@ public sealed class AgentSessionPromptSuggestionTests
         }
     }
 
+    [TestMethod]
+    public async Task SeparatePrediction_DisabledWhileWaiting_DoesNotPublishOrPersist()
+    {
+        using var directory = TestTempDirectory.Create();
+        var prediction = new DelayedPrediction();
+        var enabled = true;
+        var checkedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var session = await CreateSessionAsync(directory, new AnsweringExecutor(), promptSuggestions: true, strategy: () =>
+        {
+            if (Volatile.Read(ref enabled)) return prediction;
+            checkedAgain.TrySetResult();
+            return null;
+        });
+        var events = Collect(session);
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("fix it") }).WithinAsync(Timeout);
+        await prediction.Started.Task.WithinAsync(Timeout);
+        Volatile.Write(ref enabled, false);
+        prediction.Reply.SetResult("run the tests");
+        await checkedAgain.Task.WithinAsync(Timeout);
+        await session.DisposeAsync().AsTask().WithinAsync(Timeout);
+        Assert.IsEmpty(events.All().OfType<AgentPromptSuggestionEvent>());
+        Assert.IsNull((await ReadSummaryAsync(directory, session.SessionId)).PromptSuggestion);
+    }
+
+    private sealed record DelayedPrediction : AgentPromptSuggestionStrategy.Separate
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<string?> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal override Task<string?> PredictAsync(string? model, string workingDirectory,
+            IReadOnlyList<AgentContentCompletedEvent> messages, Func<bool> isCurrent, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            return Reply.Task.WaitAsync(cancellationToken);
+        }
+    }
+
     private static async Task<AgentSession> CreateSessionAsync(TestTempDirectory directory, AnsweringExecutor executor, bool promptSuggestions, Func<bool>? enabled = null,
-        IAgentSessionJournalStore? store = null)
+        IAgentSessionJournalStore? store = null, Func<AgentPromptSuggestionStrategy?>? strategy = null)
     {
         var sessionId = Guid.CreateVersion7().ToString();
         store ??= new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(directory.Path, "store")));
@@ -287,6 +324,7 @@ public sealed class AgentSessionPromptSuggestionTests
             PromptSuggestions = promptSuggestions,
             PromptSuggestionInstructions = Guidance,
             PromptSuggestionsEnabled = enabled,
+            PromptSuggestionStrategy = strategy,
             OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
         };
         return new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], store,
