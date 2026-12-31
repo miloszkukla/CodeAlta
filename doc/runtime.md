@@ -307,8 +307,9 @@ no strategy. An attached session picks up changes on its next run.
   It runs outside the session's provider boundary, so confidential sessions cannot use it. A failure, an unsupported
   provider or an invalid result leaves the completed turn intact and yields no suggestion.
 
-`AgentSession` cancels a pending prediction on a new run, abort or disposal. Even if the provider ignores cancellation,
-the session checks the pending request's identity and current strategy under the state gate before publishing.
+`AgentSession` cancels a pending prediction on a new run, abort or disposal. It rechecks the strategy when the
+answer arrives. The event publisher and the summary writer each check cancellation under their own lock so that
+a late answer cannot overwrite the next run's state, even if the provider ignores cancellation.
 Both modes emit `AgentPromptSuggestionEvent` after idle and store the result in the summary with the run it answers
 (`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`). The run ID lets a frontend distinguish identical
 text suggested for different turns. The event stays out of conversation history.
