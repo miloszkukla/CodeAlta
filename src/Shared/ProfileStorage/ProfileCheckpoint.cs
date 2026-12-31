@@ -24,7 +24,7 @@ internal sealed class ProfileCheckpoint(ProfileFiles files, RavenDbDocuments doc
         var buffer = ArrayPool<byte>.Shared.Rent(RavenDbDocuments.BlockSize);
         try
         {
-            foreach (var file in files.Enumerate())
+            foreach (var file in files.Enumerate(requireRoot: existing.Count > 0))
             {
                 var path = files.GetRelativePath(file);
                 existing.Remove(path, out var old);

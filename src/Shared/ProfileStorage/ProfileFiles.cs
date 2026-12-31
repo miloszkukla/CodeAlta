@@ -10,10 +10,18 @@ internal sealed class ProfileFiles(string root, bool server, bool project = fals
     private const string ArchiveDatabase = Archive + "/archives.sqlite3";
     private readonly string _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 
-    internal IEnumerable<FileInfo> Enumerate()
+    internal IEnumerable<FileInfo> Enumerate(bool requireRoot = false)
     {
         CheckLinks(_root);
-        if (!Directory.Exists(_root)) yield break;
+        // A project may have no .alta yet. Its containing checkout must still be available, though:
+        // the checkpoint lock lives in the global profile and survives a moved or disconnected checkout.
+        if (project && !Directory.Exists(Path.GetDirectoryName(_root)))
+            throw new ProfileStorageFailure("A configured project directory is unavailable. Reconnect it before saving to RavenDB.");
+        if (!Directory.Exists(_root))
+        {
+            if (requireRoot) throw new ProfileStorageFailure("The working directory is unavailable. Reconnect it before saving to RavenDB.");
+            yield break;
+        }
 
         var pending = new Stack<DirectoryInfo>();
         pending.Push(new DirectoryInfo(_root));

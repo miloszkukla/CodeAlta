@@ -185,6 +185,54 @@ public sealed class RavenDbStorageTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void MissingProjectDirectoryCannotPublishDeletions(bool checkoutStillExists)
+    {
+        using var profile = new TestProfile();
+        var root = profile.NewRoot();
+        var project = profile.NewRoot();
+        profile.Projects = project;
+        var folder = Directory.CreateDirectory(Path.Combine(project, ".alta")).FullName;
+        var settings = Path.Combine(folder, "config.toml");
+        File.WriteAllText(settings, "version = 1");
+        var storage = profile.Open(root);
+
+        Directory.Move(project, project + "-moved");
+        if (checkoutStillExists) Directory.CreateDirectory(project);
+        Assert.Throws<IOException>(storage.Dispose);
+
+        Directory.CreateDirectory(project);
+        using var restored = profile.Open(root);
+        Assert.AreEqual("version = 1", File.ReadAllText(settings));
+    }
+
+    [TestMethod]
+    public void FailedRestoreCannotAuthorizeAPartialWorkingCopy()
+    {
+        using var profile = new TestProfile();
+        var root = profile.NewRoot();
+        var settings = Path.Combine(root, "config.toml");
+        var mcp = Path.Combine(root, "mcp.json");
+        File.WriteAllText(settings, "version = 1");
+        File.WriteAllText(mcp, "{}");
+        using (profile.Open(root)) { }
+
+        File.Delete(settings);
+        File.Delete(mcp);
+        Directory.CreateDirectory(mcp);
+        Assert.Throws<IOException>(() => profile.Open(root));
+        Directory.Delete(mcp);
+        // After the interruption only some of the original files are present.
+        File.WriteAllText(settings, "version = 1");
+        Assert.Throws<IOException>(() => { using var incomplete = profile.Open(root); });
+
+        var copy = profile.NewRoot();
+        using var restored = profile.Open(copy);
+        Assert.AreEqual("{}", File.ReadAllText(Path.Combine(copy, "mcp.json")));
+    }
+
+    [TestMethod]
     public void ProjectStorageRequiresExplicitSelectionAndNeverTouchesTheSourceTree()
     {
         using var profile = new TestProfile();

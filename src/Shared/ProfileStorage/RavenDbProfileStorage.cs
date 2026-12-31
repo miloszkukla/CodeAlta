@@ -126,6 +126,9 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
                 else if (copy is null || _manifest.Files.Count > 0 && !_files.Enumerate().Any())
                 {
                     if (copy is null && _files.Enumerate().Any()) throw ProfileStorageFailure.Conflict();
+                    // A marker authorizes the next checkpoint to publish deletions. Until every file has
+                    // been moved into place, a partial restore must look like an unrecognized working copy.
+                    if (copy is not null) File.Delete(_marker);
                     new ProfileCheckpoint(_files, _documents, _work).Restore(_manifest);
                     Mark(_manifest.Revision);
                 }
