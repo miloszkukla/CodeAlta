@@ -938,7 +938,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         CancellationToken cancellationToken = default)
     {
         var sessionFile = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (sessionFile is null || !ProfileFile.Exists(sessionFile))
+        if (sessionFile is null || ProfileFile.Stat(sessionFile) is not { } stamp)
         {
             await RemoveCacheAsync(sessionId, cancellationToken).ConfigureAwait(false);
             await RemoveIndexAsync(sessionFile ?? sessionId, cancellationToken).ConfigureAwait(false);
@@ -951,34 +951,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             return false;
         }
 
-        var deleted = false;
-        await _journalFile.WithPathLockAsync(
-                sessionFile,
-                () =>
-                {
-                    if (!ProfileFile.Exists(sessionFile))
-                    {
-                        return Task.CompletedTask;
-                    }
-
-                    if (!IsOwnJournalPath(sessionFile)) return Task.CompletedTask;
-                    ProfileFile.Delete(sessionFile);
-                    _sessionFiles.TryRemove(sessionId, out _);
-                    InvalidateMetadataProjectionCache(sessionFile);
-                    _journalFile.ForgetLatestNotes(sessionFile);
-                    DeleteEmptySessionDirectories(Path.GetDirectoryName(sessionFile));
-                    deleted = true;
-                    return Task.CompletedTask;
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (deleted)
-        {
-            await RemoveCacheAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            await RemoveIndexAsync(sessionFile, cancellationToken).ConfigureAwait(false);
-        }
-
-        return deleted;
+        return await DeleteJournalAsync(sessionId, sessionFile, stamp, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -989,25 +962,34 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
         var sessionFile = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (sessionFile is null || !ProfileFile.Exists(sessionFile))
+        if (sessionFile is null || ProfileFile.Stat(sessionFile) is not { } stamp)
         {
             await RemoveCacheAsync(sessionId, cancellationToken).ConfigureAwait(false);
             await RemoveIndexAsync(sessionFile ?? sessionId, cancellationToken).ConfigureAwait(false);
             return false;
         }
 
+        return await DeleteJournalAsync(sessionId, sessionFile, stamp, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> DeleteJournalAsync(string sessionId, string sessionFile, ProfileFileInfo stamp, CancellationToken cancellationToken)
+    {
         var deleted = false;
         await _journalFile.WithPathLockAsync(
                 sessionFile,
                 () =>
                 {
-                    if (!ProfileFile.Exists(sessionFile))
-                    {
-                        return Task.CompletedTask;
-                    }
-
                     if (!IsOwnJournalPath(sessionFile)) return Task.CompletedTask;
-                    ProfileFile.Delete(sessionFile);
+                    // The process lock cannot protect the journal against an append on another client.
+                    if (ProfileFile.IsRemote(sessionFile))
+                    {
+                        if (!ProfileFile.TryDelete(sessionFile, stamp)) return Task.CompletedTask;
+                    }
+                    else
+                    {
+                        if (!ProfileFile.Exists(sessionFile)) return Task.CompletedTask;
+                        ProfileFile.Delete(sessionFile);
+                    }
                     _sessionFiles.TryRemove(sessionId, out _);
                     InvalidateMetadataProjectionCache(sessionFile);
                     _journalFile.ForgetLatestNotes(sessionFile);
