@@ -50,8 +50,8 @@ test("the phone offers the suggested next prompt as a chip that fills the box, n
     await waitFor(chipShown, "back once the box is empty again");
 
     // A soft keyboard can report Space only through beforeinput.
-    const space = (inputType: string, composing: boolean) => evaluate(`document.getElementById("prompt").dispatchEvent(
-      new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: ${JSON.stringify(inputType)}, data: " ", isComposing: ${composing} }))`);
+    const space = (inputType: string, composing: boolean, data = " ") => evaluate(`document.getElementById("prompt").dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: ${JSON.stringify(inputType)}, data: ${JSON.stringify(data)}, isComposing: ${composing} }))`);
     assert.equal(await space("insertFromPaste", false), true);
     assert.equal(await space("insertText", true), true);
     assert.equal(await space("insertText", false), false);
@@ -60,6 +60,20 @@ test("the phone offers the suggested next prompt as a chip that fills the box, n
     assert.equal(await space("insertText", false), true, "Space is ordinary input once editing");
     await type("");
     await waitFor(chipShown, "back after clearing the accepted suggestion");
+    assert.equal(await space("insertText", true, "\u3000"), true, "never consume an IME composition");
+    assert.equal(await space("insertText", false, "\u3000"), false, "a single ideographic space also accepts");
+    assert.equal(await evaluate('document.getElementById("prompt").value'), long);
+    assert.equal(prompts().length, 0);
+    await type("");
+    await waitFor(chipShown, "back after clearing the suggestion");
+
+    // A settings change on the computer withdraws an idle chip without a new turn or a reconnect.
+    const active = server.state.sessions[0]!;
+    server.state.sessions[0] = { ...active, live: { ...active.live!, suggestion: null } };
+    server.ping();
+    await waitFor(`!(${chipShown})`, "an idle chip withdrawn on the computer");
+    push({ suggestion: long });
+    await waitFor(chipShown, "a fresh live suggestion");
 
     // A turn that runs hides it; the next turn brings its own.
     push({ live: "running", kind: "writing", line: "Writing…", suggestion: null });

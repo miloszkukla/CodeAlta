@@ -169,6 +169,7 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     internal async Task<JsonObject?> FindAsync(string sessionId, CancellationToken cancellationToken)
     {
         if (!MobileApi.IsId(sessionId)) return null;
+        using var read = live.BeginStatus(sessionId);
         var result = await MobileAlta.RunAsync(alta, ["session", "status", sessionId], null, cancellationToken).ConfigureAwait(false);
         if (result.OfType("alta.session.status").FirstOrDefault() is not { } status) return null;
         var assigned = Spaces;
@@ -182,7 +183,7 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         }
         // Only a status says what an idle session suggests (a list does not): each read of one gives it to the live state,
         // which pushes it to the phone as it does a suggestion it saw told. Opening a session reads its status.
-        live.Adopt(sessionId, MobileAlta.Text(status, "projectId"), MobileAlta.Text(status, "promptSuggestion"));
+        live.Adopt(sessionId, MobileAlta.Text(status, "projectId"), MobileAlta.Text(status, "promptSuggestion"), read);
         return status;
     }
 

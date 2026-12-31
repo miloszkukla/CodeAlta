@@ -1148,6 +1148,24 @@ export function startMobile(window: Window & typeof globalThis) {
     }
     if (was !== !!suggestion) padComposer();
   }
+  // Disabling suggestions on the computer produces no turn event. While a chip is visible, check its
+  // status on the stream's heartbeat. A live update or a different session wins over a late status.
+  let checkingSuggestion = false;
+  async function checkSuggestion() {
+    const id = detail.id;
+    if (!id || signedOut || document.hidden || suggestionChip.hidden || checkingSuggestion) return;
+    const before = sessions.view(id)?.live;
+    if (!before?.suggestion) return;
+    checkingSuggestion = true;
+    try {
+      const current = await api.session(id);
+      if (detail.id !== id || sessions.view(id)?.live !== before || !current.live || current.live.suggestion) return;
+      sessions.applyLive({ ...before, suggestion: null });
+      answeredSuggestions.delete(id);
+      showComposer();
+    } catch { /* The next heartbeat or stream update will check again. */ }
+    finally { checkingSuggestion = false; }
+  }
   // A tap or a space on the phone keyboard fills an empty draft for editing.
   function takeSuggestion() {
     const id = composerFor, suggestion = suggestionText.textContent ?? "";
@@ -1163,7 +1181,7 @@ export function startMobile(window: Window & typeof globalThis) {
   // Soft keyboards may send no useful keydown. Only consume a single typed space, never pasted or composed text.
   promptBox.addEventListener("beforeinput", event => {
     if (event.defaultPrevented || !event.cancelable || event.isComposing || event.inputType !== "insertText"
-      || event.data !== " " || promptBox.value || suggestionChip.hidden) return;
+      || (event.data !== " " && event.data !== "\u3000") || promptBox.value || suggestionChip.hidden) return;
     event.preventDefault();
     takeSuggestion();
   });
@@ -2306,6 +2324,7 @@ export function startMobile(window: Window & typeof globalThis) {
     onSession,
     onState: state => { if (signedOut) return; link.state = state; if (state === "live") link.at = new Date(); showLink(); },
     onReconnected: readAgain,
+    onPing: () => void checkSuggestion(),
     onMachines: () => { void refreshMachines().then(readAgain); },
     check: async () => {
       try { await api.sessions(0, 1, []); return "ok"; }

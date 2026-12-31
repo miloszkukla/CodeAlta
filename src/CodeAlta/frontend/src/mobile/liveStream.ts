@@ -31,6 +31,7 @@ export function createLiveStream(options: Readonly<{
   onSession: (live: Live) => void;
   onState: (state: LinkState) => void;
   onReconnected: () => void;
+  onPing?: () => void;
   /** The machines changed: read them again. */
   onMachines?: () => void;
   check: () => Promise<"ok" | "signed-out" | "unreachable">;
@@ -59,7 +60,7 @@ export function createLiveStream(options: Readonly<{
       if (lost) { lost = false; options.onReconnected(); }
       opened = true;
     });
-    events.addEventListener("ping", () => { if (source === events) watchSilence(); });
+    events.addEventListener("ping", () => { if (source === events) { watchSilence(); options.onPing?.(); } });
     events.addEventListener("session", event => {
       if (source !== events) return;
       watchSilence();

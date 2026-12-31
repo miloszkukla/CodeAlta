@@ -493,6 +493,8 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       if (target) Object.assign(target, { live, lastActivity: live.at ?? target.lastActivity });
       for (const stream of streams) stream.write(`event: session\ndata: ${JSON.stringify(live)}\n\n`);
     },
+    /** Sends the same heartbeat as the plugin, without a turn event. */
+    ping() { for (const stream of streams) stream.write("event: ping\ndata: {}\n\n"); },
     /** Ends the event streams, as a computer that went to sleep. */
     dropStreams() { for (const stream of streams) stream.end(); streams.clear(); },
     get streamCount() { return streams.size; },

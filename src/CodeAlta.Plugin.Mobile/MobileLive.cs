@@ -20,6 +20,7 @@ internal sealed class MobileLive
 
     private const int LineLength = 160;
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, StatusRead> _reads = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Channel<string>, byte> _listeners = new();
     // The sessions that wait for the user to answer a question or a review request, with their ask, as the last flush read them.
     private volatile FrozenDictionary<string, PluginAskSummary> _asking = FrozenDictionary<string, PluginAskSummary>.Empty;
@@ -62,16 +63,22 @@ internal sealed class MobileLive
         ["suggestion"] = null,
     };
 
-    /// <summary>
-    /// Takes what <c>alta session status</c> says a session suggests. For a session whose events the plugin does not
-    /// follow (one it never saw, or one the host detached), the status is all there is: the suggestion is the one it says,
-    /// or none, as when another process ran the session meanwhile. A session the plugin follows keeps what its events
-    /// said; the status only gives it the suggestion restored when the host attached it again, while it is idle and told none.
-    /// </summary>
+    // A read may finish after a new turn, a suggestion or a newer status read. Invalidate it in all three cases.
+    // Keep only outstanding reads, including for sessions we have not seen and may not be allowed to see.
+    internal sealed class StatusRead(MobileLive owner, string id) : IDisposable
+    {
+        internal bool Take() => owner._reads.TryRemove(new KeyValuePair<string, StatusRead>(id, this));
+        public void Dispose() => Take();
+    }
+
+    internal StatusRead BeginStatus(string sessionId) => _reads[sessionId] = new StatusRead(this, sessionId);
+
+    /// <summary>A fresh empty status withdraws even a live suggestion when the user turns suggestions off.</summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="projectId">Its project.</param>
     /// <param name="suggestion">What its status says; null when it says none.</param>
-    internal void Adopt(string sessionId, string? projectId, string? suggestion)
+    /// <param name="read">The read that produced this status, or null for a synchronous update.</param>
+    internal void Adopt(string sessionId, string? projectId, string? suggestion, StatusRead? read = null)
     {
         var text = AgentPromptSuggestionEvent.Normalize(suggestion);
         // A session the plugin never saw and that suggests nothing has no state to keep.
@@ -79,7 +86,8 @@ internal sealed class MobileLive
         var session = _sessions.GetOrAdd(sessionId, static _ => new Session());
         lock (session)
         {
-            if (session.Followed ? text is null || session.State != Idle || session.Suggestion is not null : session.Suggestion == text) return;
+            if (read is not null && !read.Take()) return;
+            if (session.Suggestion == text || session.Followed && text is not null && (session.State != Idle || session.Suggestion is not null)) return;
             session.ProjectId ??= projectId;
             session.Suggestion = text;
             session.Dirty = true;
@@ -97,6 +105,7 @@ internal sealed class MobileLive
         var session = _sessions.GetOrAdd(agentEvent.SessionId, static _ => new Session());
         lock (session)
         {
+            _reads.TryRemove(agentEvent.SessionId, out _);
             if (projectId is not null) session.ProjectId = projectId;
             // An event says the host has the session attached; its shutdown, that it no longer tells what happens to it.
             session.Followed = agentEvent is not AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown };
@@ -170,7 +179,7 @@ internal sealed class MobileLive
                 // The session tells a suggestion once its run said it is idle, as the runtime keeps it: one that comes
                 // while a turn is seen running answers nothing any more. A session that shuts down keeps it, as its journal
                 // does (the host detaches an idle session): another turn, a prompt or an error of the session ends it, or a
-                // status that says otherwise once the plugin no longer follows the session (see Adopt).
+                // fresh status that says it has been withdrawn (see Adopt).
                 case AgentPromptSuggestionEvent suggested:
                     var suggestion = session.State == Idle ? AgentPromptSuggestionEvent.Normalize(suggested.Suggestion) : null;
                     if (suggestion is null || suggestion == session.Suggestion) return;

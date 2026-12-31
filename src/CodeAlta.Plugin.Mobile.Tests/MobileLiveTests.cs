@@ -201,17 +201,50 @@ public sealed class MobileLiveTests
         live.Adopt("s1", "p1", "late");
         Assert.IsNull(Suggestion(live), "A session seen running suggests nothing.");
 
-        // A session the plugin follows keeps what its events said: a status neither replaces nor ends it.
+        // A session the plugin follows keeps its live suggestion over a different suggestion from a status.
         live.Observe(Activity(AgentActivityKind.Turn, AgentActivityPhase.Completed, "turn-2"), "p1");
         live.Observe(Suggested("commit"));
         live.Adopt("s1", "p1", "older");
-        live.Adopt("s1", "p1", null);
         Assert.AreEqual("commit", Suggestion(live));
         // Detached, it keeps it until a status says otherwise.
         live.Observe(new AgentSessionUpdateEvent(Provider, "s1", At, null, AgentSessionUpdateKind.Shutdown, null));
         Assert.AreEqual("commit", Suggestion(live));
         live.Adopt("s1", "p1", null);
         Assert.IsNull(Suggestion(live));
+    }
+
+    [TestMethod]
+    public async Task DisablingSuggestionsWithdrawsALiveOffer_WithoutApplyingStaleStatusReads()
+    {
+        var alta = new FakeAlta();
+        var live = new MobileLive();
+        var sessions = new MobileSessions(alta, new FakeSpaces("work"), live);
+        var phone = live.Subscribe();
+        var empty = FakeAlta.Status("s1", "p1", "work");
+        var previous = FakeAlta.Status("s1", "p1", "work");
+        previous["promptSuggestion"] = "previous";
+        var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        alta.Answer("session status s1", (_, _) => pending.Task);
+        var first = sessions.FindAsync("s1", CancellationToken.None);
+        live.Observe(Suggested("commit"));
+        pending.SetResult(FakeAlta.Transcript(0, empty));
+        await first;
+        Assert.AreEqual("commit", Suggestion(live), "An earlier status cannot withdraw a later live event.");
+        live.Flush();
+        Assert.IsTrue(phone.Reader.TryRead(out _));
+
+        var delayed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        alta.Answer("session status s1", (_, _) => delayed.Task);
+        var earlier = sessions.FindAsync("s1", CancellationToken.None);
+        alta.Answer("session status s1", empty);
+        await sessions.FindAsync("s1", CancellationToken.None);
+        Assert.IsNull(Suggestion(live), "A fresh status clears the chip even while following.");
+        delayed.SetResult(FakeAlta.Transcript(0, previous));
+        await earlier;
+        Assert.IsNull(Suggestion(live), "An earlier status cannot restore the withdrawn chip.");
+        live.Flush();
+        Assert.IsTrue(phone.Reader.TryRead(out var ended));
+        Assert.IsNull(Data(ended)["suggestion"]);
     }
 
     [TestMethod]
