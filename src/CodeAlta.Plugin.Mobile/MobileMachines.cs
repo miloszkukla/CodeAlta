@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
+using CodeAlta.Agent;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Mobile;
@@ -182,12 +183,12 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
 
     private void QualifyList(JsonObject list, PluginMachine machine)
     {
-        foreach (var item in (list["sessions"] as JsonArray ?? []).Concat(list["parents"] as JsonArray ?? []).OfType<JsonObject>()) Qualify(item, machine);
+        foreach (var item in (list["sessions"] as JsonArray ?? []).Concat(list["parents"] as JsonArray ?? []).OfType<JsonObject>()) Qualify(item, machine, listed: true);
         list["machineId"] = machine.Id;
         list["machine"] = machine.Name;
     }
 
-    internal JsonObject? Qualify(JsonObject? session, PluginMachine machine)
+    internal JsonObject? Qualify(JsonObject? session, PluginMachine machine, bool listed = false)
     {
         if (session is null) return null;
         session["machineId"] = machine.Id;
@@ -198,12 +199,36 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         if (session["live"] is JsonObject state)
         {
             var id = MobileAlta.Text(session, "id")!;
-            if (_remoteLive.TryGetValue(machine.Id + "/" + id, out var current)) session["live"] = state = (JsonObject)current.DeepClone();
+            if (machine.Id != Local)
+            {
+                var status = state;
+                var key = machine.Id + "/" + id;
+                if (_remoteLive.TryGetValue(key, out var current)) session["live"] = state = (JsonObject)current.DeepClone();
+                // Only a single-session status is authoritative for a new offer or withdrawal. A list has
+                // no such field, and a cached display must not replace the status with an earlier value.
+                if (!machine.ShowsPromptSuggestions || machine.State != "online" || MobileAlta.Text(status, "live") != MobileLive.Idle)
+                    SetSuggestion(state, null, null);
+                else if (listed)
+                {
+                    // List cards never carry cached offers. An idle card lacking the fields leaves the open phone's
+                    // more recent status untouched. A running or disabled card explicitly clears it.
+                    state.Remove("suggestion");
+                    state.Remove("suggestionRunId");
+                }
+                else SetSuggestion(state, MobileAlta.Text(status, "suggestion"), MobileAlta.Text(status, "suggestionRunId"));
+            }
             state["machineId"] = machine.Id;
             state["machine"] = machine.Name;
             if (machine.State != "online") state["canSteer"] = false;
         }
         return session;
+    }
+
+    private static void SetSuggestion(JsonObject state, string? text, string? runId)
+    {
+        var suggestion = MobileAlta.Text(state, "live") == MobileLive.Idle ? AgentPromptSuggestionEvent.Normalize(text) : null;
+        state["suggestion"] = suggestion;
+        state["suggestionRunId"] = suggestion is null ? null : runId;
     }
 
     internal async Task<bool> MayReadFrameAsync(JsonObject frame, CancellationToken cancellationToken)
@@ -213,7 +238,14 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         var machine = MobileAlta.Text(frame, "machineId") ?? Local;
         if (machine == Local && await LocalMoveAsync(id, cancellationToken).ConfigureAwait(false) is not null) return false;
         var page = await OpenAsync(machine, cancellationToken).ConfigureAwait(false);
-        return page is not null && page.Machine.State == "online" && await page.Sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is not null;
+        if (page is null || page.Machine.State != "online" || await page.Sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is not { } status)
+            return false;
+        // A display or machine frame can be queued before another turn, or before either user disabled suggestions.
+        // Reuse the visibility read. It also supplies the offer on an ordinary idle machine frame.
+        if (machine != Local)
+            SetSuggestion(frame, page.Machine.ShowsPromptSuggestions && !MobileAlta.Flag(status, "isRunning")
+                ? MobileAlta.Text(status, "promptSuggestion") : null, MobileAlta.Text(status, "promptSuggestionRunId"));
+        return true;
     }
 
     internal async Task FollowAsync(CancellationToken cancellationToken)
@@ -327,6 +359,7 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
                 ["kind"] = display.Kind, ["line"] = MobileLive.Concise(display.Line), ["at"] = display.At.ToString("O"), ["activity"] = null,
                 ["canSteer"] = display.Running && page.Machine.Permissions.Contains("drive"),
             };
+            SetSuggestion(state, display.PromptSuggestion, display.PromptSuggestionRunId);
             // What the session waits for is told by the changes of its machine (FollowAsync): the display keeps it.
             if (_remoteLive.TryGetValue(key, out var held) && _states.GetValueOrDefault(key) == "waiting")
                 foreach (var name in new[] { "approving", "asking" }) state[name] = held[name]?.DeepClone();

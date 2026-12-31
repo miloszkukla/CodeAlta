@@ -23,8 +23,8 @@ import {
 } from "./models";
 import { createPhoneFiles, newSessionFiles } from "./phoneFiles";
 import { sectionModels } from "../modelOrder";
-import { promptSuggestionText } from "../promptSuggestion";
-import { phoneSuggestion } from "./suggestion";
+import type { PromptSuggestion } from "../promptSuggestion";
+import { phoneOffer, phoneSuggestion } from "./suggestion";
 import {
   appliedSelection, chipText, modeDescription, modeName, pickedChanges, pickSessionModel, providerPermissionMode, queueFirstKey, shownSelection, type Picked,
 } from "./selection";
@@ -915,12 +915,15 @@ export function startMobile(window: Window & typeof globalThis) {
     return true;
   }
 
-  // A session that is not in the list (filtered out, older, just created) is read alone, for its title and state.
+  async function refreshSession(id: string) {
+    const started = sessions.beginRead();
+    sessions.applySession(await api.session(id), started);
+  }
+  // An unlisted session needs its title and state. A paired session also needs its saved suggestion.
   async function readSessionAlone(id: string) {
     if (abilityFor(id).outdated) return;
     try {
-      const session = await api.session(id);
-      sessions.applySession(session);
+      await refreshSession(id);
       if (detail.id === id) { showDetailHead(); drawTimeline(); }
     } catch (error) {
       if (detail.id !== id || error instanceof SignedOutError || followMoved(id, error)) return;
@@ -962,7 +965,7 @@ export function startMobile(window: Window & typeof globalThis) {
     blockedId = null;
     void readChoices(id);
     readAsks(id);
-    if (!sessions.listed(id) || !sessions.view(id)?.title) void readSessionAlone(id);
+    if (!ability.local || !sessions.listed(id) || !sessions.view(id)?.title) void readSessionAlone(id);
     void readDetail().then(() => {
       if (detail.id !== id || detail.generation !== generation) return;
       toBottom();
@@ -1019,7 +1022,7 @@ export function startMobile(window: Window & typeof globalThis) {
     restoreButton.textContent = "Restoring…";
     try {
       await api.restore(id);
-      sessions.applySession(await api.session(id));
+      await refreshSession(id);
       sessions.bringBack(id);
       scheduleListRead(0);
     } catch (error) {
@@ -1032,7 +1035,7 @@ export function startMobile(window: Window & typeof globalThis) {
   });
   // What the model suggests as the next prompt, as a chip over the box; for each session, the suggestion a prompt was sent after.
   const suggestionChip = $<HTMLButtonElement>("suggestion"), suggestionText = $("suggestion-text");
-  const answeredSuggestions = new Map<string, string>();
+  const answeredSuggestions = new Map<string, PromptSuggestion>();
   let composerFor: string | null = null;
   // Files and photos held with a prompt, for each session and the new one (phoneFiles.ts).
   const files = createPhoneFiles({
@@ -1148,20 +1151,20 @@ export function startMobile(window: Window & typeof globalThis) {
     }
     if (was !== !!suggestion) padComposer();
   }
-  // Disabling suggestions on the computer produces no turn event. While a chip is visible, check its
-  // status on the stream's heartbeat. A live update or a different session wins over a late status.
+  // Disabling suggestions produces no turn event. The heartbeat also recovers a missed remote offer.
+  // Never apply a status after another session or a newer display has taken its place.
   let checkingSuggestion = false;
   async function checkSuggestion() {
     const id = detail.id;
-    if (!id || signedOut || document.hidden || suggestionChip.hidden || checkingSuggestion) return;
+    if (!id || signedOut || document.hidden || checkingSuggestion) return;
     const before = sessions.view(id)?.live;
-    if (!before?.suggestion) return;
+    if (!before || isBusy(before.live) || !before.suggestion && isLocalMachine(machineOf(id))) return;
     checkingSuggestion = true;
     try {
       const current = await api.session(id);
-      if (detail.id !== id || sessions.view(id)?.live !== before || !current.live || current.live.suggestion) return;
-      sessions.applyLive({ ...before, suggestion: null });
-      answeredSuggestions.delete(id);
+      if (detail.id !== id || sessions.view(id)?.live !== before || !current.live) return;
+      if (current.live.suggestion === before.suggestion && current.live.suggestionRunId === before.suggestionRunId) return;
+      sessions.applySession(current);
       showComposer();
     } catch { /* The next heartbeat or stream update will check again. */ }
     finally { checkingSuggestion = false; }
@@ -1362,7 +1365,7 @@ export function startMobile(window: Window & typeof globalThis) {
     if (!id || (!text && !held.length)) return;
     if (hasImages(held) && sessionReadsImages(id) === false) { files.note(id, "This model does not read images."); return; }
     const sent = held.length ? files.take(id) : held;
-    const offered = promptSuggestionText(sessions.view(id)?.live?.suggestion);
+    const offered = phoneOffer(sessions.view(id)?.live);
     sendingPrompts.set(id, (sendingPrompts.get(id) ?? 0) + 1);
     composer.classList.add("sending");
     // The prompt leaves the input (and its draft) as it is sent: the request can take a while to return while the
@@ -2189,7 +2192,7 @@ export function startMobile(window: Window & typeof globalThis) {
     }
     if (renameTarget === id) renameSheet.close();
     // The title the server keeps (trimmed, as the desktop keeps it); when this read fails, the next read of the list shows it.
-    try { sessions.applySession(await api.session(id)); } catch { scheduleListRead(0); }
+    try { await refreshSession(id); } catch { scheduleListRead(0); }
     if (detail.id === id) showDetailHead();
     renderList();
   }
@@ -2298,7 +2301,7 @@ export function startMobile(window: Window & typeof globalThis) {
     link.at = new Date();
     if (link.state === "live") showLink();
     // A session that suggests nothing any more starts again: the same words, suggested after another turn, are offered.
-    if (!promptSuggestionText(update.suggestion)) answeredSuggestions.delete(update.id);
+    if (isBusy(update.live) || update.suggestion === null) answeredSuggestions.delete(update.id);
     const decision = sessions.applyLive(update);
     if (decision === "reload") scheduleListRead(500);
     else if (decision === "listed" && !$("home").hidden) renderList();

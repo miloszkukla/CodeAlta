@@ -45,7 +45,8 @@ public sealed class MobileLiveTests
     {
         var live = new MobileLive();
         var quiet = live.Quiet("s2", "p2", running: true);
-        CollectionAssert.AreEquivalent(new[] { "id", "projectId", "live", "kind", "line", "at", "activity", "canSteer", "asking", "approving", "suggestion" }, quiet.Select(static property => property.Key).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "id", "projectId", "live", "kind", "line", "at", "activity", "canSteer", "asking", "approving", "suggestion", "suggestionRunId" }, quiet.Select(static property => property.Key).ToArray());
+        Assert.IsNull(quiet["suggestionRunId"]);
         Assert.AreEqual(("running", true), ((string?)quiet["live"], (bool)quiet["canSteer"]!));
         Assert.IsNull(quiet["asking"]);
         live.Observe(Activity(AgentActivityKind.Turn, AgentActivityPhase.Started, "turn-1"), "p1");
@@ -272,6 +273,22 @@ public sealed class MobileLiveTests
         // A session of a space the phone does not see gives nothing.
         Assert.IsNull(await sessions.FindAsync("s2", CancellationToken.None));
         Assert.IsNull(live.Describe("s2"));
+    }
+
+    [TestMethod]
+    public void RepeatedSuggestionAfterAnotherRunCarriesItsNewIdentity()
+    {
+        var live = new MobileLive();
+        var phone = live.Subscribe();
+        foreach (var run in new[] { "first", "second" })
+        {
+            live.Observe(Suggested("show tests") with { AnsweredRunId = new AgentRunId(run) });
+            live.Flush();
+            Assert.IsTrue(phone.Reader.TryRead(out var frame));
+            Assert.AreEqual(run, (string?)Data(frame)["suggestionRunId"]);
+        }
+        live.Adopt("s1", "p1", null);
+        Assert.IsNull(live.Describe("s1")!["suggestionRunId"]);
     }
 
     private static AgentPromptSuggestionEvent Suggested(string text) => new(Provider, "s1", At, text);

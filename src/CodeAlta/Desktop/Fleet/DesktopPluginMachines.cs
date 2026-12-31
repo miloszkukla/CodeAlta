@@ -8,6 +8,7 @@ using CodeAlta.Agent;
 using CodeAlta.Catalog.SessionMoves;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
+using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Server;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
@@ -98,7 +99,7 @@ internal sealed class DesktopPluginMachines : IPluginMachineRuntimeService
     {
         ArgumentNullException.ThrowIfNull(machineId);
         if (Volatile.Read(ref _fleet) is not { } fleet || fleet.Find(machineId) is not { } host) return ValueTask.FromResult<PluginMachineServices?>(null);
-        var machine = Describe(host);
+        var machine = Describe(host) with { ShowsPromptSuggestions = host.ShowsPromptSuggestions };
         // Each call finds the machine again by its id: a machine forgotten, revoked or paired again is what the next call sees, and one
         // that is not there fails closed. A read needs `view`; what answers or changes something needs `drive`, a new session `start`.
         Func<CancellationToken, ValueTask<FleetNodeClient?>> connect = _ => ValueTask.FromResult(ClientOf(fleet, machineId, FleetPermissions.View));
@@ -159,7 +160,7 @@ internal sealed class DesktopPluginMachines : IPluginMachineRuntimeService
         {
             Check();
             await using var display = host.ObserveDisplayAsync(sessionId, ended.Token).GetAsyncEnumerator(ended.Token);
-            (bool Running, string? Kind, string? Line)? last = null;
+            (bool Running, string? Kind, string? Line, string? Suggestion, string? RunId)? last = null;
             while (true)
             {
                 bool more;
@@ -167,8 +168,28 @@ internal sealed class DesktopPluginMachines : IPluginMachineRuntimeService
                 catch (OperationCanceledException) { yield break; }
                 if (!more) yield break;
                 if (ToDisplay(machineId, sessionId, display.Current, host, DateTimeOffset.UtcNow) is not { } replacement) continue;
-                // The page shows the line: a replacement that says the same is not sent again.
-                var shown = (replacement.Running, replacement.Kind, replacement.Line);
+                // A node can still report RunSubmitted after the answer finished. Check its current
+                // state on completed answers and idle updates, even when the last line is unchanged.
+                if ((!replacement.Running || replacement.Kind == "assistant") && host.ShowsPromptSuggestions)
+                {
+                    try
+                    {
+                        var state = await host.ReadRuntimeStateAsync(sessionId, ended.Token).ConfigureAwait(false);
+                        var busy = state.Entry is { ActiveRunId: not null } or { QueueDrainInProgress: true };
+                        replacement = replacement with
+                        {
+                            Running = busy,
+                            PromptSuggestion = busy ? null : state.Entry?.PromptSuggestion ?? state.PromptSuggestion,
+                            PromptSuggestionRunId = busy ? null : state.Entry?.PromptSuggestionRunId ?? state.PromptSuggestionRunId,
+                        };
+                    }
+                    catch (OperationCanceledException) when (ended.IsCancellationRequested) { yield break; }
+                    catch (Exception error) when (error is FleetException or IOException or InvalidOperationException or TimeoutException or OperationCanceledException)
+                    {
+                        // A status read may race disconnection. The display subscription reconnects independently.
+                    }
+                }
+                var shown = (replacement.Running, replacement.Kind, replacement.Line, replacement.PromptSuggestion, replacement.PromptSuggestionRunId);
                 if (last == shown) continue;
                 last = shown;
                 yield return replacement;

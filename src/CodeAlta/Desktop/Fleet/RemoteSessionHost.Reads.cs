@@ -422,6 +422,8 @@ internal sealed partial class RemoteSessionHost
             initial ? null : display.PreviousRevision, !initial && display.HasGap);
     }
 
+    internal bool ShowsPromptSuggestions => _options.ShowsPromptSuggestions?.Invoke() == true;
+
     /// <inheritdoc />
     public async Task<SessionRuntimeCurrentState> ReadRuntimeStateAsync(string sessionId, CancellationToken cancellationToken)
     {
@@ -429,7 +431,7 @@ internal sealed partial class RemoteSessionHost
         var summary = Listing.Sessions.FirstOrDefault(session => string.Equals(session.Id, sessionId, StringComparison.OrdinalIgnoreCase));
         var provider = summary?.ProviderKey ?? "fleet";
         // The suggestion the machine shows, unless the user of this computer turned suggestions off.
-        var suggestion = _options.ShowsPromptSuggestions?.Invoke() == true ? AgentPromptSuggestionEvent.Normalize(state.PromptSuggestion) : null;
+        var suggestion = ShowsPromptSuggestions ? AgentPromptSuggestionEvent.Normalize(state.PromptSuggestion) : null;
         var suggestionRunId = suggestion is null ? null : state.PromptSuggestionRunId;
         if (state.AttachmentGeneration is { } generation and > 0)
         {

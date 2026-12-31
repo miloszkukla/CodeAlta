@@ -53,7 +53,11 @@ public interface IPluginMachineService
 /// <param name="Features">The protocol features the machine announces.</param>
 /// <param name="Waiting">How many of its listed sessions wait for the person.</param>
 public sealed record PluginMachine(string Id, string Name, string State, string? Path, DateTimeOffset? LastSeen,
-    IReadOnlyList<string> Permissions, IReadOnlyList<string> Features, int Waiting);
+    IReadOnlyList<string> Permissions, IReadOnlyList<string> Features, int Waiting)
+{
+    /// <summary>Whether this computer allows its phone client to show suggestions from that machine.</summary>
+    public bool ShowsPromptSuggestions { get; init; } = true;
+}
 
 /// <summary>The recorded destination of a local session this computer has relinquished.</summary>
 /// <param name="MachineId">Its exact destination device id, or null when the old record does not identify it.</param>
@@ -87,7 +91,13 @@ public sealed record PluginMachineChange(string MachineId, string? SessionId, st
 /// <param name="Kind">The kind of its line, such as assistant or writing.</param>
 /// <param name="Line">Its latest short line.</param>
 /// <param name="At">When this replacement was observed.</param>
-public sealed record PluginMachineDisplay(string MachineId, string SessionId, long Revision, bool Running, string? Kind, string? Line, DateTimeOffset At);
+public sealed record PluginMachineDisplay(string MachineId, string SessionId, long Revision, bool Running, string? Kind, string? Line, DateTimeOffset At)
+{
+    /// <summary>The next prompt offered by the idle session, if any.</summary>
+    public string? PromptSuggestion { get; init; }
+    /// <summary>The turn whose answer prompted the suggestion, if known.</summary>
+    public string? PromptSuggestionRunId { get; init; }
+}
 
 /// <summary>The machine service of a host that can confine it to its own built-in plugins.</summary>
 public interface IPluginMachineRuntimeService : IPluginMachineService

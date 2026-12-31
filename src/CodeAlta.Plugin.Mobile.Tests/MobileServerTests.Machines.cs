@@ -252,8 +252,61 @@ public sealed partial class MobileServerTests
         try { await following; } catch (OperationCanceledException) { }
     }
 
+    [TestMethod]
+    public async Task RemoteSuggestions_FollowAnIdleDisplayAndRespectFreshStatusAndLocalDisable()
+    {
+        var machines = new Machines();
+        var live = new MobileLive();
+        var spaces = new FakeSpaces("personal");
+        var local = new FakeAlta();
+        var sessions = new MobileSessions(local, spaces, live);
+        var router = new MobileMachines(machines, spaces, new(new PluginMachine("local", "Desktop", "online", null, null, ["view"], [], 0),
+            sessions, new MobileApi(local, sessions), new MobileAsks(new FakeAsks(), sessions), new MobilePermissions(new FakePermissions(), sessions, null, local)),
+            live, new MobilePushEvents(), () => true);
+        using var stop = new CancellationTokenSource(TestTime.Seconds(10));
+        var phone = live.Subscribe();
+        var following = router.FollowSessionAsync("remote", "same", stop.Token);
+        async Task<JsonObject> NextAsync(long revision, bool running, string? run)
+        {
+            await machines.Displays.Writer.WriteAsync(new("remote", "same", revision, running, "assistant", "Done", DateTimeOffset.UtcNow)
+            {
+                PromptSuggestion = run is null ? null : "show tests", PromptSuggestionRunId = run,
+            });
+            var frame = await phone.Reader.ReadAsync(stop.Token);
+            return JsonNode.Parse(frame["event: session\ndata: ".Length..].Trim())!.AsObject();
+        }
+        async Task<JsonObject> ReadAsync()
+        {
+            var page = (await router.OpenAsync("remote", stop.Token))!;
+            return router.Qualify(await page.Sessions.GetAsync("same", stop.Token), page.Machine)!["live"]!.AsObject();
+        }
+        Assert.IsNull((await NextAsync(1, false, null))["suggestion"]);
+        var status = FakeAlta.Status("same", "p1", "personal");
+        status["promptSuggestion"] = "show tests";
+        status["promptSuggestionRunId"] = "first";
+        machines.Alta.Answer("session status same", status);
+        Assert.AreEqual("first", (string?)(await ReadAsync())["suggestionRunId"], "A cached idle frame cannot hide a new status.");
+        var late = await NextAsync(2, false, "first");
+        Assert.AreEqual("show tests", (string?)late["suggestion"]);
+        Assert.AreEqual("first", (string?)late["suggestionRunId"]);
+        Assert.IsTrue(await router.MayReadFrameAsync(late, stop.Token));
+        status["promptSuggestionRunId"] = "second";
+        Assert.AreEqual("second", (string?)(await NextAsync(3, false, "second"))["suggestionRunId"]);
+        machines.Machine = machines.Machine with { ShowsPromptSuggestions = false };
+        Assert.IsTrue(await router.MayReadFrameAsync(late, stop.Token));
+        Assert.IsNull(late["suggestion"], "A frame already in the queue must respect the local switch.");
+        Assert.IsNull((await ReadAsync())["suggestion"]);
+        machines.Machine = machines.Machine with { ShowsPromptSuggestions = true };
+        machines.Alta.Answer("session status same", FakeAlta.Status("same", "p1", "personal"));
+        Assert.IsNull((await ReadAsync())["suggestion"], "The remote switch withdraws the cached offer too.");
+        Assert.IsNull((await NextAsync(4, true, null))["suggestionRunId"]);
+        machines.Displays.Writer.Complete();
+        await following.WithinAsync(TestTime.Seconds(10));
+    }
+
     private sealed class Machines : IPluginMachineService
     {
+        internal System.Threading.Channels.Channel<PluginMachineDisplay> Displays { get; } = System.Threading.Channels.Channel.CreateUnbounded<PluginMachineDisplay>();
         internal System.Threading.Channels.Channel<PluginMachineChange> Changes { get; } = System.Threading.Channels.Channel.CreateUnbounded<PluginMachineChange>();
         internal Dictionary<string, PluginSessionMove> Moves { get; } = new(StringComparer.Ordinal);
         public ValueTask<IReadOnlyDictionary<string, PluginSessionMove>> LocalSessionMovesAsync(CancellationToken cancellationToken = default)
@@ -271,8 +324,7 @@ public sealed partial class MobileServerTests
         public IAsyncEnumerable<PluginMachineChange> WatchAsync(CancellationToken cancellationToken = default) => Changes.Reader.ReadAllAsync(cancellationToken);
         public async IAsyncEnumerable<PluginMachineDisplay> WatchSessionAsync(string machineId, string sessionId, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-            yield break;
+            await foreach (var display in Displays.Reader.ReadAllAsync(cancellationToken)) yield return display;
         }
     }
 }

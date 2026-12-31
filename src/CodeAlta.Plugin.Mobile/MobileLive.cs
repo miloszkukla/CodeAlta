@@ -60,7 +60,7 @@ internal sealed class MobileLive
         ["at"] = null, ["activity"] = null, ["canSteer"] = running, ["asking"] = _asking.TryGetValue(sessionId, out var ask) ? MobileAsks.Mark(ask) : null,
         ["approving"] = _approving.TryGetValue(sessionId, out var approval) ? MobilePermissions.Mark(approval) : null,
         // A suggestion is only an event: one made before the plugin saw the session comes with its status (see Adopt).
-        ["suggestion"] = null,
+        ["suggestion"] = null, ["suggestionRunId"] = null,
     };
 
     // A read may finish after a new turn, a suggestion or a newer status read. Invalidate it in all three cases.
@@ -78,7 +78,8 @@ internal sealed class MobileLive
     /// <param name="projectId">Its project.</param>
     /// <param name="suggestion">What its status says; null when it says none.</param>
     /// <param name="read">The read that produced this status, or null for a synchronous update.</param>
-    internal void Adopt(string sessionId, string? projectId, string? suggestion, StatusRead? read = null)
+    /// <param name="runId">The turn that produced the suggestion, when known.</param>
+    internal void Adopt(string sessionId, string? projectId, string? suggestion, StatusRead? read = null, string? runId = null)
     {
         var text = AgentPromptSuggestionEvent.Normalize(suggestion);
         // A session the plugin never saw and that suggests nothing has no state to keep.
@@ -87,9 +88,12 @@ internal sealed class MobileLive
         lock (session)
         {
             if (read is not null && !read.Take()) return;
-            if (session.Suggestion == text || session.Followed && text is not null && (session.State != Idle || session.Suggestion is not null)) return;
+            if (text is null) runId = null;
+            if (session.Suggestion == text && session.SuggestionRunId == runId
+                || session.Followed && text is not null && (session.State != Idle || session.Suggestion is not null)) return;
             session.ProjectId ??= projectId;
             session.Suggestion = text;
+            session.SuggestionRunId = runId;
             session.Dirty = true;
         }
     }
@@ -115,7 +119,7 @@ internal sealed class MobileLive
                     if (turn.Phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed)
                     {
                         // What was suggested answered the turn before the one that starts.
-                        session.Suggestion = null;
+                        session.Suggestion = session.SuggestionRunId = null;
                         session.Set(Running, session.Kind, session.Line);
                     }
                     else if (turn.Phase is AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled)
@@ -159,7 +163,7 @@ internal sealed class MobileLive
                             session.SetActivity(session.State == Idle ? Idle : session.Tools.Count > 0 ? Tools : Running);
                             break;
                         case AgentContentKind.User:
-                            session.Suggestion = null;
+                            session.Suggestion = session.SuggestionRunId = null;
                             session.Activity.Reset();
                             session.Set(Running, "user", Concise(completed.Content));
                             break;
@@ -173,7 +177,7 @@ internal sealed class MobileLive
                     else session.Set(Idle, session.Kind, session.Line);
                     break;
                 case AgentErrorEvent:
-                    session.Suggestion = null;
+                    session.Suggestion = session.SuggestionRunId = null;
                     session.Set(session.State, "error", "Error");
                     break;
                 // The session tells a suggestion once its run said it is idle, as the runtime keeps it: one that comes
@@ -182,8 +186,10 @@ internal sealed class MobileLive
                 // fresh status that says it has been withdrawn (see Adopt).
                 case AgentPromptSuggestionEvent suggested:
                     var suggestion = session.State == Idle ? AgentPromptSuggestionEvent.Normalize(suggested.Suggestion) : null;
-                    if (suggestion is null || suggestion == session.Suggestion) return;
+                    var answered = suggested.AnsweredRunId?.Value;
+                    if (suggestion is null || suggestion == session.Suggestion && answered == session.SuggestionRunId) return;
                     session.Suggestion = suggestion;
+                    session.SuggestionRunId = answered;
                     session.Dirty = true;
                     break;
                 default:
@@ -352,6 +358,7 @@ internal sealed class MobileLive
         internal PluginPermissionSummary? Approving;
         // What the model suggested as the next prompt once the last turn ended; null once another one started.
         internal string? Suggestion;
+        internal string? SuggestionRunId;
         // Whether the plugin sees the events of the session: since one of them, until its shutdown.
         internal bool Followed;
         internal int NotRunning;
@@ -378,7 +385,7 @@ internal sealed class MobileLive
             ["activity"] = Kind == "activity" ? Activity.ToJson(State != Idle) : null,
             ["canSteer"] = CanSteer, ["asking"] = Asking is { } ask ? MobileAsks.Mark(ask) : null,
             ["approving"] = Approving is { } approval ? MobilePermissions.Mark(approval) : null,
-            ["suggestion"] = Suggestion,
+            ["suggestion"] = Suggestion, ["suggestionRunId"] = SuggestionRunId,
         };
     }
 }

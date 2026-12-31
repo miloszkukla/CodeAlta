@@ -170,3 +170,30 @@ test("a page tells the computer and the spaces the phone sees, and a card carrie
   store.applyPage(page([session("a", 1)]), store.beginRead(), false);
   assert.deepEqual(store.spaces, [space]);
 });
+
+test("remote status fills a late suggestion, keeps it through a display-only frame and never overwrites a newer run", () => {
+  const store = createSessionStore(), id = "@node/s", item = { ...session(id, 1), machineId: "node" };
+  const display = live(id, "idle", iso(0), { machineId: "node" });
+  store.applyPage(page([item]), store.beginRead(), false);
+  store.applyLive({ ...display, live: "running" });
+  store.applyLive(display);
+  const suggested = { ...item, live: { ...display, suggestion: "run it", suggestionRunId: "first" } };
+  store.applySession(suggested);
+  assert.equal(store.view(id)?.live?.suggestion, "run it");
+  store.applyLive(display);
+  store.applyPage(page([item]), store.beginRead(), false);
+  assert.equal(store.view(id)?.live?.suggestionRunId, "first");
+  const started = store.beginRead();
+  store.applyLive({ ...display, live: "running" });
+  store.applyLive(display);
+  store.applySession(suggested, started);
+  assert.equal(store.view(id)?.live?.suggestion ?? null, null);
+  store.applyLive({ ...suggested.live, suggestionRunId: "second" });
+  assert.equal(store.view(id)?.live?.suggestionRunId, "second");
+  store.applySession({ ...item, live: { ...display, live: "running" } });
+  assert.equal(store.view(id)?.live?.suggestion, null);
+  store.applyLive({ ...suggested.live, suggestionRunId: "third" });
+  store.applySession({ ...item, live: { ...display, suggestion: null } });
+  assert.equal(store.view(id)?.live?.suggestion, null);
+  assert.equal(store.view(id)?.live?.suggestionRunId, null);
+});

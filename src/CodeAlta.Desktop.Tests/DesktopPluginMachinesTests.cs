@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Catalog;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
@@ -39,13 +40,15 @@ public sealed class DesktopPluginMachinesTests
         }
     }
 
-    private async Task<Rig> StartAsync()
+    private async Task<Rig> StartAsync(Func<bool>? showsSuggestions = null)
     {
         var token = TestContext.CancellationToken;
-        var fixture = await FleetNodeFixture.StartWithReadsAsync(token);
+        var fixture = await FleetNodeFixture.StartAsync(token, null, null, null, false, null, null,
+            showsPromptSuggestions: showsSuggestions is not null, altaReads: true);
+        var options = Quick with { ShowsPromptSuggestions = showsSuggestions };
         var registry = new SessionHostRegistry(new SessionHostRegistryTests.RecordingSessionHost(null));
         var fleet = new DesktopFleet(Path.Combine(fixture.Root, "desktop-fleet"), registry.TakeMembership(), "desktop",
-            static (machine, identity) => new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, identity, cancellation), Quick, localDeviceId: identity.DeviceId));
+            (machine, identity) => new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, identity, cancellation), options, localDeviceId: identity.DeviceId));
         var machine = await fleet.PairAsync(fixture.CreatePairingLink(manages: false), token);
         var machines = new DesktopPluginMachines();
         machines.Attach(fleet);
@@ -249,6 +252,46 @@ public sealed class DesktopPluginMachinesTests
         rig.Host.RequestRefresh();
         var rest = Task.Run(async () => { while (await display.MoveNextAsync()) { } }, token);
         await rest.WithinAsync(Patience, token);
+    }
+
+    [TestMethod]
+    public async Task RemoteDisplay_RepeatsTheIdleLineWhenItsPredictionArrives()
+    {
+        var token = TestContext.CancellationToken;
+        var enabled = true;
+        await using var rig = await StartAsync(() => enabled);
+        new CodeAltaConfigStore(rig.Fixture.Host.CatalogOptions).SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        var services = (await rig.Machines.GetAsync(rig.Machine.DeviceId, token))!;
+        var id = await CreateAsync(services, "Late prediction");
+        var prediction = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Fixture.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Done.")));
+        rig.Fixture.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(prediction.Task, """{"suggestion":"show tests"}"""));
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(token);
+        watch.CancelAfter(Patience);
+        await using var display = rig.Machines.WatchSessionAsync(rig.Machine.DeviceId, id, watch.Token).GetAsyncEnumerator(watch.Token);
+        var sent = await services.Alta.InvokeAsync(["session", "send", id, "--stdin", "--no-wait"], "Run it", cancellationToken: token);
+        Assert.AreEqual(0, sent.ExitCode, sent.Error);
+        try
+        {
+            PluginMachineDisplay? idle = null;
+            while (await display.MoveNextAsync())
+                if (display.Current is { Running: false, Kind: "assistant", Line: "Done." } answer) { idle = answer; break; }
+            Assert.IsNotNull(idle, "The node should report the completed answer while its prediction is still pending.");
+            Assert.IsNull(idle.PromptSuggestion);
+        }
+        finally { prediction.TrySetResult(); }
+        PluginMachineDisplay? suggested = null;
+        while (await display.MoveNextAsync())
+            if (display.Current.PromptSuggestion is not null) { suggested = display.Current; break; }
+        Assert.IsNotNull(suggested, "The same idle line should be delivered again when the prediction arrives.");
+        Assert.AreEqual("Done.", suggested.Line);
+        Assert.AreEqual("show tests", suggested.PromptSuggestion);
+        Assert.IsNotNull(suggested.PromptSuggestionRunId);
+        var status = await services.Alta.InvokeAsync(["session", "status", id], cancellationToken: token);
+        var record = Records(status).Single(static row => Text(row, "type") == "alta.session.status");
+        Assert.AreEqual(suggested.PromptSuggestionRunId, Text(record, "promptSuggestionRunId"));
+        enabled = false;
+        Assert.IsFalse((await rig.Machines.GetAsync(rig.Machine.DeviceId, token))!.Machine.ShowsPromptSuggestions);
     }
 
     [TestMethod]

@@ -76,6 +76,13 @@ export function createSessionStore() {
     };
   };
 
+  // A paired list or an older machine's ordinary idle display omits the offer.
+  // An explicit null or a new turn clears it.
+  function withOffer(update: Live, before?: Live): Live {
+    if (update.suggestion !== undefined || isBusy(update.live) || !before?.suggestion || isBusy(before.live)) return update;
+    return { ...update, suggestion: before.suggestion, suggestionRunId: before.suggestionRunId };
+  }
+
   // Whether reading the list again could show this session: it works now, the list is not full, or it is newer
   // than the oldest card. A session that was active long ago and is not listed stays out (the stream tells of every
   // session seen since the plugin started, on each connection).
@@ -105,7 +112,8 @@ export function createSessionStore() {
       for (const session of [...page.sessions ?? [], ...page.parents ?? []]) {
         known.set(session.id, session);
         const current = live.get(session.id);
-        if (session.live && (!current || current.stamp <= startedAt)) live.set(session.id, { live: session.live, stamp: startedAt });
+        if (session.live && (!current || current.stamp <= startedAt))
+          live.set(session.id, { live: withOffer(session.live, current?.live), stamp: startedAt });
         if (!ids.includes(session.id)) ids.push(session.id);
       }
       listed = append ? [...listed, ...ids.filter(id => !listed.includes(id))] : ids;
@@ -117,15 +125,24 @@ export function createSessionStore() {
       for (const id of [...gone]) if (!settling.has(id) && !listed.includes(id)) gone.delete(id);
     },
     /** Takes a session read alone. */
-    applySession(session: Session) {
+    applySession(session: Session, startedAt = stamp) {
       known.set(session.id, session);
-      if (session.live && !live.has(session.id)) live.set(session.id, { live: session.live, stamp });
+      const current = live.get(session.id), status = session.live;
+      if (!status || current && current.stamp > startedAt) return;
+      if (!current) live.set(session.id, { live: status, stamp: ++stamp });
+      // A paired machine can finish predicting after the list went idle. Keep the stream's
+      // activity and line and take just the offer, including an explicit withdrawal.
+      else if (!isBusy(current.live.live) && (status.suggestion !== undefined || isBusy(status.live))) {
+        const suggestion = isBusy(status.live) ? null : status.suggestion;
+        live.set(session.id, { live: { ...current.live, suggestion,
+          suggestionRunId: suggestion ? status.suggestionRunId ?? null : null }, stamp: ++stamp });
+      }
     },
     /** Takes a live update of the event stream, and says what the page should do about it. */
     applyLive(update: Live): LiveDecision {
       const before = live.get(update.id)?.live;
       // A state without a line keeps the line it had: the card keeps saying what was last done.
-      const merged: Live = { ...update, line: update.line ?? before?.line ?? null, at: update.at ?? before?.at ?? null,
+      const merged: Live = { ...withOffer(update, before), line: update.line ?? before?.line ?? null, at: update.at ?? before?.at ?? null,
         projectId: update.projectId ?? before?.projectId ?? known.get(update.id)?.projectId ?? null };
       live.set(update.id, { live: merged, stamp: ++stamp });
       if (listed.includes(update.id)) return "listed";

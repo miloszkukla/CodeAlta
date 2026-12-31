@@ -375,8 +375,13 @@ internal sealed partial class MobileServer : IAsyncDisposable
                     // The visibility check also refreshes the session status. Do not send a withdrawn suggestion
                     // from a frame queued before the user disabled suggestions or started another turn.
                     if (MobileAlta.Text(state, "machineId") == MobileMachines.Local && MobileAlta.Text(state, "id") is { } localId
-                        && MobileAlta.Text(state, "suggestion") is { } offered
-                        && (string?)_options.Live.Describe(localId)?["suggestion"] != offered) state["suggestion"] = null;
+                        && MobileAlta.Text(state, "suggestion") is { } offered)
+                    {
+                        var current = _options.Live.Describe(localId);
+                        if (MobileAlta.Text(current, "suggestion") != offered
+                            || MobileAlta.Text(current, "suggestionRunId") != MobileAlta.Text(state, "suggestionRunId"))
+                            state["suggestion"] = state["suggestionRunId"] = null;
+                    }
                     frame = $"event: session\ndata: {state.ToJsonString()}\n\n";
                 }
 

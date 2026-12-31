@@ -183,7 +183,8 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         }
         // Only a status says what an idle session suggests (a list does not): each read of one gives it to the live state,
         // which pushes it to the phone as it does a suggestion it saw told. Opening a session reads its status.
-        live.Adopt(sessionId, MobileAlta.Text(status, "projectId"), MobileAlta.Text(status, "promptSuggestion"), read);
+        live.Adopt(sessionId, MobileAlta.Text(status, "projectId"), MobileAlta.Text(status, "promptSuggestion"), read,
+            MobileAlta.Text(status, "promptSuggestionRunId"));
         return status;
     }
 

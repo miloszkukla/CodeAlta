@@ -35,3 +35,10 @@ test("the suggestion a prompt was sent after is not offered again; another one i
   assert.equal(phoneSuggestion(live(), { ...empty, answered: "go ahead" }), null);
   assert.equal(phoneSuggestion(live({ suggestion: "run the tests" }), { ...empty, answered: "go ahead" }), "run the tests");
 });
+
+test("identical text from a later run is offered even if the phone missed the running state", () => {
+  const answered = { text: "go ahead", runId: "first" };
+  assert.equal(phoneSuggestion(live({ suggestionRunId: "first" }), { ...empty, answered }), null);
+  assert.equal(phoneSuggestion(live({ suggestionRunId: "second" }), { ...empty, answered }), "go ahead");
+  assert.equal(phoneSuggestion(live(), { ...empty, answered }), null);
+});

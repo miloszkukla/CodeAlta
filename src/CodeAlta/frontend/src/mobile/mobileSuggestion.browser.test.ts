@@ -78,7 +78,7 @@ test("the phone offers the suggested next prompt as a chip that fills the box, n
     // A turn that runs hides it; the next turn brings its own.
     push({ live: "running", kind: "writing", line: "Writing…", suggestion: null });
     await waitFor(`!(${chipShown})`, "hidden while a turn runs");
-    push({ live: "idle", kind: "assistant", line: "Done.", suggestion: "go ahead" });
+    push({ live: "idle", kind: "assistant", line: "Done.", suggestion: "go ahead", suggestionRunId: "first" });
     await waitFor(`${chipShown} && document.getElementById("suggestion-text").textContent === "go ahead"`, "the next suggestion");
 
     // Once a prompt is sent after it, it is not offered again before the session says that its next turn started.
@@ -87,9 +87,11 @@ test("the phone offers the suggested next prompt as a chip that fills the box, n
     await waitFor(`!document.getElementById("composer").classList.contains("sending")`, "the prompt sent");
     assert.equal(prompts().length, 1);
     assert.equal(await evaluate(chipShown), false, "the suggestion was answered");
-    push({ live: "idle", kind: "assistant", line: "Done.", suggestion: "go ahead" });
+    push({ live: "idle", kind: "assistant", line: "Done.", suggestion: "go ahead", suggestionRunId: "first" });
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(await evaluate(chipShown), false, "still answered");
+    push({ live: "idle", kind: "assistant", line: "Done.", suggestion: "go ahead", suggestionRunId: "next" });
+    await waitFor(chipShown, "a later turn can offer the same words");
     assert.deepEqual(phone.failures, [], "no error, no policy violation");
   } finally {
     await phone.close();

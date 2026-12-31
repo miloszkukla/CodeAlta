@@ -257,7 +257,7 @@ internal sealed class ScriptedFleetProvider
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class Executor(ScriptedFleetProvider owner) : IModelProviderTurnExecutor
+    private sealed class Executor(ScriptedFleetProvider owner) : IModelProviderTurnExecutor, IAgentProviderPromptPredictions
     {
         public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
             CancellationToken cancellationToken = default)
