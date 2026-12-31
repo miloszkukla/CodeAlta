@@ -234,15 +234,17 @@ export CODEALTA_RAVENDB_PROFILE=personal
 Each save writes directly to RavenDB. A new namespace starts empty. Existing local profiles and older
 checkpoint backups are **not imported**. If the profile already has the experimental SQL projection,
 use a new profile name or migrate that data separately before opening it with this version.
-Plugins that only support SQLite require an update to use the document API. Leave the switch unset or choose `FileSystem` to use local
-storage. Switching providers leaves the other provider's data in place. If RavenDB is unavailable,
+Plugins that only support SQLite require an update to use the document API. Leave the switch unset
+or choose `FileSystem` to use local storage. Switching providers leaves the other provider's data in place. If RavenDB is unavailable,
 CodeAlta reports a storage error. There is no background copy or offline fallback.
 
 Settings, catalogs, journals, managed attachments, artifacts and application database records live in
 RavenDB. Machine-specific state such as credentials, encryption keys, device authorizations, owner update
 and telemetry overrides, process locks, browser profiles, caches, installed tools and logs stays local.
-Keep a server's local keys with its deployment. A shared profile name does not coordinate OS locks
-between machines.
+Keep a server's local keys with its deployment. Use one active writer per profile. OS locks only
+coordinate processes on the same machine. When moving a profile, keep the same operating system and
+profile path where possible. Windows and Unix handle case differently, and existing session records
+can contain absolute paths to prompt attachments.
 
 To keep history, enable **Revisions** for the relevant collections in RavenDB Studio and choose retention
 limits. Revisions can retain deleted content and attachment bytes. Updating a binary item can create
