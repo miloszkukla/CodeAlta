@@ -1,0 +1,194 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:n="using:CodeAlta.Desktop.Native"
+        x:Class="CodeAlta.Desktop.Native.AutomationWindow" x:ClassModifier="internal"
+        Title="Automations · CodeAlta" Icon="/Assets/alta.png"
+        Width="1010" Height="730" MinWidth="830" MinHeight="525"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Window.Styles>
+    <Style Selector="ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="10,8" />
+    </Style>
+  </Window.Styles>
+  <Grid ColumnDefinitions="240,*">
+    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0" Background="{StaticResource SurfaceBrush}">
+      <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" Margin="12,16,12,12" RowSpacing="12">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="Automations" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0" />
+          <Button Grid.Column="1" x:Name="Reload" Classes="flat icon" ToolTip.Tip="Reload configuration"
+                  AutomationProperties.Name="Reload configuration" Click="ReloadClick">
+            <Path Classes="line" Data="M21 3 V9 H15 M21 9 A9 9 0 1 0 20 17" />
+          </Button>
+        </Grid>
+        <ListBox Grid.Row="1" x:Name="Entries" Background="Transparent" AutomationProperties.Name="Automations" SelectionChanged="Selected">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="n:AutomationRow">
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Scope}" Classes="muted" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Status}" Foreground="{StaticResource AccentBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <Button Grid.Row="2" x:Name="Add" Click="AddClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Path Classes="line" Data="{StaticResource AddIcon}" />
+            <TextBlock Text="New automation" />
+          </StackPanel>
+        </Button>
+        <Button Grid.Row="3" x:Name="Team" Click="TeamClick" Content="Open shared automation" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+        <Border Grid.Row="4" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="4,12,4,0">
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="Scheduler" TextWrapping="Wrap" Classes="muted" />
+            <Button x:Name="Pause" Click="PauseClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+    <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="8" Margin="20,16">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+        <StackPanel Spacing="4">
+          <TextBlock x:Name="Heading" Text="New automation" FontWeight="SemiBold" FontSize="19" TextTrimming="CharacterEllipsis" />
+          <TextBlock x:Name="Summary" Classes="muted" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Spacing="6" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="Allow" Content="Allow triggers" Click="AllowClick" IsVisible="False" />
+          <Button x:Name="Toggle" Click="ToggleClick" IsVisible="False" />
+          <Button x:Name="RunNow" Content="Run now" Click="RunClick" Classes="accent" IsEnabled="False" />
+        </StackPanel>
+      </Grid>
+      <ScrollViewer Grid.Row="1" MaxHeight="75" x:Name="Issues" IsVisible="False">
+        <SelectableTextBlock x:Name="Problem" Foreground="#F6C67A" TextWrapping="Wrap" />
+      </ScrollViewer>
+      <TabControl Grid.Row="2" x:Name="Pages">
+        <TabItem Header="Task">
+          <ScrollViewer>
+            <StackPanel Spacing="9" Margin="2,6,14,12">
+              <TextBlock Text="Name" />
+              <TextBox x:Name="TaskName" PlaceholderText="Morning review" />
+              <TextBlock Text="Run in" />
+              <ComboBox x:Name="Project" />
+              <CheckBox x:Name="Local" Content="Save in this project's .alta configuration" />
+              <TextBlock Text="Action" />
+              <ComboBox x:Name="ActionKind" />
+              <StackPanel x:Name="PromptFields" Spacing="6">
+                <TextBlock Text="Instructions" />
+                <TextBox x:Name="Prompt" PlaceholderText="Describe what the agent should do each time."
+                         MinHeight="130" MaxHeight="310" TextWrapping="Wrap" AcceptsReturn="True" />
+              </StackPanel>
+              <StackPanel x:Name="ScriptFields" Spacing="6" IsVisible="False">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBox x:Name="Script" PlaceholderText="Library script name" />
+                  <Button Grid.Column="1" Content="Browse scripts" Click="ScriptsClick" />
+                </Grid>
+                <ComboBox x:Name="Library" IsVisible="False" PlaceholderText="Select a script" />
+                <TextBlock Text="Arguments · JSON object" />
+                <TextBox x:Name="Arguments" AcceptsReturn="True" MinHeight="68" TextWrapping="Wrap" FontFamily="{StaticResource CodeFont}" />
+                <CheckBox x:Name="Writes" Content="Allow this direct script to change files and run commands" />
+              </StackPanel>
+              <CheckBox x:Name="Enabled" Content="Enable automatic triggers" />
+              <TextBlock Classes="muted" Text="Automations can always run manually. Add schedules or events in Triggers." TextWrapping="Wrap" />
+              <SelectableTextBlock x:Name="Location" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Header="Triggers">
+          <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10" Margin="2,6,0,2">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <ComboBox x:Name="TriggerType" AutomationProperties.Name="Type of trigger" />
+              <Button Grid.Column="1" x:Name="AddTrigger" Content="Add trigger" Click="AddTriggerClick" />
+            </Grid>
+            <CheckBox Grid.Row="1" x:Name="CatchUp" Content="Catch up on a missed schedule when CodeAlta starts" />
+            <ScrollViewer Grid.Row="2">
+              <StackPanel Margin="0,0,12,12" Spacing="10">
+                <TextBlock x:Name="NoTriggers" Text="Manual runs only. Choose a trigger above to start automatically." Classes="muted" TextWrapping="Wrap" />
+                <StackPanel x:Name="Triggers" Spacing="10" />
+              </StackPanel>
+            </ScrollViewer>
+          </Grid>
+        </TabItem>
+        <TabItem Header="Settings">
+          <ScrollViewer>
+            <StackPanel Spacing="8" Margin="2,6,14,12">
+              <TextBlock Text="SESSION" Classes="label" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="7">
+                <TextBlock Text="Provider" />
+                <TextBlock Grid.Column="1" Text="Model" />
+                <ComboBox Grid.Row="1" x:Name="Provider" />
+                <AutoCompleteBox Grid.Row="1" Grid.Column="1" x:Name="Model" PlaceholderText="Provider default" />
+                <TextBlock Grid.Row="2" Text="Reasoning effort" />
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="Tier" />
+                <ComboBox Grid.Row="3" x:Name="Effort" />
+                <TextBox Grid.Row="3" Grid.Column="1" x:Name="Tier" PlaceholderText="Optional model tier" />
+              </Grid>
+              <TextBlock Text="Agent and session label" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <TextBox x:Name="AgentName" PlaceholderText="Default agent" />
+                <TextBox Grid.Column="1" x:Name="SessionLabel" PlaceholderText="Automation name" />
+              </Grid>
+              <TextBlock Text="Permission mode and sandbox" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <TextBox x:Name="Permission" PlaceholderText="Provider default" />
+                <TextBox Grid.Column="1" x:Name="Sandbox" PlaceholderText="Default profile" />
+              </Grid>
+              <CheckBox x:Name="Review" Content="Review before commit · mixed follows settings" IsThreeState="True" />
+              <CheckBox x:Name="Children" Content="Allow child sessions" />
+              <CheckBox x:Name="Confidential" Content="Private session" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <TextBox x:Name="ContextTokens" PlaceholderText="Context size in tokens" />
+                <CheckBox Grid.Column="1" x:Name="FastMode" IsThreeState="True" Content="Fast mode · mixed follows settings" />
+              </Grid>
+              <TextBlock Text="Notifications and simultaneous runs" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <ComboBox x:Name="Notifications" />
+                <TextBox Grid.Column="1" x:Name="Concurrency" PlaceholderText="1" />
+              </Grid>
+              <Expander Header="Placement and unattended tools" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Space, machine and publishing" />
+                  <TextBox x:Name="Space" PlaceholderText="Space ID or project default" />
+                  <TextBox x:Name="Machine" PlaceholderText="Paired device ID or this computer" />
+                  <TextBox x:Name="Tags" PlaceholderText="Machine pool tags, comma separated" />
+                  <TextBox x:Name="Publish" PlaceholderText="Publish scope" />
+                  <Button Click="PlacementClick" Content="Check pool or publishing scopes" />
+                  <SelectableTextBlock x:Name="PlacementInfo" TextWrapping="Wrap" Classes="muted" />
+                  <TextBlock Text="Autonomy policy · JSON" />
+                  <TextBox x:Name="Policy" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="65" FontFamily="{StaticResource CodeFont}" />
+                  <TextBlock Text="An autonomy policy lets runs use the listed tools without waiting for your approval." TextWrapping="Wrap" Classes="muted" />
+                </StackPanel>
+              </Expander>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Header="Activity">
+          <ScrollViewer>
+            <StackPanel Spacing="10" Margin="2,8,14,12">
+              <Button x:Name="TryTask" Content="Try task without posting its answer" Click="TryClick" />
+              <TextBlock Text="NEXT 24 HOURS" Classes="label" />
+              <TextBlock x:Name="Upcoming" TextWrapping="Wrap" />
+              <TextBlock Text="RECENT RUNS" Classes="label" Margin="0,8,0,0" />
+              <StackPanel x:Name="History" Spacing="8" />
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+      </TabControl>
+      <TextBlock Grid.Row="3" x:Name="Notice" TextWrapping="Wrap" Foreground="#F6C67A" MaxHeight="66" />
+      <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto" Margin="0,4,0,0">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <Button x:Name="Delete" Click="DeleteClick" Content="Delete" Foreground="#FFACAC" />
+          <Button x:Name="Duplicate" Click="DuplicateClick" Content="Duplicate" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+          <Button x:Name="Done" IsCancel="True" Content="Close" />
+          <Button x:Name="Discard" Click="DiscardClick" Content="Discard" />
+          <Button x:Name="Save" Click="SaveClick" Classes="accent" Content="Save" />
+        </StackPanel>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>
