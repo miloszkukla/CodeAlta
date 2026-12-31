@@ -261,6 +261,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
 
         var sessionFiles = ProfileDirectory
             .EnumerateFiles(_layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories)
+            .Where(path => AgentSessionFolderFiles.IsJournal(_layout, path))
             .OrderByDescending(static sessionFile => ProfileFile.GetLastWriteTimeUtc(sessionFile))
             .ThenByDescending(static sessionFile => sessionFile, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -1079,6 +1080,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (!AgentSessionFolderFiles.IsJournal(_layout, sessionFile)) continue;
             if (!string.Equals(
                     Path.GetFileNameWithoutExtension(sessionFile),
                     sessionId,
