@@ -116,6 +116,20 @@ public sealed partial class FileSystemAgentSessionStore
         // A length noted before a write removed a cut last record: the records written since start before it.
         => ReadEventsBeforeAsync(sessionId, path => _journalFile.EndBeforeRemovedRecord(path, noted), cancellationToken);
 
+    // A kept provider resumes with an empty in-memory history. Read just the previous page when a
+    // prediction needs recent context. Exclude events appended by the new attachment.
+    internal Task<IReadOnlyList<AgentEvent>> ReadRecentEventsBeforeAsync(string sessionId, JournalStamp noted, CancellationToken token)
+        => ReadHistoryStreamAsync<IReadOnlyList<AgentEvent>>(sessionId, async (stream, getStamp, cancellationToken) =>
+        {
+            var stamp = getStamp();
+            var end = _journalFile.EndBeforeRemovedRecord(stream.Name, noted);
+            if (end == 0) return [];
+            var cursor = end == stamp.Length ? null : new AgentSessionHistoryCursor(sessionId, stamp.Length, stamp.LastWriteUtcTicks, end);
+            var page = await AgentJournalHistoryReader.ReadTailAsync(stream, sessionId, cursor, getStamp, cancellationToken).ConfigureAwait(false);
+            if (page.TailOmitted) return [];
+            return [.. page.Entries.Select(static item => item.Event)];
+        }, token);
+
     private async Task<IReadOnlyList<AgentEvent>> ReadEventsBeforeAsync(string sessionId, Func<string, long> endOf, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);

@@ -45,11 +45,16 @@ internal sealed class TranscriptPredictionContext : IPredictionContextProvider
         const int charsPerMessage = 2048;
         var transcript = new StringBuilder();
         var humanTurn = false;
+        AgentRunId? humanRun = null;
         foreach (var message in messages)
         {
             var user = message.Kind == AgentContentKind.User;
-            if (user) humanTurn = MemoryTranscriptExtractor.IsHumanUserEvent(message);
-            if (!humanTurn) continue;
+            if (user)
+            {
+                humanRun = message.RunId;
+                humanTurn = MemoryTranscriptExtractor.IsHumanUserEvent(message);
+            }
+            if (!humanTurn || message.RunId != humanRun) continue;
             // Older held Fleet messages predate signed sender provenance. Never promote their
             // attribution or the response to human context, including after a queue is restored.
             if (user && message.Content.StartsWith("[CodeAlta peer-agent message]", StringComparison.Ordinal))
@@ -84,6 +89,7 @@ internal sealed class TranscriptPredictionContext : IPredictionContextProvider
         // The prompt comes after any leading host notes and before attachments. Text attachments and
         // plugin context are also text items, so never concatenate them or fall back to rendered content.
         if (message.Details is not { ValueKind: JsonValueKind.Object } details
+            || details.TryGetProperty("isAttachmentOnly", out var onlyAttachments) && onlyAttachments.ValueKind != JsonValueKind.False
             || !details.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return null;
         foreach (var item in items.EnumerateArray())
         {

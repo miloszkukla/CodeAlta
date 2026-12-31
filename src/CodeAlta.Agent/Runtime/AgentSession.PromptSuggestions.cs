@@ -34,19 +34,25 @@ public sealed partial class AgentSession
     // A completed content event can be a partial answer, or the prompt of a run that subsequently
     // failed. Require the terminal idle record and qualify the entire exchange, including steers.
     internal static IReadOnlyList<AgentContentCompletedEvent> PredictionHistory(IReadOnlyList<AgentEvent> history,
-        AgentRunId runId, bool usesProviderThread = false)
+        AgentRunId runId, bool usesProviderThread = false, IReadOnlyList<AgentEvent>? prefix = null)
     {
-        var start = Math.Max(0, history.Count - 4096);
+        var offset = prefix?.Count ?? 0;
+        var count = offset + history.Count;
+        AgentEvent At(int i) => i < offset ? prefix![i] : history[i - offset];
+        var start = Math.Max(0, count - 4096);
         HashSet<AgentRunId> completed = [];
         HashSet<AgentRunId> excluded = [];
+        HashSet<AgentRunId> unpaired = [];
         // A provider fork cannot omit individual exchanges. If a restricted turn is in its history,
         // skip the fork instead of submitting a modified transcript to another request.
-        for (var i = history.Count - 1; i >= (usesProviderThread ? 0 : start); i--)
+        for (var i = count - 1; i >= (usesProviderThread ? 0 : start); i--)
         {
-            var item = history[i];
+            var item = At(i);
             if (item.RunId is not { } id) continue;
             if (item is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle, IsLocalCommand: false, IsIncompleteTurn: false })
                 completed.Add(id);
+            else if (item is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant, ParentActivityId: null })
+                unpaired.Add(id);
             else if (item is AgentErrorEvent
                 || item is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle }
                 || item is AgentContentCompletedEvent { Kind: AgentContentKind.User, ParentActivityId: null } user
@@ -56,14 +62,20 @@ public sealed partial class AgentSession
                 if (usesProviderThread || id == runId) return [];
                 excluded.Add(id);
             }
+            else if (item is AgentContentCompletedEvent { Kind: AgentContentKind.User, ParentActivityId: null })
+                unpaired.Remove(id);
         }
+
+        // An import can start part-way through an exchange. An earlier human turn cannot authorize
+        // a continuation whose own prompt was outside the read boundary.
+        if (usesProviderThread && unpaired.Count != 0) return [];
 
         List<AgentContentCompletedEvent> messages = [];
         AgentRunId? lastAnswer = null;
-        for (var i = history.Count - 1; i >= start && messages.Count < 12; i--)
+        for (var i = count - 1; i >= start && messages.Count < 12; i--)
         {
-            if (history[i] is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.Assistant,
-                ParentActivityId: null, RunId: { } id } message || !completed.Contains(id) || excluded.Contains(id)
+            if (At(i) is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.Assistant,
+                ParentActivityId: null, RunId: { } id } message || !completed.Contains(id) || excluded.Contains(id) || unpaired.Contains(id)
                 || string.IsNullOrWhiteSpace(message.Content)) continue;
             if (message.Kind == AgentContentKind.Assistant)
             {
@@ -73,6 +85,8 @@ public sealed partial class AgentSession
             else if (id != lastAnswer) continue;
             messages.Add(message);
         }
+        // A message limit can cut off the question of the oldest answer.
+        if (messages.LastOrDefault()?.Kind == AgentContentKind.Assistant) messages.RemoveAt(messages.Count - 1);
         if (messages.FirstOrDefault()?.RunId != runId || !messages.Any(m => m.RunId == runId && m.Kind == AgentContentKind.User)) return [];
         messages.Reverse();
         return messages;
@@ -81,12 +95,15 @@ public sealed partial class AgentSession
     // A previous request may report usage after this turn becomes idle. Only those records
     // are transparent. A durable claim, another turn or a transfer consumes the opportunity.
     internal static AgentSessionUpdateEvent? DeferredTurn(IReadOnlyList<AgentEvent> history)
+        => LastPredictionEvent(history) as AgentSessionUpdateEvent;
+
+    private static AgentEvent? LastPredictionEvent(IReadOnlyList<AgentEvent> history)
     {
         for (var i = history.Count - 1; i >= 0; i--)
         {
             if (history[i] is AgentSessionUpdateEvent
                 { RunId: null, Kind: AgentSessionUpdateKind.UsageUpdated, Usage.IsStandalonePrediction: true }) continue;
-            return history[i] as AgentSessionUpdateEvent;
+            return history[i];
         }
         return null;
     }
@@ -103,8 +120,16 @@ public sealed partial class AgentSession
             if (_disposed || _activeRun is not null || _prediction is not null || _summary.PromptSuggestion is not null
                 || _options.ProviderBoundary?.IsConfidential == true || _state.ProviderBranch is not null
                 || SuggestionStrategy() is not AgentPromptSuggestionStrategy.Separate strategy) return null;
-            AgentSessionUpdateEvent? idle;
-            lock (_historyGate) idle = DeferredTurn(_history);
+            if (strategy.UsesProviderThread && (_turnExecutor is not IAgentProviderThreadSampling sampler
+                || !strategy.CanSampleThread(sampler, _state))) return null;
+
+            // Look behind a fresh attachment only if nothing here has consumed the chance to predict.
+            // A claim is a real event, even though it is not itself a session update.
+            AgentEvent? last;
+            lock (_historyGate) last = LastPredictionEvent(_history);
+            if (last is null && _earlierHistory is { ConversationIncluded: false } earlier)
+                last = LastPredictionEvent(await earlier.LoadAsync(token, recentOnly: true).ConfigureAwait(false));
+            var idle = last as AgentSessionUpdateEvent;
             if (idle is not { Kind: AgentSessionUpdateKind.Idle, RunId: { } runId, DeferredPrediction: { } source }
                 || expectedRun is not null && runId != expectedRun || idle.SessionId != SessionId || idle.ProviderId != ProviderId
                 || source.ProviderTransferEventOffset != _state.ProviderTransferEventOffset) return null;
@@ -131,19 +156,31 @@ public sealed partial class AgentSession
     private void StartPredictionLocked(AgentPromptSuggestionStrategy.Separate strategy, AgentRunId runId, AgentDeferredPrediction source)
     {
         if (strategy.UsesProviderThread && _turnExecutor is not IAgentProviderThreadSampling) return;
-        IReadOnlyList<AgentContentCompletedEvent> messages;
-        lock (_historyGate) messages = PredictionHistory(_history, runId, strategy.UsesProviderThread);
-        if (messages.Count == 0) return;
         OperationUse operation;
         try { operation = EnterOperation(); }
         catch (ObjectDisposedException) { return; }
         var pending = _prediction = new PendingPrediction();
         var input = new AgentPredictionInput(runId, source.Model, _summary.ExecutionDirectory ?? _options.WorkingDirectory ?? string.Empty,
-            _state, messages, source.SessionModel, source.ReportedModel)
+            _state, [], source.SessionModel, source.ReportedModel)
         {
             ThreadSampler = strategy.UsesProviderThread ? _turnExecutor as IAgentProviderThreadSampling : null,
         };
         _ = PredictAsync(pending, operation, strategy, input);
+    }
+
+    private async Task<IReadOnlyList<AgentContentCompletedEvent>> PredictionMessagesAsync(
+        AgentRunId runId, bool usesProviderThread, CancellationToken token)
+    {
+        IReadOnlyList<AgentEvent> prefix = [];
+        if (_earlierHistory is { } earlier && (usesProviderThread || !earlier.ConversationIncluded))
+        {
+            prefix = await earlier.LoadAsync(token, recentOnly: !usesProviderThread).ConfigureAwait(false);
+            if (usesProviderThread && prefix.Count == 0) return [];
+        }
+
+        token.ThrowIfCancellationRequested();
+        lock (_historyGate)
+            return PredictionHistory(_history, runId, usesProviderThread, prefix);
     }
 
     private async Task PredictAsync(PendingPrediction pending, OperationUse operation, AgentPromptSuggestionStrategy.Separate strategy,
@@ -162,7 +199,11 @@ public sealed partial class AgentSession
                     && _options.BuiltInToolRouter?.IsSandboxed != true && _options.ProviderBoundary?.IsConfidential != true
                     && !string.Equals(PermissionMode, "plan", StringComparison.OrdinalIgnoreCase) && SuggestionStrategy() == strategy;
                 if (!IsCurrent()) return;
-                var result = await strategy.PredictAsync(input, IsCurrent, cancellationToken).ConfigureAwait(false);
+                // No I/O under the foreground gate. A provider-owned fork can see the entire thread,
+                // including the part the attachment left with the provider. A transcript only needs a tail.
+                var messages = await PredictionMessagesAsync(runId, strategy.UsesProviderThread, cancellationToken).ConfigureAwait(false);
+                if (messages.Count == 0 || !IsCurrent()) return;
+                var result = await strategy.PredictAsync(input with { Messages = messages }, IsCurrent, cancellationToken).ConfigureAwait(false);
                 async Task PublishAsync()
                 {
                     // The settings or provider registration can change while this completion waits on the actor.

@@ -9,6 +9,10 @@ internal sealed class AgentSessionEarlierHistory
     private readonly Func<CancellationToken, Task<IReadOnlyList<AgentEvent>>> _load;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private IReadOnlyList<AgentEvent>? _events;
+    private IReadOnlyList<AgentEvent>? _recent;
+
+    // A short transcript can read the last page before the resume boundary, leaving the full conversation lazy.
+    internal Func<CancellationToken, Task<IReadOnlyList<AgentEvent>>>? ReadRecentAsync { get; init; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentSessionEarlierHistory"/> class.
@@ -38,9 +42,10 @@ internal sealed class AgentSessionEarlierHistory
     /// Loads the earlier events, or returns them when they were loaded.
     /// </summary>
     /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <param name="recentOnly">Whether a bounded tail of the earlier events is sufficient.</param>
     /// <returns>The events, in journal order.</returns>
     /// <exception cref="OperationCanceledException">The read is canceled.</exception>
-    public async Task<IReadOnlyList<AgentEvent>> LoadAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AgentEvent>> LoadAsync(CancellationToken cancellationToken, bool recentOnly = false)
     {
         if (Volatile.Read(ref _events) is { } loaded)
         {
@@ -55,7 +60,11 @@ internal sealed class AgentSessionEarlierHistory
                 return read;
             }
 
+            if (recentOnly && ReadRecentAsync is { } recent)
+                return _recent ??= await recent(cancellationToken).ConfigureAwait(false);
+
             var events = await _load(cancellationToken).ConfigureAwait(false);
+            _recent = null;
             Volatile.Write(ref _events, events);
             return events;
         }

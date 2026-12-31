@@ -325,7 +325,10 @@ public sealed class AgentRuntime : IAsyncDisposable
         {
             // What this session appends from now on is in its own history: the events before are those of the journal as it is now.
             return ([], new AgentSessionEarlierHistory(
-                token => Store.ReadEventsBeforeAsync(sessionId, noted, token), conversationIncluded: false, durableEventCount: null));
+                token => Store.ReadEventsBeforeAsync(sessionId, noted, token), conversationIncluded: false, durableEventCount: null)
+            {
+                ReadRecentAsync = token => Store.ReadRecentEventsBeforeAsync(sessionId, noted, token),
+            });
         }
 
         if (!string.IsNullOrWhiteSpace(state.CompactionCheckpointEventId))

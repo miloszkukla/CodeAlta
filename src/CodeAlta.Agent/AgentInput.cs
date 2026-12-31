@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CodeAlta.Agent;
 
 /// <summary>
@@ -12,6 +14,10 @@ public sealed record AgentInput(IReadOnlyList<AgentInputItem> Items)
     /// client recognizes its prompt by this identity.
     /// </summary>
     public string? ClientRequestId { get; init; }
+
+    // Owned sends can have no typed text. Their first text item may be an attachment or plugin context.
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool IsAttachmentOnly { get; init; }
 
     /// <summary>
     /// Creates a text-only input.

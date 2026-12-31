@@ -1393,7 +1393,11 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             }
             // The page recognizes the recorded message of its Send by this identity, not by its text, which the
             // references, the attachments and the plugins change.
-            input = input with { ClientRequestId = operation.Request.ClientRequestId };
+            input = input with
+            {
+                ClientRequestId = operation.Request.ClientRequestId,
+                IsAttachmentOnly = string.IsNullOrWhiteSpace(operation.Request.Text),
+            };
             // The mode is the session's until a send chooses another. It is given to the attachment, which keeps running.
             if (selection?.PermissionMode is { } chosen)
             {

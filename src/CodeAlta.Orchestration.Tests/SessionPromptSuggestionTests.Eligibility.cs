@@ -219,12 +219,13 @@ public sealed partial class SessionPromptSuggestionTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ReopeningAnAttachedSessionClaimsTheDeferredReplyBeforeDispatch(bool reattach)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task ReopeningAnAttachedSessionClaimsTheDeferredReplyBeforeDispatch(bool reattach, bool kept)
     {
         using var temp = TempDirectory.Create();
-        var provider = new AnsweringProvider();
+        var provider = kept ? new KeptProvider() : new AnsweringProvider();
         var options = new CatalogOptions { GlobalRoot = temp.GlobalRoot };
         await File.WriteAllTextAsync(options.ConfigPath, """
             [sessions]

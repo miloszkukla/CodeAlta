@@ -614,7 +614,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             AgentJournalHistoryReader.ReadRecordAsync(stream, offset, token), cancellationToken);
 
     private async Task<T> ReadHistoryStreamAsync<T>(string sessionId,
-        Func<Stream, Func<AgentJournalHistoryReader.Stamp>, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
+        Func<FileStream, Func<AgentJournalHistoryReader.Stamp>, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
