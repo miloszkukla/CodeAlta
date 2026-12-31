@@ -31,6 +31,23 @@ public sealed class FleetHeldSendsTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void TheSenderOfAHeldPrompt_SurvivesTheBudgetAndSeatQueues(bool agent)
+    {
+        using var folder = new TestFolder();
+        var path = Path.Combine(folder.Path, "fleet", "held-sends.json");
+        var protection = new CodeAlta.Catalog.Secrets.LocalSecretStore(Path.Combine(folder.Path, "global"));
+        var held = Held("send", DateTimeOffset.UtcNow) with { FromAgent = agent };
+        new FleetHeldSends(path, protection).Add(held);
+        var resumed = new FleetHeldSends(path, protection);
+        var budget = resumed.List().Single();
+        Assert.AreEqual(agent, budget.FromAgent);
+        resumed.Add(budget with { Reason = FleetHeldSend.QueueReason });
+        Assert.AreEqual(agent, new FleetHeldSends(path, protection).List().Single().FromAgent);
+    }
+
+    [TestMethod]
     public void AHeldPromptAndItsTitle_AreNeverKeptInClear_AndReadBackAfterARestart()
     {
         using var folder = new TestFolder();

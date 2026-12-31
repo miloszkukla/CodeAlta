@@ -66,7 +66,7 @@ public sealed partial class OwnedSessionCommandService
     private async Task<SubmittedPrompt> SubmitSteeringPromptAsync(SteerOperation operation)
     {
         var request = operation.Request;
-        if (Plugins is null) return new(request.Text, request.Attachments, request.Images, []);
+        if (Plugins is null || request.Provenance is not null) return new(request.Text, request.Attachments, request.Images, []);
         var token = operation.Execution.Token;
         var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false);
         // A session that is no longer owned is refused by the steering itself.

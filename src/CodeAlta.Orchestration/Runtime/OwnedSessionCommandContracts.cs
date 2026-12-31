@@ -104,6 +104,9 @@ public sealed record OwnedAbortRequest(string ClientRequestId, Guid TargetOperat
 public sealed record OwnedTextSteerRequest(string ClientRequestId, string SessionId, Guid ExpectedRuntimeInstanceId,
     long ExpectedAttachmentGeneration, string ExpectedRunId, string Text)
 {
+    /// <summary>Gets the origin of a steer submitted by another agent. Null for a person.</summary>
+    public string? Provenance { get; init; }
+
     /// <summary>Gets session-owned copies to deliver to this run.</summary>
     public IReadOnlyList<AgentInputItem>? Attachments { get; init; }
 

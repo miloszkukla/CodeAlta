@@ -239,6 +239,7 @@ public sealed class RemoteChildSessionsTests
 
         await WaitForAsync(() => two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Run the iOS tests.", StringComparison.Ordinal)),
             "the prompt to run once the seat is free", token);
+        await AssertAgentPromptAsync(two, childId, "Run the iOS tests.", token);
     }
 
     // A session whose tool calls a guard checks (the run of an automation with autonomy) starts nothing on another machine,
@@ -666,6 +667,9 @@ public sealed class RemoteChildSessionsTests
         if (SessionPermissionModes.Rank(peerMode) >= SessionPermissionModes.Rank(SessionPermissionModes.Bypass)) return;
         var accepted = await client.SendAsync(Send(new FleetAgentFloor(SessionPermissionModes.Bypass, null, null)), Guid.NewGuid().ToString("N"), token);
         Assert.AreEqual("accepted", accepted.Status);
+        await WaitForAsync(() => two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Hello", StringComparison.Ordinal)),
+            "the signed prompt to reach the peer", token);
+        await AssertAgentPromptAsync(two, peer.SessionId, "Hello", token);
     }
 
     // A machine says which parent a delivery is for; this computer delivers it only to the parent it recorded for that child
@@ -965,6 +969,7 @@ public sealed class RemoteChildSessionsTests
 
         await WaitForAsync(() => two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Queued to local peer.", StringComparison.Ordinal)),
             "the queued prompt to run once the seat is free", token);
+        await AssertAgentPromptAsync(two, local.SessionId, "Queued to local peer.", token);
     }
 
     // An agent reads the queue, the status, the turns and the events of its child on another machine, and takes back what it
@@ -1090,6 +1095,15 @@ public sealed class RemoteChildSessionsTests
 
     private static RemoteChildRequest Request(string parentId, string prompt)
         => new(parentId, "test-node") { Prompt = prompt, SpaceId = "default", PermissionMode = SessionPermissionModes.Ask };
+
+    // Predictions and memory both use the sender recorded on the completed prompt, even on a person's session.
+    private static async Task AssertAgentPromptAsync(TwoHosts two, string sessionId, string text, CancellationToken token)
+    {
+        var history = await two.Node.Host.RuntimeService.GetHistoryAsync(sessionId, token);
+        var prompt = history.OfType<AgentContentCompletedEvent>()
+            .Single(item => item.Kind == AgentContentKind.User && item.Content.Contains(text, StringComparison.Ordinal));
+        Assert.AreEqual(AgentPromptProvenance.AgentSession, prompt.Provenance);
+    }
 
     // The text of each of the next turns of a provider, in any session.
     private static System.Collections.Concurrent.ConcurrentQueue<string> RecordPrompts(ScriptedFleetProvider provider, int turns)

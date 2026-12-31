@@ -3987,6 +3987,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             {
                 Input = input with { ClientRequestId = request.ClientRequestId },
                 ExpectedRunId = expectedRun,
+                Provenance = request.Provenance,
                 WithdrawalId = request.ClientRequestId,
                 // The run can hold a steer longer than the command owner keeps its receipt.
                 Withdrawn = discardCopies,

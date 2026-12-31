@@ -28,6 +28,10 @@ internal sealed record FleetHeldSend(string RunId, string SessionId, string Text
     /// <summary>Gets the script operation that waits for this first prompt to settle, including while it waits for a seat.</summary>
     public Guid? ScriptOperationId { get; init; }
 
+    /// <summary>Whether this send came from a signed agent request, including after a budget or seat wait.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FromAgent { get; init; }
+
     /// <summary>Gets the permission mode chosen for this prompt; null keeps the session's mode.</summary>
     public string? PermissionMode { get; init; }
 

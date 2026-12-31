@@ -210,8 +210,8 @@ public sealed partial class FleetNodeService
         {
             var selection = Selection(parameters.Selection, provider.ProviderId.Value, session.AgentPromptId);
             // The first run asks a seat of the machine: it may wait for its turn there, the creation does not.
-            var held = HeldSendOf(retryKey, session.SessionId, prompt, parameters.Title, selection) with { ScriptOperationId = scriptOperation };
-            send = await WithinSeatAsync(session, parameters.Title, held, "agent").ConfigureAwait(false);
+            var held = HeldSendOf(retryKey, session.SessionId, prompt, parameters.Title, selection) with { ScriptOperationId = scriptOperation, FromAgent = true };
+            send = await WithinSeatAsync(session, parameters.Title, held).ConfigureAwait(false);
         }
 
         return new FleetCreateSessionResult(session.SessionId, provider.ProviderId.Value, send) { PermissionMode = permissionMode, Sandbox = sandbox, ScriptOperationId = scriptOperation };

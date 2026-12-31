@@ -116,12 +116,13 @@ public sealed partial class FleetNodeService
     // Sends a prompt once it has a seat of the machine: at once when one is free or its tree holds one already; else it answers
     // that it is queued with its place, kept before it says so (FleetHeldSends, reason queue: a restart takes it again), and is
     // sent when its turn comes. The budgets admitted it before: a send that waits for Continue anyway holds no seat.
-    private async Task<FleetCommandResult> WithinSeatAsync(SessionViewDescriptor session, string? title, FleetHeldSend held, string kind)
+    private async Task<FleetCommandResult> WithinSeatAsync(SessionViewDescriptor session, string? title, FleetHeldSend held)
     {
         var id = held.HoldId;
         if (_seatAdmitted.ContainsKey(id)) return SendSeated(held);
         if (_seatHolds.ContainsKey(id)) return QueuedResult(Seats.Snapshot().Queue.FirstOrDefault(item => item.Id == id)?.Position ?? 1);
         var root = await RootOfAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false);
+        var kind = held.FromAgent || held.ScriptOperationId is not null ? "agent" : "send";
         var ticket = await Seats.RequestAsync(new FleetSeatRequest(id, root, session.SessionId, title ?? session.Title, kind), CancellationToken.None).ConfigureAwait(false);
         if (ticket.IsAdmitted)
         {
@@ -171,7 +172,8 @@ public sealed partial class FleetNodeService
         {
             if (await _host.RuntimeService.TryGetRecoverableSessionAsync(held.SessionId).ConfigureAwait(false) is not { } session)
                 return new FleetCommandResult("unknown_target", Code: "unknown_target");
-            await _host.RuntimeService.QueuePromptAsync(session, held.Text, "queue", null, CancellationToken.None).ConfigureAwait(false);
+            await _host.RuntimeService.QueuePromptAsync(session, held.Text, "queue", held.FromAgent ? AgentSubmitter() : null,
+                [.. (held.Attachments ?? []).Select(static file => file.Input())], CancellationToken.None).ConfigureAwait(false);
             return new FleetCommandResult(FleetSeatStatuses.Queued, Code: "queued_in_session");
         }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException or IOException or UnauthorizedAccessException)

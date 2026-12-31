@@ -73,7 +73,8 @@ public sealed partial class FleetNodeService
         var request = new OwnedTextSendRequest(held.RunId, held.SessionId, held.Text)
         {
             Selection = selection, Attachments = held.Attachments?.Select(static file => file.Input()).ToArray(),
-            Provenance = held.ScriptOperationId is null ? null : CodeAlta.Agent.AgentPromptProvenance.Workflow,
+            Provenance = held.ScriptOperationId is not null ? CodeAlta.Agent.AgentPromptProvenance.Workflow
+                : held.FromAgent ? CodeAlta.Agent.AgentPromptProvenance.AgentSession : null,
         };
         OwnedSessionCommandAdmission admission;
         if (held.ScriptOperationId is { } operation)
@@ -233,7 +234,7 @@ public sealed partial class FleetNodeService
                 }
 
                 // One that waited for a seat was admitted by its budgets already: it asks its seat again, and only that.
-                var result = held.IsQueued ? await WithinSeatAsync(session, held.Title, held, "send").ConfigureAwait(false)
+                var result = held.IsQueued ? await WithinSeatAsync(session, held.Title, held).ConfigureAwait(false)
                     : await WithinBudgetAsync(session, held.Title, held).ConfigureAwait(false);
                 // Nobody waits for this answer: a session at work takes the prompt into its queue rather than lose it.
                 if (result.Status == "busy" && held.ScriptOperationId is null) result = await QueueInSessionAsync(held).ConfigureAwait(false);
@@ -254,11 +255,11 @@ public sealed partial class FleetNodeService
     // holds it (the answer says it waits; the send is made once its owner continues it anyway). A send held is kept before the
     // answer says so: a restart takes it again, and its session waits for a person meanwhile. The run the budgets admit is the
     // one the hold is bound to (the session for the first prompt of a new one), asked again by the same after a restart.
-    private async Task<FleetCommandResult> WithinBudgetAsync(SessionViewDescriptor session, string? title, FleetHeldSend held, string seatKind = "send")
+    private async Task<FleetCommandResult> WithinBudgetAsync(SessionViewDescriptor session, string? title, FleetHeldSend held)
     {
         var runId = held.HoldId;
         // Once the budgets admit it, it asks a seat of the machine: it may wait for its turn there (FleetNodeService.Seats.cs).
-        Func<Task<FleetCommandResult>> send = () => WithinSeatAsync(session, title, held, seatKind);
+        Func<Task<FleetCommandResult>> send = () => WithinSeatAsync(session, title, held);
         if (_options.AdmitBudget is not { } admit || _budgetAdmitted.ContainsKey(runId)) return await send().ConfigureAwait(false);
         if (_budgetHolds.ContainsKey(runId)) return new FleetCommandResult(FleetBudgetCommandStatuses.Held, Code: FleetBudgetCommandStatuses.Held);
         var project = session.ProjectRef is { Length: > 0 } projectId ? await _host.ProjectCatalog.GetByIdAsync(projectId).ConfigureAwait(false) : null;

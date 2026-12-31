@@ -322,9 +322,12 @@ public sealed partial class FleetNodeService
             var files = await AttachmentsAsync(call.Caller.DeviceId, session, parameters.AttachmentIds, null, CancellationToken.None).ConfigureAwait(false);
             Work.Record(session.SessionId, policySpace, "agent", _options.TimeProvider.GetUtcNow());
             // Budgets first, then a seat of the machine, as any work of another machine: it may wait for its turn.
-            return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null) with { Attachments = files }, "agent").ConfigureAwait(false);
+            return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null) with { Attachments = files, FromAgent = true }).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
+
+    // A remote actor is not a local parent. Preserve the signed sender's role without routing to a local session.
+    private AltaActorProvenance AgentSubmitter() => new() { Kind = "agent", CreatedAt = _options.TimeProvider.GetUtcNow() };
 
     private async Task<FleetQueueResult> QueueAsync(FleetNodeCall call, FleetQueueParams parameters, CancellationToken cancellationToken)
     {
@@ -341,7 +344,7 @@ public sealed partial class FleetNodeService
                 parameters.Selection, parameters.AttachmentIds, CancellationToken.None).ConfigureAwait(false);
             var files = await AttachmentsAsync(call.Caller.DeviceId, session, parameters.AttachmentIds, null, CancellationToken.None).ConfigureAwait(false);
             Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
-            var item = await _host.RuntimeService.QueuePromptAsync(session, text, "queue", null, [.. files.Select(static file => file.Input())], CancellationToken.None).ConfigureAwait(false);
+            var item = await _host.RuntimeService.QueuePromptAsync(session, text, "queue", AgentSubmitter(), [.. files.Select(static file => file.Input())], CancellationToken.None).ConfigureAwait(false);
             return new FleetQueueResult("queued", item.QueueItemId);
         }).ConfigureAwait(false);
     }
@@ -507,7 +510,10 @@ public sealed partial class FleetNodeService
     private async Task<FleetCommandResult> AdmitSteerAsync(string device, string retryKey, string sessionId, FleetSteerParams parameters,
         string text, CancellationToken token)
     {
-        var request = new OwnedTextSteerRequest(retryKey, sessionId, parameters.RuntimeInstanceId, parameters.AttachmentGeneration, parameters.RunId, text);
+        var request = new OwnedTextSteerRequest(retryKey, sessionId, parameters.RuntimeInstanceId, parameters.AttachmentGeneration, parameters.RunId, text)
+        {
+            Provenance = parameters.Agent is null ? null : AgentPromptProvenance.AgentSession,
+        };
         if (parameters.AttachmentIds is { Count: > 0 })
         {
             var session = await RequireSessionAsync(sessionId, token).ConfigureAwait(false);
