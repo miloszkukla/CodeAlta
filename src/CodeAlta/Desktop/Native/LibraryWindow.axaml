@@ -1,0 +1,37 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:n="using:CodeAlta.Desktop.Native" x:Class="CodeAlta.Desktop.Native.LibraryWindow"
+        x:ClassModifier="internal" Width="980" Height="680" MinWidth="720" MinHeight="480" WindowStartupLocation="CenterOwner">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="18" RowSpacing="14">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <TextBlock Name="Heading" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="20" TextTrimming="CharacterEllipsis" />
+      <Button Grid.Column="1" Name="Refresh" Content="Refresh" />
+      <Button Grid.Column="2" Content="Close" IsCancel="True" Name="Dismiss" />
+    </Grid>
+    <Grid Grid.Row="1" ColumnDefinitions="310,*" ColumnSpacing="14">
+      <Grid RowDefinitions="Auto,*" RowSpacing="9">
+        <TextBox Name="Query" PlaceholderText="Filter" AutomationProperties.Name="Filter" />
+        <ListBox Grid.Row="1" Name="Rows" Background="{StaticResource SurfaceBrush}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="n:LibraryEntry">
+              <StackPanel Spacing="4" Margin="2,6" ToolTip.Tip="{Binding Title}">
+                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding Subtitle}" Classes="muted" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Grid>
+      <Border Classes="panel" Grid.Column="1" Padding="16">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
+          <TextBlock Name="ItemTitle" FontSize="17" FontWeight="SemiBold" MaxLines="3" TextWrapping="Wrap" />
+          <ScrollViewer Grid.Row="1" Name="Detail" HorizontalScrollBarVisibility="Disabled" />
+          <WrapPanel Grid.Row="2" Name="Actions" />
+        </Grid>
+      </Border>
+    </Grid>
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
+      <SelectableTextBlock Name="Notice" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="3" Foreground="{StaticResource MutedBrush}" />
+      <WrapPanel Name="Commands" Grid.Column="1" />
+    </Grid>
+  </Grid>
+</Window>
