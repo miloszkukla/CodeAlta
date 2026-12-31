@@ -11,6 +11,9 @@ import { TimelineEmphasisProvider } from "./timelineEmphasis/useTimelineEmphasis
 import { createRoot } from "react-dom/client";
 import { monaco } from "./monaco/monacoEnvironment";
 import { OwnedSessionPanel } from "./OwnedSessionPanel";
+import { SpeechContext } from "./speech/speech";
+import { createFixtureHost, createFixtureMicrophone } from "./speech/speechFixture";
+import { useSpeechInstall } from "./speech/useSpeechInstall";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { PromptTriggerDelayContext } from "./promptPicker";
 import { SkillChoicesContext, type SkillChoices } from "./skillMentions";
@@ -274,5 +277,13 @@ const references = (window as Window & { fixtureReferences?: boolean }).fixtureR
 const shell = (hidden = false) => createElement(TimelineEmphasisProvider, null, createElement("div", { id: "workspace-shell", className: "ide-shell" },
   hidden ? createElement(ProjectReferenceContext.Provider, { value: references }, createElement(OwnedSessionPanel, { ...props, headless: true, active: false, observing: false }))
     : createElement(Workspace)));
+function DictatingComposer({ send }: { send: string }) {
+  const [host] = useState(() => createFixtureHost({ installed: ["parakeet-tdt-0.6b-v3"], send }));
+  const [microphone] = useState(() => createFixtureMicrophone());
+  const speech = useSpeechInstall(host.api, host.epoch, "en", { microphones: microphone.microphones });
+  Object.assign(window, { fixtureSpeech: { host, microphone } });
+  return createElement(SpeechContext.Provider, { value: speech }, shell());
+}
 const app = createRoot(document.getElementById("app")!);
-app.render(shell());
+const speechMode = (window as Window & { fixtureSpeechMode?: string }).fixtureSpeechMode;
+app.render(speechMode ? createElement(DictatingComposer, { send: speechMode }) : shell());

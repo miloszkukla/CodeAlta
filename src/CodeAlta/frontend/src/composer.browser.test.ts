@@ -19,6 +19,8 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
+  ...["manual", "on_stop"].map(dictation => ({ name: `prompt suggestions yield to dictation (${dictation})`, mac: false, permission: false,
+    outside: false, removed: false, options: false, prediction: true, dictation })),
   { name: "a prompt suggestion is editable and one Enter never sends it", mac: false, permission: false, outside: false, removed: false, options: false, prediction: true },
   { name: "quoting a selection inserts a Markdown blockquote into the prompt with the caret below it", mac: false, permission: false, outside: false, removed: false, options: false, quote: true },
   { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
@@ -38,7 +40,7 @@ const scenarios = [
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
   { name: "Monaco prompt handles fast / rollover, position-0 /+space, #+space and configurable trigger delay", mac: false, permission: false, outside: false, removed: false, options: false, popups: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false, prediction = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false, prediction = false, dictation = "" } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -59,6 +61,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       } }] });
     await writeFile(join(root, "style.css"), readFileSync(new URL("../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8")
       + readFileSync(new URL("./style.css", import.meta.url), "utf8") + readFileSync(new URL("./sideQuestion/sideQuestion.css", import.meta.url), "utf8")
+      + readFileSync(new URL("./speech/speech.css", import.meta.url), "utf8")
       + readFileSync(new URL("./timelineEmphasis/timelineEmphasis.css", import.meta.url), "utf8") + readFileSync(new URL("./shellCommands/shellCommands.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
     const policy = audio ? JSON.parse(await readFile(new URL("../../neoastra.json", import.meta.url), "utf8")).assets.csp : null;
@@ -138,6 +141,8 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await command("Page.addScriptToEvaluateOnNewDocument", { source: `${emulatePlatformScript(mac)}
       window.promptText=()=>(document.querySelector('#session-prompt .view-lines')?.textContent??'').replaceAll('\\u00a0',' ');
       ${prediction ? "window.fixtureSuggestion='run the tests';" : ""}
+      ${dictation ? `window.fixtureSpeechMode=${JSON.stringify(dictation)};
+        localStorage.setItem("codealta.desktop.speech.microphone.v1",JSON.stringify({device:null,confirmed:true}));` : ""}
       ${side ? "localStorage.setItem('codealta.desktop.timeline.emphasis.v1',JSON.stringify({enabled:true,types:{prompt:{dim:true,opacity:50,hoverOpacity:50},answer:{dim:true,opacity:60,hoverOpacity:60}}}));" : ""}
       ${permission ? "window.fixturePermission={effort:'max',mode:null,status:'ok',calls:[]};" : ""}
       ${outside ? "window.fixtureOutsideSpace=true;" : ""}
@@ -155,6 +160,26 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
 
     if (prediction) {
       const shown = "document.querySelector('#session-prompt')?.getAttribute('aria-description') === 'run the tests'";
+      if (dictation) {
+        const mic = "document.querySelector('#dictate-prompt')";
+        assert.equal(await wait(`${shown} && ${mic}?.dataset.speech === 'idle'`), true);
+        await evaluate(`${mic}.click()`);
+        assert.equal(await wait(`${mic}?.dataset.speech === 'recording'`), true);
+        await evaluate("fixtureSpeech.microphone.speak();fixtureSpeech.host.hear('', 'please review');fixtureSpeech.host.state.dictations.at(-1).finalText='Please review the changes.'");
+        assert.equal(await wait("document.querySelector('#session-prompt').hasAttribute('data-interim')"), true);
+        assert.equal(await evaluate(shown), false);
+        for (const [name, virtual] of [["Tab", 9], ["ArrowRight", 39]] as const) {
+          await evaluate("document.querySelector('#session-prompt').focus()");
+          await key(name, name, virtual);
+          assert.equal(await evaluate("fixture.promptModel().getValue()"), "");
+        }
+        await evaluate("document.querySelector('#session-prompt').focus()");
+        await enter();
+        assert.equal(await wait(`fixture.sendCalls.length === 1 && ${mic}?.dataset.speech === 'idle'`), true);
+        assert.deepEqual(await sends(), ["Please review the changes."]);
+        assert.deepEqual(exceptions, []);
+        return;
+      }
       for (const [name, virtual] of [["Tab", 9], ["ArrowRight", 39], ["Enter", 13]] as const) {
         assert.equal(await wait(shown), true);
         await evaluate("document.querySelector('#session-prompt').focus()");

@@ -95,6 +95,7 @@ import { OpenRunContext } from "./workflows/openRun";
 
 // Sent prompts of this window, for Alt+Up / Alt+Down in the prompt editor.
 const promptHistory = createPromptHistory();
+const noSpeechSubscription = () => () => {};
 // What the model list holds while the choices of the session are not known.
 const noModels: readonly { id: string; name: string }[] = [];
 
@@ -258,6 +259,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // then (the dictated text changed the prompt, and `inputRevision` with it).
   const speech = useContext(SpeechContext);
   const speechOwner = `session:${sessionId}`;
+  const dictating = () => speech?.getState().dictation.owner === speechOwner;
+  const ownsDictation = useSyncExternalStore(speech?.subscribe ?? noSpeechSubscription, dictating);
   type SendActions = { submit: (queuePrompt?: boolean) => void; steerFromComposer: () => void };
   const sendActions = useRef<SendActions | null>(null);
   const sendWaits = useRef(false);
@@ -621,7 +624,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     void runtimeScope.current?.refresh(true);
   };
   const suggestion = shownPromptSuggestion(observedSuggestion,
-    { text, images: images.length, busy: composerBusy || compacting || !!pending || expanded, answered: answeredSuggestion });
+    { text, images: images.length, busy: composerBusy || compacting || !!pending || expanded || ownsDictation, answered: answeredSuggestion });
   const setRemoteControl = useCallback(async (enabled: boolean) => {
     if (!capability.canMutate()) return "unavailable";
     const result = await sessions.setRemoteControl({ expectedEpoch: epoch, sessionId, enabled }, { timeoutMilliseconds: 90_000 });
@@ -1847,7 +1850,7 @@ ${value}` : value);
           event.preventDefault(); event.stopPropagation();
           return;
         }
-        if (!shell.mode && suggestion && !promptInput.current?.value && !event.defaultPrevented && takesPromptSuggestion(event.nativeEvent)) {
+        if (!shell.mode && suggestion && !dictating() && !promptInput.current?.value && !event.defaultPrevented && takesPromptSuggestion(event.nativeEvent)) {
           event.preventDefault(); event.stopPropagation();
           editText(suggestion);
           // The prompt goes on after what was taken.
