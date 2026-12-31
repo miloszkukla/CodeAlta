@@ -573,6 +573,7 @@ public sealed class PluginModelProviderTypes
         {
             IsDefault = settings.IsDefault,
             IsEnabled = settings.IsEnabled,
+            NativeSessionProtocol = contribution.NativeSessionProtocol?.Invoke(settings),
             DefaultModelId = settings.DefaultModelId,
             DefaultReasoningEffort = settings.DefaultReasoningEffort,
             DefaultContextSize = settings.DefaultContextSize,

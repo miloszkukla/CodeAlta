@@ -467,6 +467,9 @@ public sealed record PluginModelProviderContribution
     /// </summary>
     public ModelOrder ModelOrder { get; init; }
 
+    /// <summary>Identifies the native session protocol for a configuration, if any, before starting its runtime.</summary>
+    public Func<PluginProviderSettings, string?>? NativeSessionProtocol { get; init; }
+
     /// <summary>Creates the runtime of a provider.</summary>
     public required Func<PluginModelProviderContext, IAgentModelProviderRuntime> CreateRuntime { get; init; }
 
