@@ -17,6 +17,20 @@ public static partial class CodexMethods
     public const string ThreadResume = "thread/resume";
     /// <summary><c>thread/fork</c>.</summary>
     public const string ThreadFork = "thread/fork";
+    /// <summary><c>thread/read</c>.</summary>
+    public const string ThreadRead = "thread/read";
+    /// <summary><c>thread/list</c>.</summary>
+    public const string ThreadList = "thread/list";
+    /// <summary><c>thread/inject_items</c>.</summary>
+    public const string ThreadInjectItems = "thread/inject_items";
+    /// <summary><c>thread/turns/list</c>.</summary>
+    public const string ThreadTurnsList = "thread/turns/list";
+    /// <summary><c>thread/items/list</c>.</summary>
+    public const string ThreadItemsList = "thread/items/list";
+    /// <summary><c>thread/backgroundTerminals/list</c>.</summary>
+    public const string ThreadBackgroundTerminalsList = "thread/backgroundTerminals/list";
+    /// <summary><c>thread/backgroundTerminals/terminate</c>.</summary>
+    public const string ThreadBackgroundTerminalsTerminate = "thread/backgroundTerminals/terminate";
     /// <summary><c>thread/unsubscribe</c>.</summary>
     public const string ThreadUnsubscribe = "thread/unsubscribe";
     /// <summary><c>thread/compact/start</c>.</summary>
@@ -55,6 +69,8 @@ public static partial class CodexMethods
     public const string TurnCompleted = "turn/completed";
     /// <summary><c>turn/plan/updated</c>.</summary>
     public const string TurnPlanUpdated = "turn/plan/updated";
+    /// <summary><c>turn/diff/updated</c>.</summary>
+    public const string TurnDiffUpdated = "turn/diff/updated";
     /// <summary><c>item/started</c>.</summary>
     public const string ItemStarted = "item/started";
     /// <summary><c>item/completed</c>.</summary>
@@ -65,8 +81,12 @@ public static partial class CodexMethods
     public const string ItemPlanDelta = "item/plan/delta";
     /// <summary><c>item/commandExecution/outputDelta</c>.</summary>
     public const string ItemCommandExecutionOutputDelta = "item/commandExecution/outputDelta";
+    /// <summary><c>item/commandExecution/terminalInteraction</c>.</summary>
+    public const string ItemCommandExecutionTerminalInteraction = "item/commandExecution/terminalInteraction";
     /// <summary><c>item/fileChange/outputDelta</c>.</summary>
     public const string ItemFileChangeOutputDelta = "item/fileChange/outputDelta";
+    /// <summary><c>item/fileChange/patchUpdated</c>.</summary>
+    public const string ItemFileChangePatchUpdated = "item/fileChange/patchUpdated";
     /// <summary><c>item/reasoning/summaryTextDelta</c>.</summary>
     public const string ItemReasoningSummaryTextDelta = "item/reasoning/summaryTextDelta";
     /// <summary><c>item/reasoning/summaryPartAdded</c>.</summary>
@@ -99,6 +119,8 @@ public static partial class CodexMethods
     public const string ItemFileChangeRequestApproval = "item/fileChange/requestApproval";
     /// <summary><c>item/permissions/requestApproval</c>.</summary>
     public const string ItemPermissionsRequestApproval = "item/permissions/requestApproval";
+    /// <summary><c>item/tool/call</c>.</summary>
+    public const string ItemToolCall = "item/tool/call";
     /// <summary><c>item/tool/requestUserInput</c>.</summary>
     public const string ItemToolRequestUserInput = "item/tool/requestUserInput";
     /// <summary><c>mcpServer/elicitation/request</c>.</summary>
@@ -117,12 +139,15 @@ public static partial class CodexMethods
         "turn/started" => parameters.Deserialize(CodexProtocolJsonContext.Default.TurnStartedNotification),
         "turn/completed" => parameters.Deserialize(CodexProtocolJsonContext.Default.TurnCompletedNotification),
         "turn/plan/updated" => parameters.Deserialize(CodexProtocolJsonContext.Default.TurnPlanUpdatedNotification),
+        "turn/diff/updated" => parameters.Deserialize(CodexProtocolJsonContext.Default.TurnDiffUpdatedNotification),
         "item/started" => parameters.Deserialize(CodexProtocolJsonContext.Default.ItemStartedNotification),
         "item/completed" => parameters.Deserialize(CodexProtocolJsonContext.Default.ItemCompletedNotification),
         "item/agentMessage/delta" => parameters.Deserialize(CodexProtocolJsonContext.Default.AgentMessageDeltaNotification),
         "item/plan/delta" => parameters.Deserialize(CodexProtocolJsonContext.Default.PlanDeltaNotification),
         "item/commandExecution/outputDelta" => parameters.Deserialize(CodexProtocolJsonContext.Default.CommandExecutionOutputDeltaNotification),
+        "item/commandExecution/terminalInteraction" => parameters.Deserialize(CodexProtocolJsonContext.Default.TerminalInteractionNotification),
         "item/fileChange/outputDelta" => parameters.Deserialize(CodexProtocolJsonContext.Default.FileChangeOutputDeltaNotification),
+        "item/fileChange/patchUpdated" => parameters.Deserialize(CodexProtocolJsonContext.Default.FileChangePatchUpdatedNotification),
         "item/reasoning/summaryTextDelta" => parameters.Deserialize(CodexProtocolJsonContext.Default.ReasoningSummaryTextDeltaNotification),
         "item/reasoning/summaryPartAdded" => parameters.Deserialize(CodexProtocolJsonContext.Default.ReasoningSummaryPartAddedNotification),
         "item/reasoning/textDelta" => parameters.Deserialize(CodexProtocolJsonContext.Default.ReasoningTextDeltaNotification),
@@ -146,6 +171,7 @@ public static partial class CodexMethods
         "item/commandExecution/requestApproval" => parameters.Deserialize(CodexProtocolJsonContext.Default.CommandExecutionRequestApprovalParams),
         "item/fileChange/requestApproval" => parameters.Deserialize(CodexProtocolJsonContext.Default.FileChangeRequestApprovalParams),
         "item/permissions/requestApproval" => parameters.Deserialize(CodexProtocolJsonContext.Default.PermissionsRequestApprovalParams),
+        "item/tool/call" => parameters.Deserialize(CodexProtocolJsonContext.Default.DynamicToolCallParams),
         "item/tool/requestUserInput" => parameters.Deserialize(CodexProtocolJsonContext.Default.ToolRequestUserInputParams),
         "mcpServer/elicitation/request" => parameters.Deserialize(CodexProtocolJsonContext.Default.McpServerElicitationRequestParams),
         _ => null,

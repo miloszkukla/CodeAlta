@@ -32,6 +32,48 @@ public sealed partial class CodexAppServerClient
     public Task<ThreadForkResponse> ThreadForkAsync(ThreadForkParams parameters, CancellationToken cancellationToken = default)
         => SendRequestAsync("thread/fork", parameters, CodexProtocolJsonContext.Default.ThreadForkParams, CodexProtocolJsonContext.Default.ThreadForkResponse, cancellationToken);
 
+    /// <summary>Sends <c>thread/read</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadReadResponse> ThreadReadAsync(ThreadReadParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/read", parameters, CodexProtocolJsonContext.Default.ThreadReadParams, CodexProtocolJsonContext.Default.ThreadReadResponse, cancellationToken);
+
+    /// <summary>Sends <c>thread/list</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadListResponse> ThreadListAsync(ThreadListParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/list", parameters, CodexProtocolJsonContext.Default.ThreadListParams, CodexProtocolJsonContext.Default.ThreadListResponse, cancellationToken);
+
+    /// <summary>Sends <c>thread/inject_items</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadInjectItemsResponse> ThreadInjectItemsAsync(ThreadInjectItemsParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/inject_items", parameters, CodexProtocolJsonContext.Default.ThreadInjectItemsParams, CodexProtocolJsonContext.Default.ThreadInjectItemsResponse, cancellationToken);
+
+    /// <summary>Sends <c>thread/turns/list</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadTurnsListResponse> ThreadTurnsListAsync(ThreadTurnsListParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/turns/list", parameters, CodexProtocolJsonContext.Default.ThreadTurnsListParams, CodexProtocolJsonContext.Default.ThreadTurnsListResponse, cancellationToken);
+
+    /// <summary>Sends <c>thread/items/list</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadItemsListResponse> ThreadItemsListAsync(ThreadItemsListParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/items/list", parameters, CodexProtocolJsonContext.Default.ThreadItemsListParams, CodexProtocolJsonContext.Default.ThreadItemsListResponse, cancellationToken);
+
+    /// <summary>Sends <c>thread/backgroundTerminals/list</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadBackgroundTerminalsListResponse> ThreadBackgroundTerminalsListAsync(ThreadBackgroundTerminalsListParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/backgroundTerminals/list", parameters, CodexProtocolJsonContext.Default.ThreadBackgroundTerminalsListParams, CodexProtocolJsonContext.Default.ThreadBackgroundTerminalsListResponse, cancellationToken);
+
+    /// <summary>Sends <c>thread/backgroundTerminals/terminate</c>.</summary>
+    /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
+    /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>
+    public Task<ThreadBackgroundTerminalsTerminateResponse> ThreadBackgroundTerminalsTerminateAsync(ThreadBackgroundTerminalsTerminateParams parameters, CancellationToken cancellationToken = default)
+        => SendRequestAsync("thread/backgroundTerminals/terminate", parameters, CodexProtocolJsonContext.Default.ThreadBackgroundTerminalsTerminateParams, CodexProtocolJsonContext.Default.ThreadBackgroundTerminalsTerminateResponse, cancellationToken);
+
     /// <summary>Sends <c>thread/unsubscribe</c>.</summary>
     /// <exception cref="CodexJsonRpcException">The server answered with an error.</exception>
     /// <exception cref="CodexConnectionClosedException">The server stopped before it answered.</exception>

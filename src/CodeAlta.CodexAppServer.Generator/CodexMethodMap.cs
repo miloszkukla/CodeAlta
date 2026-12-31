@@ -21,6 +21,8 @@ internal sealed class CodexMethodMap
 
     public required IReadOnlyList<CodexMethod> ServerRequests { get; init; }
 
+    public CodexExperimentalSchema? Experimental { get; init; }
+
     /// <summary>Gets every type the methods name: the roots of the generated types.</summary>
     public IReadOnlyCollection<string> RootTypes
         => [.. Requests.Concat(Notifications).Concat(ServerRequests)
@@ -31,8 +33,9 @@ internal sealed class CodexMethodMap
     /// <summary>Loads the map and resolves its parameter types in the schema.</summary>
     /// <param name="mapPath">The path of <c>codex-app-server-methods.json</c>.</param>
     /// <param name="schemaDirectory">The folder of the schema.</param>
+    /// <param name="experimentalDirectory">The matching experimental export, if used by the method map.</param>
     /// <exception cref="InvalidOperationException">A method is not in the schema.</exception>
-    public static CodexMethodMap Load(string mapPath, string schemaDirectory)
+    public static CodexMethodMap Load(string mapPath, string schemaDirectory, string? experimentalDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mapPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaDirectory);
@@ -40,6 +43,20 @@ internal sealed class CodexMethodMap
         var clientRequests = ReadParams(Path.Combine(schemaDirectory, "ClientRequest.json"));
         var notifications = ReadParams(Path.Combine(schemaDirectory, "ServerNotification.json"));
         var serverRequests = ReadParams(Path.Combine(schemaDirectory, "ServerRequest.json"));
+        CodexExperimentalSchema? experimental = null;
+        if (map.RootElement.TryGetProperty("experimentalProperties", out var properties))
+        {
+            if (string.IsNullOrWhiteSpace(experimentalDirectory))
+            {
+                throw new InvalidOperationException("This method map needs --experimental-schema-dir <dir>. Run the matching codex app-server generate-json-schema --experimental --out <dir> first.");
+            }
+
+            experimental = new CodexExperimentalSchema(experimentalDirectory, properties.Clone());
+            foreach (var (method, parameters) in ReadParams(Path.Combine(experimentalDirectory, "ClientRequest.json")))
+            {
+                clientRequests.TryAdd(method, parameters);
+            }
+        }
 
         var requests = new List<CodexMethod>();
         foreach (var entry in map.RootElement.GetProperty("requests").EnumerateObject())
@@ -59,7 +76,7 @@ internal sealed class CodexMethodMap
             asked.Add(Resolve(entry.Name, entry.Value.GetString(), serverRequests, "ServerRequest.json"));
         }
 
-        return new CodexMethodMap { Requests = requests, Notifications = notified, ServerRequests = asked };
+        return new CodexMethodMap { Requests = requests, Notifications = notified, ServerRequests = asked, Experimental = experimental };
     }
 
     private static CodexMethod Resolve(string method, string? resultType, IReadOnlyDictionary<string, (string? Type, bool Optional)> known, string listName)

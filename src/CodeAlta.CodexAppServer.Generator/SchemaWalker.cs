@@ -41,14 +41,19 @@ public static class SchemaWalker
     /// <param name="roots">
     /// The definitions to keep with all the definitions they reach, or <see langword="null"/> to keep every definition.
     /// </param>
-    public static async Task<List<TypeDef>> LoadDefinitionsAsync(
+    public static Task<List<TypeDef>> LoadDefinitionsAsync(
         string schemaFilePath, string rootNamespace, IReadOnlyCollection<string>? roots = null)
+        => LoadDefinitionsAsync(schemaFilePath, rootNamespace, roots, null);
+
+    internal static async Task<List<TypeDef>> LoadDefinitionsAsync(
+        string schemaFilePath, string rootNamespace, IReadOnlyCollection<string>? roots, CodexExperimentalSchema? experimental)
     {
         // Pre-process: merge supplemental fragments, fix boolean schemas, and hoist nested namespaces
         var jsonText = await File.ReadAllTextAsync(schemaFilePath);
         var node = JsonNode.Parse(jsonText) as JsonObject
             ?? throw new InvalidOperationException($"Schema root in '{schemaFilePath}' must be a JSON object.");
         MergeSupplementalSchemas(node, schemaFilePath);
+        experimental?.MergeInto(EnsureDefinitionsObject(node));
         ReplaceBooleanSchemas(node);
 
         // Detect and hoist nested namespace definitions
@@ -172,7 +177,7 @@ public static class SchemaWalker
         }
     }
 
-    private static void MergeSupplementalSchemas(JsonObject schemaRoot, string schemaFilePath)
+    internal static void MergeSupplementalSchemas(JsonObject schemaRoot, string schemaFilePath)
     {
         ArgumentNullException.ThrowIfNull(schemaRoot);
         ArgumentNullException.ThrowIfNull(schemaFilePath);

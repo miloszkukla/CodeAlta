@@ -8,12 +8,14 @@ namespace CodeAlta.CodexAppServer.Generator;
 /// <param name="CodexRepositoryDirectory">A clone of <c>openai/codex</c>, read at <paramref name="SourceRef"/>; or <see langword="null"/>.</param>
 /// <param name="SourceRef">The tag of the pinned release, such as <c>rust-v0.165.0</c>; or <see langword="null"/>.</param>
 /// <param name="SchemaDirectory">A folder of schema files to read as it is, instead of a repository; or <see langword="null"/>.</param>
+/// <param name="ExperimentalSchemaDirectory">An export of the same version with experimental features enabled, when the map needs it.</param>
 /// <param name="OutputDirectory">The folder of the generated files, or <see langword="null"/> for <c>src/CodeAlta.CodexAppServer/generated</c>.</param>
 /// <param name="MethodsFile">The method map, or <see langword="null"/> for the one of the generator.</param>
 internal sealed record GeneratorCliOptions(
     string? CodexRepositoryDirectory,
     string? SourceRef,
     string? SchemaDirectory,
+    string? ExperimentalSchemaDirectory,
     string? OutputDirectory,
     string? MethodsFile)
 {
@@ -46,6 +48,7 @@ internal sealed record GeneratorCliOptions(
             { "codex-repo-dir=", "A clone of openai/codex {DIR}: its schema is read at --source-ref, without a checkout", value => state.Repository = value },
             { "source-ref=", "The {TAG} of the pinned Codex release, such as rust-v0.165.0", value => state.SourceRef = value },
             { "schema-dir=", "A {DIR} of schema files to read as it is, instead of a repository", value => state.SchemaDirectory = value },
+            { "experimental-schema-dir=", "Add selected fields and methods from the matching CLI's app-server generate-json-schema --experimental --out {DIR}", value => state.ExperimentalSchemaDirectory = value },
             { "o|output=", "The output {DIR} (default: src/CodeAlta.CodexAppServer/generated)", value => state.Output = value },
             { "methods=", "The method map {FILE} (default: the generator's codex-app-server-methods.json)", value => state.Methods = value },
             new HelpOption(),
@@ -77,7 +80,7 @@ internal sealed record GeneratorCliOptions(
             return false;
         }
 
-        options = new GeneratorCliOptions(state.Repository, state.SourceRef, state.SchemaDirectory, state.Output, state.Methods);
+        options = new GeneratorCliOptions(state.Repository, state.SourceRef, state.SchemaDirectory, state.ExperimentalSchemaDirectory, state.Output, state.Methods);
         error = null;
         return true;
     }
@@ -89,6 +92,8 @@ internal sealed record GeneratorCliOptions(
         public string? SourceRef { get; set; }
 
         public string? SchemaDirectory { get; set; }
+
+        public string? ExperimentalSchemaDirectory { get; set; }
 
         public string? Output { get; set; }
 

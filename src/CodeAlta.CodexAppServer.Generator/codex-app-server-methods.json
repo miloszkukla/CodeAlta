@@ -1,10 +1,23 @@
 {
   "$comment": "The part of the Codex app-server protocol CodeAlta uses: the generator emits these methods and the types they reach, nothing else. Requests and server requests name their response type; the parameters come from the schema.",
+  "experimentalProperties": {
+    "ThreadStartParams": ["dynamicTools"],
+    "ThreadListParams": ["ancestorThreadId"],
+    "Thread": ["canAcceptDirectInput"],
+    "CommandExecutionRequestApprovalParams": ["additionalPermissions", "availableDecisions"]
+  },
   "requests": {
     "initialize": "InitializeResponse",
     "thread/start": "ThreadStartResponse",
     "thread/resume": "ThreadResumeResponse",
     "thread/fork": "ThreadForkResponse",
+    "thread/read": "ThreadReadResponse",
+    "thread/list": "ThreadListResponse",
+    "thread/inject_items": "ThreadInjectItemsResponse",
+    "thread/turns/list": "ThreadTurnsListResponse",
+    "thread/items/list": "ThreadItemsListResponse",
+    "thread/backgroundTerminals/list": "ThreadBackgroundTerminalsListResponse",
+    "thread/backgroundTerminals/terminate": "ThreadBackgroundTerminalsTerminateResponse",
     "thread/unsubscribe": "ThreadUnsubscribeResponse",
     "thread/compact/start": "ThreadCompactStartResponse",
     "turn/start": "TurnStartResponse",
@@ -26,12 +39,15 @@
     "turn/started",
     "turn/completed",
     "turn/plan/updated",
+    "turn/diff/updated",
     "item/started",
     "item/completed",
     "item/agentMessage/delta",
     "item/plan/delta",
     "item/commandExecution/outputDelta",
+    "item/commandExecution/terminalInteraction",
     "item/fileChange/outputDelta",
+    "item/fileChange/patchUpdated",
     "item/reasoning/summaryTextDelta",
     "item/reasoning/summaryPartAdded",
     "item/reasoning/textDelta",
@@ -50,6 +66,7 @@
     "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalResponse",
     "item/fileChange/requestApproval": "FileChangeRequestApprovalResponse",
     "item/permissions/requestApproval": "PermissionsRequestApprovalResponse",
+    "item/tool/call": "DynamicToolCallContentItems",
     "item/tool/requestUserInput": "ToolRequestUserInputResponse",
     "mcpServer/elicitation/request": "McpServerElicitationRequestResponse"
   }

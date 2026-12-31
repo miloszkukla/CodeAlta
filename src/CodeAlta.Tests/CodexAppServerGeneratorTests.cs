@@ -22,6 +22,40 @@ public sealed class CodexAppServerGeneratorTests
     }
 
     [TestMethod]
+    public async Task ExperimentalExport_AddsSelectedFieldsAndMethodsWithoutReplacingStableTypes()
+    {
+        using var temp = TestTempDirectory.Create();
+        var (schema, map) = WriteSchema(temp.Path);
+        var export = Directory.CreateDirectory(Path.Combine(temp.Path, "export")).FullName;
+        var json = JsonNode.Parse(File.ReadAllText(map))!;
+        json["experimentalProperties"] = new JsonObject { ["DoParams"] = new JsonArray("tools") };
+        json["requests"]!["x/list"] = "ListResponse";
+        File.WriteAllText(map, json.ToJsonString());
+
+        var missing = Assert.ThrowsExactly<InvalidOperationException>(() => CodexMethodMap.Load(map, schema));
+        StringAssert.Contains(missing.Message, "--experimental-schema-dir");
+        File.WriteAllText(Path.Combine(export, "ClientRequest.json"), MessageList("ClientRequest", ("x/list", Ref("ListParams"))).ToJsonString());
+        File.WriteAllText(Path.Combine(export, "codex_app_server_protocol.v2.schemas.json"), """
+            {"definitions":{
+                "DoParams":{"properties":{"tools":{"$ref":"#/definitions/Tool"},"extra":{"type":"boolean"}}},
+                "Item":{"type":"string"},
+                "Tool":{"type":"object"},
+                "ListParams":{"type":"object"},
+                "ListResponse":{"type":"object"}
+            }}
+            """);
+
+        var methods = CodexMethodMap.Load(map, schema, export);
+        var definitions = await SchemaWalker.LoadDefinitionsAsync(Path.Combine(schema, "codex_app_server_protocol.v2.schemas.json"),
+            "Test.Protocol", methods.RootTypes, methods.Experimental);
+        var types = definitions.ToDictionary(static item => item.Name, static item => item.Schema);
+        CollectionAssert.IsSubsetOf(new[] { "ListParams", "ListResponse", "Tool" }, types.Keys.ToArray());
+        Assert.IsTrue(types["DoParams"].Properties.ContainsKey("tools"));
+        Assert.IsFalse(types["DoParams"].Properties.ContainsKey("extra"));
+        Assert.AreEqual(3, types["Item"].OneOf.Count, "Reading history still gives the stable variants.");
+    }
+
+    [TestMethod]
     public async Task Generator_EmitsTolerantEnumsAndUnions()
     {
         using var temp = TestTempDirectory.Create();

@@ -27,8 +27,8 @@ static async ValueTask<int> ExecuteAsync(GeneratorCliOptions options)
         Terminal.WriteLine($"Output:    {outputDirectory}");
         Terminal.WriteLine();
 
-        var map = CodexMethodMap.Load(methodsFile, source.SchemaDirectory);
-        var definitions = await SchemaWalker.LoadDefinitionsAsync(bundle, GeneratorCliOptions.ProtocolNamespace, map.RootTypes).ConfigureAwait(false);
+        var map = CodexMethodMap.Load(methodsFile, source.SchemaDirectory, options.ExperimentalSchemaDirectory);
+        var definitions = await SchemaWalker.LoadDefinitionsAsync(bundle, GeneratorCliOptions.ProtocolNamespace, map.RootTypes, map.Experimental).ConfigureAwait(false);
         Terminal.WriteLine($"{map.Requests.Count} requests, {map.Notifications.Count} notifications, {map.ServerRequests.Count} server requests: {definitions.Count} types.");
 
         var emitter = new CSharpEmitter(definitions, GeneratorCliOptions.ProtocolNamespace);

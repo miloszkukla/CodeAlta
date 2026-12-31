@@ -71,9 +71,11 @@ Check each upstream release before bumping; read release notes for protocol, CLI
    ```sh
    git -C C:\code\codex fetch --tags origin
    ```
-3. Regenerate protocol bindings:
+3. Use the matching version of the Codex CLI to export the experimental fields and methods, then regenerate the protocol bindings from both schemas. Use a fresh folder outside the repository for the export.
    ```sh
-   dotnet run --project src/CodeAlta.CodexAppServer.Generator/CodeAlta.CodexAppServer.Generator.csproj -c <Config> -- --codex-repo-dir C:\code\codex --source-ref rust-v<ver> --output src/CodeAlta.CodexAppServer/generated
+   codex --version
+   codex app-server generate-json-schema --experimental --out <schema-dir>
+   dotnet run --project src/CodeAlta.CodexAppServer.Generator/CodeAlta.CodexAppServer.Generator.csproj -c <Config> -- --codex-repo-dir C:\code\codex --source-ref rust-v<ver> --experimental-schema-dir <schema-dir> --output src/CodeAlta.CodexAppServer/generated
    ```
    Remember to `git add` any newly created `.gen.cs` files under `src/CodeAlta.CodexAppServer/generated/Protocol/`.
 4. Update `src/CodeAlta.CodexAppServer/CodexPinnedRelease.cs` with the new version and all **6** platform package sizes & SHA-256 digests from `gh release view rust-v<ver> -R openai/codex --json assets`.

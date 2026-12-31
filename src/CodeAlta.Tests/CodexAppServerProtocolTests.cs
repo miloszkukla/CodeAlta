@@ -60,6 +60,112 @@ public sealed class CodexAppServerProtocolTests
         Assert.AreEqual("live", json["config"]!["web_search"]!.GetValue<string>());
         Assert.IsFalse(json.ContainsKey("baseInstructions"), "CodeAlta adds to the prompt of Codex and never replaces it.");
         Assert.IsFalse(json.ContainsKey("model"));
+        Assert.IsFalse(json.ContainsKey("dynamicTools"));
+    }
+
+    [TestMethod]
+    public void CommandApprovals_ExposeRequestedGrantsAndAllowedDecisions()
+    {
+        var parameters = Parse("""
+            {
+                "threadId":"t","turnId":"u","itemId":"i","startedAtMs":1,
+                "additionalPermissions":{"network":{"enabled":true}},
+                "availableDecisions":["accept","cancel"]
+            }
+            """);
+        var approval = (CommandExecutionRequestApprovalParams)CodexMethods.ParseServerRequest(CodexMethods.ItemCommandExecutionRequestApproval, parameters)!;
+        Assert.AreEqual(true, approval.AdditionalPermissions?.Network?.Enabled);
+        Assert.IsInstanceOfType<CommandExecutionApprovalDecision.Accept>(approval.AvailableDecisions![0]);
+        Assert.IsInstanceOfType<CommandExecutionApprovalDecision.Cancel>(approval.AvailableDecisions[1]);
+    }
+
+    [TestMethod]
+    public async Task DynamicTools_RegisterTheNamespaceAndReplyWithContentItems()
+    {
+        var start = new ThreadStartParams
+        {
+            DynamicTools =
+            [
+                new DynamicToolSpec.NamespaceDynamicToolSpec
+                {
+                    Name = "codealta",
+                    Description = "CodeAlta tools",
+                    Tools = [new DynamicToolNamespaceTool { Type = "function", Name = "alta", Description = "Run a script", InputSchema = Parse("""{"type":"object"}""") }],
+                },
+            ],
+        };
+        var registration = JsonSerializer.SerializeToElement(start, CodexProtocolJsonContext.Default.ThreadStartParams).GetProperty("dynamicTools")[0];
+        Assert.AreEqual("namespace", registration.GetProperty("type").GetString());
+        Assert.AreEqual("function", registration.GetProperty("tools")[0].GetProperty("type").GetString());
+
+        await using var peer = new RawPeer();
+        var received = new TaskCompletionSource<CodexServerMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = await peer.ConnectAsync(message => received.TrySetResult(message));
+        await peer.WriteAsync("""
+            {"id":42,"method":"item/tool/call","params":{"threadId":"t","turnId":"u","callId":"c","namespace":"codealta","tool":"alta","arguments":{"script":"1+1"}}}
+            """);
+        var message = await received.Task.WithinAsync(TestTime.Seconds(10));
+        var call = (DynamicToolCallParams)CodexMethods.ParseServerRequest(message.Method, message.Params)!;
+        Assert.AreEqual("codealta", call.Namespace);
+        Assert.AreEqual("1+1", call.Arguments.GetProperty("script").GetString());
+        await client.RespondAsync(message.RequestId!.Value, new DynamicToolCallContentItems
+        {
+            Success = true,
+            ContentItems = [new DynamicToolCallOutputContentItem.InputTextDynamicToolCallOutputContentItem { Text = "2" }],
+        }, CodexProtocolJsonContext.Default.DynamicToolCallContentItems);
+        var answer = await peer.ReadAsync();
+        Assert.AreEqual(42, answer["id"]!.GetValue<int>());
+        Assert.AreEqual("inputText", answer["result"]!["contentItems"]![0]!["type"]!.GetValue<string>());
+        Assert.AreEqual("2", answer["result"]!["contentItems"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [TestMethod]
+    public async Task History_PreservesTheCursorAndTypedItemsForChildThreads()
+    {
+        await using var peer = new RawPeer();
+        await using var client = await peer.ConnectAsync();
+        var listing = client.ThreadListAsync(new ThreadListParams { AncestorThreadId = "root" });
+        var request = await peer.ReadAsync();
+        Assert.AreEqual("root", request["params"]!["ancestorThreadId"]!.GetValue<string>());
+        await peer.WriteAsync($$$"""{"id":{{{request["id"]}}},"result":{"data":[{"id":"child","parentThreadId":"root","canAcceptDirectInput":false}]}}""");
+        var child = (await listing).Data.Single();
+        Assert.AreEqual(false, child.CanAcceptDirectInput);
+
+        var reading = client.ThreadItemsListAsync(new ThreadItemsListParams
+        {
+            ThreadId = child.Id,
+            Cursor = new ThreadItemsListCursor.StringValue { Value = "page-2" },
+        });
+        request = await peer.ReadAsync();
+        Assert.AreEqual("thread/items/list", request["method"]!.GetValue<string>());
+        Assert.AreEqual("page-2", request["params"]!["cursor"]!.GetValue<string>());
+        await peer.WriteAsync($$$$"""
+            {"id":{{{{request["id"]}}}},"result":{"nextCursor":"page-3","data":[{"turnId":"turn","item":{"type":"userMessage","id":"i","clientId":"sent","content":[]}}]}}
+            """);
+        var page = await reading;
+        Assert.AreEqual("page-3", page.NextCursor);
+        Assert.AreEqual("sent", ((ThreadItem.UserMessageThreadItem)page.Data.Single().Item).ClientId);
+    }
+
+    [TestMethod]
+    public async Task BackgroundTerminals_TargetTheListedProcessInItsThread()
+    {
+        await using var peer = new RawPeer();
+        await using var client = await peer.ConnectAsync();
+        var listing = client.ThreadBackgroundTerminalsListAsync(new ThreadBackgroundTerminalsListParams { ThreadId = "t" });
+        var request = await peer.ReadAsync();
+        Assert.AreEqual("thread/backgroundTerminals/list", request["method"]!.GetValue<string>());
+        await peer.WriteAsync($$$"""
+            {"id":{{{request["id"]}}},"result":{"data":[{"itemId":"i","processId":"p","cwd":"/work","command":"build"}]}}
+            """);
+        var process = (await listing).Data.Single();
+        var stopping = client.ThreadBackgroundTerminalsTerminateAsync(new ThreadBackgroundTerminalsTerminateParams { ThreadId = "t", ProcessId = process.ProcessId });
+        request = await peer.ReadAsync();
+        Assert.AreEqual("thread/backgroundTerminals/terminate", request["method"]!.GetValue<string>());
+        Assert.AreEqual("t", request["params"]!["threadId"]!.GetValue<string>());
+        Assert.AreEqual("p", request["params"]!["processId"]!.GetValue<string>());
+        await peer.WriteAsync($$$"""{"id":{{{request["id"]}}},"result":{"terminated":true}}""");
+        Assert.IsTrue((await stopping).Terminated);
     }
 
     [TestMethod]

@@ -21,6 +21,8 @@ public sealed partial record ThreadStartParams
     public string? Cwd { get; set; }
     [JsonPropertyName("developerInstructions")]
     public string? DeveloperInstructions { get; set; }
+    [JsonPropertyName("dynamicTools")]
+    public List<DynamicToolSpec>? DynamicTools { get; set; }
     [JsonPropertyName("ephemeral")]
     public bool? Ephemeral { get; set; }
     [JsonPropertyName("model")]

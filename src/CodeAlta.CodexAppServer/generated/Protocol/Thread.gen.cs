@@ -53,6 +53,9 @@ public sealed partial record Thread
     /// <summary>Optional role (agent_role) assigned to an AgentControl-spawned sub-agent.</summary>
     [JsonPropertyName("agentRole")]
     public string? AgentRole { get; set; }
+    /// <summary>Whether the app server accepts direct turn input for this loaded thread. `None` means the capability is unavailable, such as for an unloaded stored thread.</summary>
+    [JsonPropertyName("canAcceptDirectInput")]
+    public bool? CanAcceptDirectInput { get; set; }
     /// <summary>Source thread id when this thread was created by forking another thread.</summary>
     [JsonPropertyName("forkedFromId")]
     public string? ForkedFromId { get; set; }
