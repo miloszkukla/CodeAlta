@@ -21,6 +21,7 @@ internal sealed partial class ArtifactWindow : Window
     private readonly NativeProject _project = null!;
     private readonly string _epoch = "";
     private readonly ArtifactsService _rpc = null!;
+    private readonly DesktopArtifactViews _views = null!;
     private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private IReadOnlyList<ArtifactCatalogItem> _items = [];
     private ArtifactViewOpened? _view;
@@ -32,11 +33,12 @@ internal sealed partial class ArtifactWindow : Window
 
     public ArtifactWindow() => InitializeComponent();
 
-    internal ArtifactWindow(CodeAltaHost host, NativeProject project, string epoch, AltaCommandDispatcher commands) : this()
+    internal ArtifactWindow(CodeAltaHost host, NativeProject project, string epoch, AltaCommandDispatcher commands, Func<string, Task>? preview = null) : this()
     {
         (_host, _project, _epoch) = (host, project, epoch);
         var secret = new Lazy<byte[]>(() => ArtifactOriginSecret.LoadOrCreate(host.CatalogOptions.GlobalRoot));
-        _rpc = new ArtifactsService(host.Artifacts, host.ArtifactPlaces, new DesktopArtifactViews(() => secret.Value), epoch, browser: host.ArtifactBrowser)
+        _views = new DesktopArtifactViews(() => secret.Value);
+        _rpc = new ArtifactsService(host.Artifacts, host.ArtifactPlaces, _views, epoch, browser: host.ArtifactBrowser)
         {
             Projects = host.ProjectCatalog,
             Fonts = host.ArtifactFonts,
@@ -93,13 +95,9 @@ internal sealed partial class ArtifactWindow : Window
                 _ = RunAsync(SaveAsync);
             }
         };
-        Browse.Click += (_, _) => _ = RunAsync(async () =>
-        {
-            if (_view is null) return;
-            var response = await _rpc.BrowseAsync(new(_epoch, _view.Token), CancellationToken.None);
-            if (response.Url is null || !DesktopLinks.Open(response.Url))
-                throw new InvalidOperationException($"Could not open this artifact in the browser ({response.Status}).");
-        });
+        OpenHere.IsVisible = preview is not null;
+        OpenHere.Click += (_, _) => _ = RunAsync(() => BrowseAsync(preview));
+        Browse.Click += (_, _) => _ = RunAsync(() => BrowseAsync(null));
         Export.Click += (_, _) => _ = RunAsync(ExportAsync);
         Closing += (_, e) =>
         {
@@ -170,7 +168,7 @@ internal sealed partial class ArtifactWindow : Window
         _dirty = value;
         Save.IsEnabled = value && !Editor.IsReadOnly;
         Export.IsEnabled = !value && Formats.SelectedIndex >= 0;
-        Browse.IsEnabled = !value && _view?.FromOutside != true;
+        OpenHere.IsEnabled = Browse.IsEnabled = !value && _view?.FromOutside != true;
         Rename.IsEnabled = _canEdit && !value;
         foreach (var button in Actions.Children.OfType<Button>()) button.IsEnabled = !value;
         Message.Text = value ? "Unsaved changes · Save before using artifact operations, opening in the browser or exporting."
@@ -307,6 +305,16 @@ internal sealed partial class ArtifactWindow : Window
             });
             return file?.TryGetLocalPath();
         });
+
+    private async Task BrowseAsync(Func<string, Task>? preview)
+    {
+        if (_dirty || _view is not { } view || view.FromOutside == true) return;
+        var response = await _rpc.BrowseAsync(new(_epoch, view.Token), CancellationToken.None);
+        if (response.Status != "ok" || response.Url is not { } url)
+            throw new InvalidOperationException($"Could not open this artifact ({response.Status}).");
+        if (preview is not null) await preview(url);
+        else if (!DesktopLinks.Open(url)) throw new InvalidOperationException("The system browser could not be opened.");
+    }
 
     private async Task ExportAsync()
     {

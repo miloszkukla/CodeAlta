@@ -32,14 +32,15 @@
       <TextBlock Text="Open a folder or create a page, a slide deck, a graphic or a design system in this project." Classes="muted" TextWrapping="Wrap" />
     </StackPanel>
     <Grid Grid.Column="1" x:Name="Workspace" IsVisible="False" RowDefinitions="Auto,Auto,Auto,*" Margin="18,14" RowSpacing="12">
-      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
         <StackPanel>
           <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
           <TextBlock x:Name="Location" Classes="muted" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
-        <Button Grid.Column="1" x:Name="Browse" Content="Open in browser" VerticalAlignment="Center"/>
-        <ComboBox Grid.Column="2" x:Name="Formats" Width="140" VerticalAlignment="Center"/>
-        <Button Grid.Column="3" x:Name="Export" Content="Export…" VerticalAlignment="Center"/>
+        <Button Grid.Column="1" x:Name="OpenHere" Content="Open here" IsVisible="False" VerticalAlignment="Center"/>
+        <Button Grid.Column="2" x:Name="Browse" Content="Open in browser" VerticalAlignment="Center"/>
+        <ComboBox Grid.Column="3" x:Name="Formats" Width="140" VerticalAlignment="Center"/>
+        <Button Grid.Column="4" x:Name="Export" Content="Export…" VerticalAlignment="Center"/>
       </Grid>
       <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
         <ComboBox x:Name="Sources" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"/>

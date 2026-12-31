@@ -7,13 +7,12 @@ using Avalonia.Media;
 using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Plugin.DesignSystem;
-using CodeAlta.Plugin.Slides.Compile;
 
 namespace CodeAlta.Desktop.Native;
 
 internal sealed partial class ArtifactWindow
 {
-    private sealed record Part(string Key, string Label)
+    private sealed record Part(string Key, string Label, string? Layout = null, bool Skipped = false, string? Notes = null)
     {
         public override string ToString() => Label;
     }
@@ -56,7 +55,10 @@ internal sealed partial class ArtifactWindow
             foreach (var slide in deck.Output!.Value.GetProperty("slides").EnumerateArray())
             {
                 var id = slide.GetProperty("id").GetString()!;
-                _parts.Add(new(id, $"{_parts.Count + 1}   {slide.GetProperty("title").GetString() ?? id}"));
+                var skipped = slide.GetProperty("skipped").GetBoolean();
+                var label = $"{_parts.Count + 1}   {(skipped ? "[Hidden] " : "")}{slide.GetProperty("title").GetString() ?? id}";
+                _parts.Add(new(id, label, slide.GetProperty("layout").GetString(), skipped,
+                    slide.TryGetProperty("notesMarkdown", out var notes) ? notes.GetString() : null));
             }
         }
         else
@@ -178,8 +180,12 @@ internal sealed partial class ArtifactWindow
                 Editor.IsReadOnly ? null : updated =>
                 {
                     if (Editor.Text != text) return;
-                    Editor.Text = updated;
-                    Render();
+                    // Preserve canvas selection and its local history through visual edits.
+                    _binding = true;
+                    try { Editor.Text = updated; }
+                    finally { _binding = false; }
+                    text = Editor.Text ?? "";
+                    SetDirty(text != _saved);
                 });
         }
         catch (Exception ex) { Preview.Content = new TextBlock { Text = ex.Message, TextWrapping = TextWrapping.Wrap }; }
@@ -245,30 +251,6 @@ internal sealed partial class ArtifactWindow
         var button = new Button { Content = label, Margin = new Thickness(0, 0, 6, 4) };
         button.Click += (_, _) => _ = RunAsync(command);
         Actions.Children.Add(button);
-    }
-
-    private void SlideTools(Part part)
-    {
-        var index = _parts.IndexOf(part);
-        async Task EditAsync(string operation, JsonObject input)
-        {
-            var result = await OperateAsync(operation, input);
-            var active = operation switch
-            {
-                "insert-slide" => result.Output?.GetProperty("slideId").GetString(),
-                "duplicate-slides" => result.Output?.GetProperty("createdIds")[0].GetString(),
-                _ => part.Key,
-            };
-            await OpenAsync(_view!.Folder, active);
-        }
-
-        AddAction("+ Slide", () => EditAsync("insert-slide", new() { ["after"] = part.Key, ["title"] = "New slide" }));
-        AddAction("Duplicate", () => EditAsync("duplicate-slides", new() { ["ids"] = new JsonArray(part.Key) }));
-        if (index > 0) AddAction("Earlier", () => EditAsync("move-slides", new() { ["ids"] = new JsonArray(part.Key), ["before"] = _parts[index - 1].Key }));
-        if (index + 1 < _parts.Count) AddAction("Later", () => EditAsync("move-slides", new() { ["ids"] = new JsonArray(part.Key), ["before"] = _parts.ElementAtOrDefault(index + 2)?.Key }));
-        var layout = new ComboBox { ItemsSource = SlideLayoutRecipes.AllIds, SelectedIndex = 0, Margin = new Thickness(0, 0, 6, 4) };
-        Actions.Children.Add(layout);
-        AddAction("Apply layout", () => EditAsync("change-layout", new() { ["slideId"] = part.Key, ["layout"] = layout.SelectedItem as string }));
     }
 
     private void ColorTools(string folder, string resolvedTokens)
