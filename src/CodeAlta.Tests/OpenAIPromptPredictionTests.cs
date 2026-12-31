@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.OpenAI;
-using CodeAlta.Agent.OpenAI.Codex;
 using CodeAlta.Agent.Runtime;
 
 namespace CodeAlta.Tests;
@@ -13,58 +12,41 @@ namespace CodeAlta.Tests;
 public sealed class OpenAIPromptPredictionTests
 {
     [TestMethod]
-    [DataRow(null, false)]
-    [DataRow("{}", false)]
-    [DataRow("""{"flagged":false,"blocked":false}""", false)]
-    [DataRow("""{"blocked":true}""", true)]
-    [DataRow("""{"prompt":{"a":{"outputs":[{"results":[{"_modapi_scores":{"risk":1}}]}]}}}""", false)]
-    [DataRow("""{"prompt":{"a":{"outputs":[{"results":[{},{"labels":["review"]}]}]}}}""", true)]
-    [DataRow("""{"generation":{"a":{"outputs":[{"results":[{"blocked":true}]}]}}}""", true)]
-    [DataRow("""{"generation":{"a":{"outputs":[{"results":[{"labels":false}]}]}}}""", true)]
-    [DataRow("""{"prompt":{"a":{"outputs":[{"results":[{"_modapi_scores":{"risk":"invalid"}}]}]}}}""", true)]
-    [DataRow("""{"flagged":true,"flagged":false}""", true)]
-    [DataRow("""{"prompt":{}""", true)]
-    [DataRow("""{"prompt":[]}""", true)]
-    [DataRow("null", true)]
-    public void PredictionModeration_DefaultUsesLabelsAndFlagsWithoutGuessingScoreThresholds(string? metadata, bool blocked)
-        => Assert.AreEqual(blocked, OpenAIPromptPredictionModerationPolicy.Default.Suppresses(metadata));
-
-    [TestMethod]
-    public void PredictionModeration_TruncatedMetadataSuppressesWithoutPersistingItsContents()
-    {
-        var data = JsonSerializer.Serialize(new { metadata = new { openai_chatgpt_moderation_metadata = new
-        {
-            description = new string('x', 5000), flagged = true,
-        } } });
-        foreach (var body in new[] { data, data[..256] })
-        {
-            var parsed = CodexProtocolEventParser.Parse(CodexProtocolTransport.Http, BinaryData.FromString(body), "response.metadata");
-            Assert.IsTrue(OpenAIPromptPredictionModerationPolicy.Default.Suppresses(parsed.Metadata.TurnModeration));
-            Assert.DoesNotContain("description", JsonSerializer.Serialize(parsed.Metadata));
-        }
-    }
-
-    [TestMethod]
     [DataRow("content_filter", "")]
     [DataRow("content_filter", "partial")]
     [DataRow("length", "")]
     [DataRow("length", "partial")]
     [DataRow("stop", "")]
+    [DataRow("stop", "   ")]
     public async Task Chat_EmptyOrFilteredTerminalKeepsTheUsageWithoutAnotherRequest(string finish, string content)
     {
         using var handler = new Stub(Chat(finish, content));
         var response = await PredictAsync(handler, responses: false);
-        AssertSuppressed(handler, response);
+        AssertOnlyUsage(handler, response);
     }
 
     [TestMethod]
-    [DataRow("content_filter")]
-    [DataRow("max_output_tokens")]
-    public async Task Responses_IncompleteTerminalKeepsTheUsageAndDiscardsPartialText(string reason)
+    [DataRow("incomplete", "content_filter")]
+    [DataRow("incomplete", "max_output_tokens")]
+    [DataRow("failed", null)]
+    public async Task Responses_UnsuccessfulTerminalKeepsTheUsageAndDiscardsPartialText(string status, string? reason)
     {
-        using var handler = new Stub(Responses("incomplete", reason));
+        using var handler = new Stub(Responses(status, reason));
         var response = await PredictAsync(handler, responses: true);
-        AssertSuppressed(handler, response);
+        AssertOnlyUsage(handler, response);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Prediction_NonTextTerminalKeepsUsageWithoutAnotherRequest(bool responses)
+    {
+        var stream = responses
+            ? Responses("completed", null).Replace("""{"type":"output_text","text":"answer","annotations":[]}""",
+                """{"type":"refusal","refusal":"No."}""", StringComparison.Ordinal)
+            : Chat("stop", "No.").Replace("\"content\"", "\"refusal\"", StringComparison.Ordinal);
+        using var handler = new Stub(stream);
+        AssertOnlyUsage(handler, await PredictAsync(handler, responses));
     }
 
     [TestMethod]
@@ -87,17 +69,15 @@ public sealed class OpenAIPromptPredictionTests
         using var handler = new Stub(responses ? Responses("completed", null) : Chat("stop", "answer"));
         var response = await PredictAsync(handler, responses, official);
         Assert.AreEqual(1, handler.Requests);
-        Assert.IsFalse(response.SuppressPromptPrediction);
         Assert.AreEqual("answer", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
         using var body = JsonDocument.Parse(handler.Body);
         Assert.AreEqual(official, body.RootElement.TryGetProperty("service_tier", out var tier));
         if (official) Assert.AreEqual("default", tier.GetString());
     }
 
-    private static void AssertSuppressed(Stub handler, AgentTurnResponse response)
+    private static void AssertOnlyUsage(Stub handler, AgentTurnResponse response)
     {
         Assert.AreEqual(1, handler.Requests);
-        Assert.IsTrue(response.SuppressPromptPrediction);
         Assert.IsEmpty(response.AssistantMessage.Parts);
         Assert.AreEqual(12L, response.Usage?.LastOperation?.InputTokens);
         Assert.AreEqual(512L, response.Usage?.LastOperation?.OutputTokens);

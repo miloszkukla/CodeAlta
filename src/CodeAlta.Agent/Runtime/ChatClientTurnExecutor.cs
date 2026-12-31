@@ -217,7 +217,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                         updates.Any(static update => update.Contents.Any(static content => content is UsageContent)))
                     {
                         // A broken stream can already have reported billable tokens. Never send the prompt again.
-                        return SuppressedPrediction(CreateUsage(request, updates.ToChatResponse(), requestStartedAt));
+                        return UsageOnlyResponse(CreateUsage(request, updates.ToChatResponse(), requestStartedAt));
                     }
                     catch (Exception exception) when (!request.IsPromptPrediction && !replayRefused && updates.Count == 0 &&
                                                       !cancellationToken.IsCancellationRequested &&
@@ -268,11 +268,11 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                     }, cancellationToken).ConfigureAwait(false);
                 }
 
-                // Even valid JSON is not a prediction when the provider cut off or filtered the reply.
+                // Only a completed text response can supply a prediction. Keep any reported usage.
                 if (request.IsPromptPrediction && (response.FinishReason != ChatFinishReason.Stop ||
                     response.Messages.Any(static message => message.Contents.Any(static content => content is FunctionCallContent)) ||
                     !response.Messages.Any(static message => message.Role == ChatRole.Assistant && !string.IsNullOrWhiteSpace(message.Text))))
-                    return SuppressedPrediction(CreateUsage(request, response, requestStartedAt));
+                    return UsageOnlyResponse(CreateUsage(request, response, requestStartedAt));
 
                 // A response stopped by the content filter (a refusal of the model) fails the turn: what it wrote
                 // before is not an answer, and is not kept.
@@ -322,11 +322,10 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
         }
     }
 
-    private static AgentTurnResponse SuppressedPrediction(AgentSessionUsage? usage)
+    private static AgentTurnResponse UsageOnlyResponse(AgentSessionUsage? usage)
         => new()
         {
             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
-            SuppressPromptPrediction = true,
             Usage = usage,
         };
 

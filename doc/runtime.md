@@ -309,10 +309,8 @@ no strategy. An attached session picks up changes on its next run.
   Model exclusions cover the session, a one-turn override, the reported foreground model and the prediction model.
   `IPredictionContextProvider` extracts typed user text and completed answers for the source run and recent history.
   It reapplies the current secret masker before truncation and checks the outgoing transcript after the provider wait.
-  A provider refusal cuts off the exchange and earlier history even after a restart. Codex moderation uses separate
-  prompt and generation labels. Embedders can set label lists and inclusive prompt score thresholds through
-  `OpenAIPromptPredictionModerationPolicy`. The default blocks flagged, blocked, labeled or malformed data.
-  `IPredictionSafetyPolicy` checks source metadata and screens the parsed result before publication.
+  A separate response must contain a JSON object with a single-line suggestion or an explicit null.
+  Accepting a suggestion fills an editable draft. Sending the draft takes a separate action.
 
 `StandalonePromptPrediction` calls `AgentHub.AskPromptPredictionAsync` on the same provider. The hub limits predictions
 to four at a time and also takes the provider's ordinary request slot. The request has a new identity, no continuation,

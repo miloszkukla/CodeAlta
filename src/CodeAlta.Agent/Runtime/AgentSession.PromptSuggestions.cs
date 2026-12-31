@@ -32,14 +32,12 @@ public sealed partial class AgentSession
     }
 
     // Take completed messages only. The host applies the current secret masker again at dispatch.
-    // Refusals form a boundary even after restart, including a refusal that had no visible text.
     internal static IReadOnlyList<AgentContentCompletedEvent> PredictionHistory(IReadOnlyList<AgentEvent> history, AgentRunId runId)
     {
         List<AgentContentCompletedEvent> messages = [];
         var haveAnswer = false;
         for (var i = history.Count - 1; i >= Math.Max(0, history.Count - 4096) && messages.Count < 12; i--)
         {
-            if (history[i] is AgentSessionUpdateEvent { PredictionBlocked: true }) break;
             if (history[i] is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.Assistant,
                 ParentActivityId: null } message || string.IsNullOrWhiteSpace(message.Content)) continue;
             // Keep the final answer per turn, so tool progress cannot displace the question.

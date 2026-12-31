@@ -597,9 +597,9 @@ public sealed record AgentSessionUpdateEvent(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentGenerationSample? Generation { get; init; }
 
-    /// <summary>Do not use this exchange or earlier history as prediction context.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool PredictionBlocked { get; init; }
+    // Strict validation must still accept older journals. Discard the obsolete flag on read.
+    [JsonInclude, JsonPropertyName("predictionBlocked"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool LegacyPredictionFlag { get => false; set { } }
 
     /// <summary>A turn sampled only for a later open. No automatic request was made for it.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

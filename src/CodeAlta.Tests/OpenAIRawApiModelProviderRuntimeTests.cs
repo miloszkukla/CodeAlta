@@ -6189,7 +6189,6 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         Assert.IsTrue(response.ProviderState.HasValue);
         var providerState = response.ProviderState.Value;
         Assert.AreEqual("response-side-channel", providerState.GetProperty("responseId").GetString());
-        Assert.IsTrue(response.SuppressPromptPrediction);
         Assert.IsFalse(providerState.ToString().Contains("transient-label", StringComparison.Ordinal));
         Assert.IsFalse(providerState.TryGetProperty("codexWebSocketSideChannels", out _));
         Assert.IsFalse(providerState.ToString().Contains("trustedAccessForCyber", StringComparison.Ordinal));
@@ -6260,7 +6259,6 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
             .ConfigureAwait(false);
 
         Assert.IsTrue(response.RequiresProviderFollowUp);
-        Assert.IsTrue(response.SuppressPromptPrediction);
         Assert.AreEqual("Metadata answer.", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
         Assert.IsFalse(updates.Any(static update => update.Details?.ToString().Contains("transient-only", StringComparison.Ordinal) == true));
         Assert.AreEqual(AgentSessionUpdateKind.ModelChanged, updates[0].Kind);
@@ -6278,42 +6276,33 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
     }
 
     [TestMethod]
-    [DataRow("prompt", "prompt-only", 0.1, true)]
-    [DataRow("generation", "prompt-only", 0.9, false)]
-    [DataRow("generation", "answer-only", 0.1, true)]
-    [DataRow("prompt", "answer-only", 0.49, false)]
-    [DataRow("prompt", "answer-only", 0.5, true)]
-    public async Task PredictionModeration_AppliesLabelsBySourceAndPromptThresholdsAcrossRetries(
-        string source, string label, double score, bool suppressed)
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Prediction_UsesCompletedTextRegardlessOfTurnMetadata(bool endTurn)
     {
-        var result = new { labels = new[] { label }, _modapi_scores = new { risk = score } };
-        var classifier = new { outputs = new[] { new { results = new[] { result } } } };
-        var metadata = JsonSerializer.Serialize(new Dictionary<string, object> { [source] = new { classifier } });
-        var first = new ProtocolEventOpenAIResponsesWebSocketSession(
+        const string answer = """{"suggestion":"show tests"}""";
+        var terminal = new ResponseResult
+        {
+            Id = "prediction", Model = "gpt-5.3-codex", CreatedAt = DateTimeOffset.UtcNow, Status = ResponseStatus.Completed,
+        };
+        terminal.OutputItems.Add(ResponseItem.CreateAssistantMessageItem(answer, []));
+        var session = new ProtocolEventOpenAIResponsesWebSocketSession(
         [
-            new(CodexProtocolTransport.WebSocket, "response.metadata", null, new CodexResponseMetadata(TurnModeration: metadata)),
-            new(CodexProtocolTransport.WebSocket, "response.failed",
-                CreateFailedResponseUpdate("first", "gpt-5.3-codex", "server_overloaded", "Server overloaded."), new CodexResponseMetadata()),
+            new(CodexProtocolTransport.WebSocket, "response.metadata", null, new CodexResponseMetadata(TurnModeration: """{"flagged":true}""")),
+            new(CodexProtocolTransport.WebSocket, "response.completed", CreateCompletedUpdate(terminal),
+                new CodexResponseMetadata(), new CodexTerminalMetadata(endTurn)),
         ]);
-        var retry = new ProtocolEventOpenAIResponsesWebSocketSession(
-        [
-            new(CodexProtocolTransport.WebSocket, "response.completed",
-                CreateTextOnlyAssistantResponseUpdate("second", "gpt-5.3-codex", "Retried answer."), new CodexResponseMetadata()),
-        ]);
-        var attempts = 0;
         await using var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
         {
             ProviderKey = "codex",
-            PromptPredictionModeration = new(["prompt-only"], ["answer-only"], new Dictionary<string, double> { ["risk"] = 0.5 }),
             ResponsesClientFactory = _ => new RecordingOpenAIResponseClient([]),
-            ResponsesWebSocketSessionFactory = _ => ValueTask.FromResult<IOpenAIResponsesWebSocketSession>(++attempts == 1 ? first : retry),
-            RetryDelayAsync = static (_, _) => Task.CompletedTask,
+            ResponsesWebSocketSessionFactory = _ => ValueTask.FromResult<IOpenAIResponsesWebSocketSession>(session),
             CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "websocket_with_http_fallback" },
         });
-        var response = await executor.ExecuteTurnAsync(CreateCodexTurnRequest(), static (_, _) => ValueTask.CompletedTask);
-        Assert.AreEqual(2, attempts);
-        Assert.AreEqual("Retried answer.", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
-        Assert.AreEqual(suppressed, response.SuppressPromptPrediction);
+        var request = CreateCodexTurnRequest() with { IsStandalone = true, IsPromptPrediction = true };
+        var response = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        if (endTurn) Assert.AreEqual(answer, response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
+        else Assert.IsEmpty(response.AssistantMessage.Parts, "The provider requested another step, so the text is partial.");
     }
 
     [TestMethod]

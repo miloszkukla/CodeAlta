@@ -144,9 +144,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
             var refreshedCredentialAfterUnauthorized = false;
             var activatedHttpFallbackAfterWebSocketRetries = false;
             var prunedAudio = false;
-            // A retry or transport switch must not undo an earlier moderation decision for this turn.
-            var moderation = provider.PromptPredictionModeration ?? OpenAIPromptPredictionModerationPolicy.Default;
-            var suppressPrediction = false;
             for (var attempt = 1; ; attempt++)
             {
                 var attemptState = new CodexStreamAttemptState(
@@ -209,15 +206,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     var codexMetadata = new CodexMetadataAccumulator();
                     var requiresProviderFollowUp = false;
 
-                    // The WebSocket transport delivers metadata-only events via the side channel instead of
-                    // yielding a response update. Keep just the decision, even if the stream fails immediately.
-                    void InspectSideChannel(OpenAIResponsesWebSocketSideChannelEvent item)
-                    {
-                        if (suppressPrediction || item.Type != "response.metadata") return;
-                        var parsed = CodexProtocolEventParser.Parse(CodexProtocolTransport.WebSocket, item.Payload, item.Type);
-                        suppressPrediction = moderation.Suppresses(parsed.Metadata.TurnModeration);
-                    }
-
                     async Task ProcessStreamAsync(OpenAIResponsesTransport transport)
                     {
                         lastTransport = transport;
@@ -241,13 +229,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
                                 fullOptions,
                                 requestContext,
                                 transport,
-                                InspectSideChannel,
                                 attemptState,
                                 cancellationToken).ConfigureAwait(false))
                         {
                             if (provider.CodexSubscription is not null)
                             {
-                                suppressPrediction = suppressPrediction || moderation.Suppresses(protocolEvent.Metadata.TurnModeration);
                                 foreach (var sessionUpdate in codexMetadata.Apply(request.ModelId, protocolEvent.Metadata))
                                 {
                                     await onSessionUpdate(sessionUpdate, cancellationToken).ConfigureAwait(false);
@@ -317,7 +303,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
                                         cancellationToken).ConfigureAwait(false);
                                     break;
                                 case StreamingResponseRefusalDeltaUpdate refusalDelta when !string.IsNullOrEmpty(refusalDelta.Delta):
-                                    suppressPrediction = true;
                                     attemptState.EmittedAssistantDelta = true;
                                     await onUpdate(
                                         new AgentTurnDelta
@@ -518,19 +503,17 @@ internal sealed class OpenAIResponsesTurnExecutor(
                             "The OpenAI Responses stream completed without a terminal response payload or reconstructable output.");
                     }
 
-                    suppressPrediction = suppressPrediction || completedResponse.OutputItems.OfType<MessageResponseItem>()
-                        .Any(static item => item.Content.Any(static part => part.Kind == ResponseContentPartKind.Refusal));
-                    // A standalone prediction may hit its output limit before writing any text. A terminal refusal,
-                    // partial answer or empty completion is still a request, never a reason to ask the model again.
-                    if (request.IsPromptPrediction && (!receivedTerminalResponse || suppressPrediction ||
-                        completedResponse.Status is ResponseStatus.Incomplete or ResponseStatus.Failed ||
-                        !completedResponse.OutputItems.OfType<MessageResponseItem>().Any(static item => item.Content.Any(
-                            static part => part.Kind == ResponseContentPartKind.OutputText && !string.IsNullOrWhiteSpace(part.Text)))))
+                    // A prediction needs completed assistant text. Preserve the usage of an unfinished or empty reply.
+                    if (request.IsPromptPrediction && (!receivedTerminalResponse || requiresProviderFollowUp ||
+                        completedResponse.Status is not ResponseStatus.Completed || attemptState.ObservedToolCallItem ||
+                        completedResponse.OutputItems.Any(IsToolCallResponseItem) ||
+                        !completedResponse.OutputItems.OfType<MessageResponseItem>().Any(static item =>
+                            item.Role == MessageRole.Assistant && item.Content.Any(static part =>
+                                part.Kind == ResponseContentPartKind.OutputText && !string.IsNullOrWhiteSpace(part.Text)))))
                     {
                         return new AgentTurnResponse
                         {
                             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
-                            SuppressPromptPrediction = true,
                             Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
                         };
                     }
@@ -572,7 +555,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     LogCodexDiagnostic("response", request, attempt, completedResponse.Id);
                     return new AgentTurnResponse
                     {
-                        SuppressPromptPrediction = suppressPrediction,
                         AssistantMessage = assistantMessage,
                         AssistantPartContentIds = assistantPartContentIds,
                         Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
@@ -952,7 +934,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
         CreateResponseOptions fullOptions,
         CodexSubscriptionRequestContext? requestContext,
         OpenAIResponsesTransport transport,
-        Action<OpenAIResponsesWebSocketSideChannelEvent> inspectSideChannel,
         CodexStreamAttemptState attemptState,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -968,14 +949,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 ? CreateWebSocketContinuationRequestOptions(request, fullOptions)
                 : fullOptions;
             attemptState.SentContinuation = !string.IsNullOrWhiteSpace(options.PreviousResponseId);
-            var previousSideChannelReceived = entry.Session.SideChannelReceived;
             try
             {
-                entry.Session.SideChannelReceived = sideChannelEvent =>
-                {
-                    inspectSideChannel(sideChannelEvent);
-                    previousSideChannelReceived?.Invoke(sideChannelEvent);
-                };
                 await foreach (var protocolEvent in entry.Session
                     .CreateProtocolEventsAsync(options, fullOptions, requestContext, cancellationToken)
                     .ConfigureAwait(false))
@@ -985,7 +960,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
             }
             finally
             {
-                entry.Session.SideChannelReceived = previousSideChannelReceived;
                 ArmWebSocketSessionIdle(request.SessionId, entry);
             }
 

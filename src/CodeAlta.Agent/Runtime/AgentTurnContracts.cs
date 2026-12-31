@@ -663,9 +663,6 @@ public sealed record AgentTurnRequest
 /// </summary>
 public sealed record AgentTurnResponse
 {
-    /// <summary>Whether a provider refusal or safety decision rules out a next prompt for this turn.</summary>
-    public bool SuppressPromptPrediction { get; init; }
-
     // Measured by the session, not the provider.
     internal AgentGenerationSample? Generation { get; init; }
 

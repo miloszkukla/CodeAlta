@@ -8,6 +8,19 @@ namespace CodeAlta.Tests;
 public sealed class AgentJsonSerializationTests
 {
     [TestMethod]
+    public void SessionUpdate_ReadsLegacyPredictionFlagWithoutWritingItBack()
+    {
+        var saved = JsonElement.Parse("""
+            {"$type":"sessionUpdate","kind":"UsageUpdated","predictionBlocked":true,
+             "backendId":"test","sessionId":"session","timestamp":"2026-03-07T10:15:00Z","runId":"run"}
+            """);
+        AgentJournalValidation.ValidateEvent(saved);
+        var update = Assert.IsInstanceOfType<AgentSessionUpdateEvent>(saved.Deserialize(AgentJsonSerializerContext.Default.AgentEvent));
+        Assert.AreEqual(AgentSessionUpdateKind.UsageUpdated, update.Kind);
+        Assert.IsFalse(JsonElement.Parse(update.ToJson()).TryGetProperty("predictionBlocked", out _));
+    }
+
+    [TestMethod]
     public void AgentEvent_ToJson_SerializesDerivedPermissionRequest()
     {
         AgentEvent @event = new AgentCommandPermissionRequest(

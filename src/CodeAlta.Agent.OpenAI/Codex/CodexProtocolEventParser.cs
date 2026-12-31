@@ -75,10 +75,6 @@ internal static class CodexProtocolEventParser
         }
         catch (JsonException)
         {
-            // A malformed frame carrying moderation must stay nonempty to the prediction policy, even
-            // though the foreground stream continues to ignore an unreadable metadata event.
-            if (sseEventType == "response.metadata" || payload.ToMemory().Span.IndexOf("openai_chatgpt_moderation_metadata"u8) >= 0)
-                return new(transport, sseEventType, null, new CodexResponseMetadata(TurnModeration: "null"));
             return Empty(transport, sseEventType);
         }
     }

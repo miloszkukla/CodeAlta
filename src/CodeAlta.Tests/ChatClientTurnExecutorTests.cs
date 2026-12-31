@@ -482,6 +482,7 @@ public sealed class ChatClientTurnExecutorTests
     [DataRow("missing")]
     [DataRow("tool")]
     [DataRow("empty")]
+    [DataRow("reasoning")]
     [DataRow("stop")]
     public async Task PredictionOnlyReturnsCompleteTextAndRetainsBilledUsage(string reason)
     {
@@ -492,7 +493,9 @@ public sealed class ChatClientTurnExecutorTests
             "missing" => (ChatFinishReason?)null,
             _ => ChatFinishReason.Stop,
         };
-        var first = new ChatResponseUpdate(ChatRole.Assistant, [new TextContent(reason == "empty" ? "" : "answer")]);
+        var first = reason == "reasoning"
+            ? new ChatResponseUpdate(ChatRole.Assistant, [new TextReasoningContent("thinking")])
+            : new ChatResponseUpdate(ChatRole.Assistant, [new TextContent(reason == "empty" ? "" : "answer")]);
         if (reason == "tool") first.Contents.Add(new FunctionCallContent("call-1", "read_file"));
         var client = new RecordingChatClient
         {
@@ -506,7 +509,6 @@ public sealed class ChatClientTurnExecutorTests
         var response = await executor.ExecuteTurnAsync(PredictionRequest(), static (_, _) => ValueTask.CompletedTask);
         Assert.AreEqual(12L, response.Usage?.LastOperation?.InputTokens);
         Assert.AreEqual(8L, response.Usage?.LastOperation?.OutputTokens);
-        Assert.AreEqual(reason != "stop", response.SuppressPromptPrediction);
         if (reason == "stop") Assert.AreEqual("answer", Assert.IsInstanceOfType<AgentMessagePart.Text>(response.AssistantMessage.Parts.Single()).Value);
         else Assert.IsEmpty(response.AssistantMessage.Parts);
     }
@@ -524,7 +526,6 @@ public sealed class ChatClientTurnExecutorTests
         if (reportedUsage)
         {
             var response = await PredictAsync();
-            Assert.IsTrue(response.SuppressPromptPrediction);
             Assert.IsEmpty(response.AssistantMessage.Parts);
             Assert.AreEqual(8L, response.Usage?.LastOperation?.OutputTokens);
         }

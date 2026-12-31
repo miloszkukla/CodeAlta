@@ -856,7 +856,6 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
             var fileChangeTracker = new AgentTurnFileChangeTracker(_summary.ExecutionDirectory);
             // Read once: the run is asked for a suggestion, and tells it, or neither.
             var strategy = SuggestionStrategy();
-            var suppressPrediction = false;
             var (runModelId, runEffort, isModelOverridden, isTemporaryOverride) = ResolveRunModelAndEffort(options);
             _activeRunModelId = runModelId;
             _activeRunContextSize = options.ContextSizeOverride ?? _contextSize;
@@ -976,11 +975,9 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                         modelIdOverride: isModelOverridden ? runModelId : null)
                     .ConfigureAwait(false);
 
-                suppressPrediction |= response.SuppressPromptPrediction;
-                if (suppressPrediction) strategy = null;
                 // The suggestion is the one of the last answer: an answer without one suggests nothing.
                 var (nextPrompt, hasAnswer) = await AppendAssistantMessageAsync(
-                        response, suppressPrediction,
+                        response,
                         runId,
                         instructionBundle.SystemMessage,
                         instructionBundle.DeveloperInstructions,
@@ -3382,7 +3379,6 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
     // Returns the next prompt the last text of the message suggests (its next prompt tag), or null.
     private async Task<(string? Suggestion, bool HasAnswer)> AppendAssistantMessageAsync(
         AgentTurnResponse response,
-        bool suppressPrediction,
         AgentRunId runId,
         string? systemMessage,
         string? developerInstructions,
@@ -3507,7 +3503,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
         }
 
         AddProviderActivities(events, response.ProviderActivities, runId, response.AssistantMessage.Parts.Count, last: true);
-        if (effectiveUsage is not null || response.Generation is not null || suppressPrediction)
+        if (effectiveUsage is not null || response.Generation is not null)
         {
             events.Add(new AgentSessionUpdateEvent(
                 ProviderId,
@@ -3516,7 +3512,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                 runId,
                 AgentSessionUpdateKind.UsageUpdated,
                 "Usage updated.",
-                Usage: effectiveUsage) { Generation = response.Generation, PredictionBlocked = suppressPrediction });
+                Usage: effectiveUsage) { Generation = response.Generation });
         }
 
         await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);

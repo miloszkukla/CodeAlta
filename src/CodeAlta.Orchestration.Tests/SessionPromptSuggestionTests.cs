@@ -114,22 +114,6 @@ public sealed partial class SessionPromptSuggestionTests
     }
 
     [TestMethod]
-    [DataRow(PromptSuggestionMode.Inline)]
-    [DataRow(PromptSuggestionMode.Separate)]
-    public async Task ProviderRefusal_NeverOffersOrRequestsASuggestion(PromptSuggestionMode mode)
-    {
-        using var temp = TempDirectory.Create();
-        new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot }).SaveGlobalPromptSuggestionMode(mode);
-        var provider = new AnsweringProvider { Reply = Reply, Refused = true };
-        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
-        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Source");
-        await SendAsync(host, session.SessionId);
-        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(session.SessionId).WithinAsync(TestDeadlines.Hang));
-        Assert.HasCount(1, provider.Requests);
-        Assert.IsNull((await ObserveAsync(host, session)).PromptSuggestion);
-    }
-
-    [TestMethod]
     public async Task SideQuestions_AreSkippedUntilPromoted_AndPrivateSideContextIsExcluded()
     {
         using var temp = TempDirectory.Create();
@@ -496,7 +480,6 @@ public sealed partial class SessionPromptSuggestionTests
 
         public string Reply { get; set; } = "An answer.";
         public Action? OnAnswer { get; set; }
-        public bool Refused { get; set; }
         public string? ReportedModel { get; set; }
 
         public ModelProviderDescriptor Descriptor { get; set; } = new(new ModelProviderId("fake-suggestions"), "Fake Suggestions") { ProviderType = "openai-responses", DefaultModelId = "fake-model" };
@@ -543,7 +526,6 @@ public sealed partial class SessionPromptSuggestionTests
             return new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(reply)]),
-                SuppressPromptPrediction = Refused,
                 Usage = request.IsPromptPrediction ? new AgentSessionUsage(LastOperation:
                     new AgentOperationUsageSnapshot(InputTokens: 10, OutputTokens: 3, Cost: 0.01))
                     : ReportedModel is not null ? new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(ReportedModel, 890, 51)) : null,

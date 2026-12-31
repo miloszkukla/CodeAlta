@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -53,27 +54,29 @@ public sealed partial class SessionPromptSuggestionTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task SuppressedExchangeIsNeverReusedAsPredictionContext(bool resume)
+    [DataRow(false, "go ahead")]
+    [DataRow(true, "show the diff")]
+    public async Task SeparateSuggestion_UsesTheProvidersDraftRegardlessOfWordingOrSourceLabels(bool labeled, string draft)
     {
         using var temp = TempDirectory.Create();
-        var provider = new AnsweringProvider { Refused = true, Reply = "suppressed answer" };
-        new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot }).SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        var provider = new AnsweringProvider();
+        var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
+        settings.SaveGlobalPromptSuggestions(false);
         await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
-        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Refusal")).SessionId;
-        await SendAsync(host, id, "suppressed question");
-        if (resume) Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(id).WithinAsync(TestDeadlines.Hang));
-        provider.Refused = false;
-        provider.Reply = "Current answer";
-        provider.PredictionReply.SetResult("""{"suggestion":null}""");
-        await SendAsync(host, id, "Current question");
-        await provider.PredictionStarted.Task.WithinAsync(TestDeadlines.Hang);
-        var request = provider.Requests.Single(static p => p.IsPromptPrediction);
-        var text = ((AgentMessagePart.Text)request.Conversation.Single().Parts.Single()).Value;
-        StringAssert.Contains(text, "Current question");
-        StringAssert.Contains(text, "Current answer");
-        Assert.IsFalse(text.Contains("suppressed", StringComparison.Ordinal));
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Draft")).SessionId;
+        await SendAsync(host, id);
+        var run = provider.Requests.Single().RunId;
+        var state = await host.SessionViewCatalog.JournalStore.CreateSessionStore().GetStateAsync(id);
+        var messages = AgentSession.PredictionHistory(await host.RuntimeService.GetHistoryAsync(id), run).ToArray();
+        if (labeled)
+            messages[^1] = messages[^1] with { Details = JsonElement.Parse("""{"moderation":{"flagged":true}}""") };
+        var input = new AgentPredictionInput(run, "fake-model", temp.ProjectRoot, state!, messages);
+        settings.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, null);
+        var strategy = new StandalonePromptPrediction(host.AgentHub, "fake-suggestions", settings.LoadGlobalPromptSuggestionSettings(), host.RuntimeService);
+        provider.PredictionReply.SetResult($$"""{"suggestion":"{{draft}}"}""");
+        var result = await strategy.PredictAsync(input, static () => true, CancellationToken.None).WithinAsync(TestDeadlines.Hang);
+        Assert.AreEqual(draft, result.Suggestion);
+        Assert.HasCount(1, provider.Requests.Where(static request => request.IsPromptPrediction));
     }
 
     [TestMethod]

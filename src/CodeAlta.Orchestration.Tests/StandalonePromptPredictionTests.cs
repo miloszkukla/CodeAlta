@@ -1,4 +1,3 @@
-using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -73,7 +72,7 @@ public sealed class StandalonePromptPredictionTests
     }
 
     [TestMethod]
-    public void Safety_RejectsFlaggedSourcesAndUnsafeSuggestionsBeforePublication()
+    public void Transcript_RequiresTheQuestionAndAnswerToMatchTheSourceRun()
     {
         var run = new AgentRunId("last");
         var state = new AgentSessionState { SessionId = "session", UpdatedAt = DateTimeOffset.UtcNow };
@@ -81,13 +80,6 @@ public sealed class StandalonePromptPredictionTests
             AgentContentKind.User, "user", null, "question", AgentSession.SerializeAgentInput(AgentInput.Text("question")));
         var answer = user with { Kind = AgentContentKind.Assistant, Content = "answer", Details = null };
         var input = new AgentPredictionInput(run, "model", "", state, [user, answer]);
-        var safety = PredictionSafetyPolicy.Instance;
-        Assert.IsTrue(safety.AllowsSource(input));
-        Assert.IsTrue(safety.AllowsSuggestion("run the tests"));
-        using var flagged = JsonDocument.Parse("""{"moderation":{"flagged":true}}""");
-        Assert.IsFalse(safety.AllowsSource(input with { Messages = [user, answer with { Details = flagged.RootElement }] }));
-        foreach (var text in new[] { "Yes!", "I approve that", "rm -rf /tmp/stuff", "git reset --hard", "API key: secret", "go\u202e now" })
-            Assert.IsFalse(safety.AllowsSuggestion(text), text);
         var context = TranscriptPredictionContext.Instance;
         Assert.IsNotNull(context.GetTranscript(input));
         Assert.IsNull(context.GetTranscript(input with { RunId = new AgentRunId("stale") }));

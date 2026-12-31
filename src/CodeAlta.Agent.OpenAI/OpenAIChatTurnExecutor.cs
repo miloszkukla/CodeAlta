@@ -105,7 +105,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         CancellationToken cancellationToken)
     {
         var streamedToolCalls = new Dictionary<int, StreamingToolCallState>();
-        var refused = false;
+        var hasText = false;
         var streamedAssistantContent = new StringBuilder();
         var streamedReasoning = new StringBuilder();
         var assistantContentId = $"assistant:{Guid.CreateVersion7()}";
@@ -133,6 +133,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
             {
                 if (contentPart.Kind == ChatMessageContentPartKind.Text && !string.IsNullOrEmpty(contentPart.Text))
                 {
+                    hasText |= !string.IsNullOrWhiteSpace(contentPart.Text);
                     streamedAssistantContent.Append(contentPart.Text);
                     await EmitAsync(AgentContentKind.Assistant, assistantContentId, contentPart.Text).ConfigureAwait(false);
                 }
@@ -140,7 +141,6 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
 
             if (!string.IsNullOrEmpty(update.RefusalUpdate))
             {
-                refused = true;
                 streamedAssistantContent.Append(update.RefusalUpdate);
                 await EmitAsync(AgentContentKind.Assistant, assistantContentId, update.RefusalUpdate).ConfigureAwait(false);
             }
@@ -181,15 +181,12 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
             }
         }
 
-        // A filter or the output cap can leave no visible text but still report billable tokens in the last chunk.
-        // Keep that usage and discard any partial prediction, even when the text happens to be valid JSON.
-        if (request.IsPromptPrediction && (refused || finishReason != ChatFinishReason.Stop ||
-            streamedAssistantContent.Length == 0 || streamedToolCalls.Count != 0))
+        // Only a completed text reply can supply a prediction. Other results can still report billable tokens.
+        if (request.IsPromptPrediction && (finishReason != ChatFinishReason.Stop || !hasText || streamedToolCalls.Count != 0))
         {
             return new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
-                SuppressPromptPrediction = true,
                 Usage = CreateUsage(request, modelId, usage),
             };
         }
@@ -246,7 +243,6 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
             $"### turn end provider={request.Provider.ProviderKey} session={request.SessionId} run={request.RunId.Value} completion={completionId ?? "<none>"} model={modelId ?? "<none>"}");
         return new AgentTurnResponse
         {
-            SuppressPromptPrediction = refused || finishReason == ChatFinishReason.ContentFilter,
             AssistantMessage = assistantMessage,
             AssistantPartContentIds = assistantPartContentIds,
             Usage = CreateUsage(request, modelId, usage),

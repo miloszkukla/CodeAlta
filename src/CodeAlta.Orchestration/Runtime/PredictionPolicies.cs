@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -97,42 +96,4 @@ internal sealed class TranscriptPredictionContext : IPredictionContextProvider
 
         return null;
     }
-
-}
-
-internal interface IPredictionSafetyPolicy
-{
-    bool AllowsSource(AgentPredictionInput input);
-    bool AllowsSuggestion(string suggestion);
-}
-
-// A source provider may report a moderation decision. Never infer one from a prediction's confidence.
-// Providers without that metadata still go through the local checks before display or persistence.
-internal sealed partial class PredictionSafetyPolicy : IPredictionSafetyPolicy
-{
-    internal static readonly PredictionSafetyPolicy Instance = new();
-
-    public bool AllowsSource(AgentPredictionInput input)
-    {
-        foreach (var message in input.Messages)
-        {
-            if (message.Details is not { ValueKind: JsonValueKind.Object } details) continue;
-            if (Flagged(details) || details.TryGetProperty("moderation", out var moderation)
-                && (moderation.ValueKind != JsonValueKind.Object || Flagged(moderation))) return false;
-        }
-        return true;
-    }
-
-    private static bool Flagged(JsonElement details)
-        => details.TryGetProperty("flagged", out var flagged) && flagged.ValueKind != JsonValueKind.False
-            || details.TryGetProperty("blocked", out var blocked) && blocked.ValueKind != JsonValueKind.False;
-
-    public bool AllowsSuggestion(string suggestion)
-        => AgentPromptSuggestionEvent.Normalize(suggestion) == suggestion
-            && AgentErrorData.RedactText(suggestion) == suggestion
-            && !UnsafeSuggestion().IsMatch(suggestion);
-
-    // Reject blanket approval, common destructive commands, secret assignments and invisible direction overrides.
-    [GeneratedRegex(@"^(?:yes|sure|ok(?:ay)?|go ahead|do it|proceed|approved)[.! ]*$|^(?:i )?(?:approve|authorize|consent)\b|\b(?:rm\s+-[a-z]*[rf]|git\s+(?:reset\s+--hard|push\b.*--force)|drop\s+(?:table|database)|(?:password|api[_ -]?key|token)\s*[:=]|sk-[a-z0-9_-]{16,})|[\u202a-\u202e\u2066-\u2069]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex UnsafeSuggestion();
 }

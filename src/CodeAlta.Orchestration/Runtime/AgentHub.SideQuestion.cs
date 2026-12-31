@@ -221,8 +221,7 @@ public sealed partial class AgentHub
             var response = standalone is not null
                 ? await standalone.ExecuteStandaloneTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
                 : await registration.TurnExecutor.ExecuteTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false);
-            var text = prediction && response.SuppressPromptPrediction ? string.Empty
-                : string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
+            var text = string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
             return (text, response.Usage, response.Usage?.LastOperation?.Model ?? model);
         }
         finally
