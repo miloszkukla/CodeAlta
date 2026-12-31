@@ -233,19 +233,18 @@ export CODEALTA_RAVENDB_PROFILE=personal
 
 Each save writes directly to RavenDB. To start fresh, set `CODEALTA_RAVENDB_PROFILE` to an unused
 name and keep it across restarts. CodeAlta leaves existing profiles and backups in place. If you
-used a build with the experimental SQL projection or shared plugin database, choose a new profile
+used a build with the experimental SQL projection or SQLite plugin pages, choose a new profile
 name before opening the application database. CodeAlta cannot open those older layouts.
 Leave the switch unset or choose `FileSystem` to use local storage. Switching providers leaves the
 other provider's data in place. If RavenDB is unavailable, CodeAlta reports a storage error.
 There is no background copy or offline fallback.
 
-Plugins that use the connection supplied by `IPluginDatabase` can keep their existing SQL.
-CodeAlta runs the SQL locally, reads the required pages from RavenDB on demand and commits changed
-pages together. There is no local database file. RavenDB queries cannot inspect individual SQL rows.
-Each SQL plugin has its own tables and can join them. Plugins on separate machines can write
-to different plugin databases independently. Cross-plugin queries are unsupported.
-The built-in Statistics plugin queries RavenDB documents directly. Files a plugin opens independently
-stay on disk.
+Each [typed plugin record](../plugins/developers.md#typed-records) is a separate document in
+`CodeAltaPluginRecords`. Inspect its fields under `Data.Value` in RavenDB Studio. Plugins can
+update different records independently. A version check protects each conditional write, and a
+conflict rejects the entire batch. Plugins that used SQL callbacks must be ported and rebuilt for
+host API 2.0.0. Existing SQL data stays in its original profile and is never imported automatically.
+The built-in Statistics plugin uses its own documents. Files a plugin opens independently stay on disk.
 
 Settings, catalogs, journals, managed attachments, artifacts, application database records, shared
 locks and application logs live in RavenDB. Keep the operating system and paths consistent when

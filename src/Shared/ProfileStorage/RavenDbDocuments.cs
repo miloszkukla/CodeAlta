@@ -135,6 +135,7 @@ internal sealed class RavenDbDocuments : IProfileDocuments, INativeProfileStorag
         {
             "CodeAltaCoordinator" => "CodeAltaCoordinator",
             "CodeAltaRecords" => "CodeAltaRecords",
+            "CodeAltaPluginRecords" => "CodeAltaPluginRecords",
             "CodeAltaSearch" => "CodeAltaSearch",
             _ => "@all_docs",
         };
@@ -505,7 +506,8 @@ internal sealed class RavenDbDocuments : IProfileDocuments, INativeProfileStorag
             return "CodeAltaLogs";
         if (path.StartsWith("coordinator/", StringComparison.Ordinal)) return "CodeAltaCoordinator";
         if (path.Contains("/search.sqlite3/", StringComparison.Ordinal)) return "CodeAltaSearch";
-        if (path.Contains("/alta.sqlite3/plugin-sql/", StringComparison.Ordinal)) return "CodeAltaPluginSql";
+        if (path.Contains("/alta.sqlite3/plugins/", StringComparison.Ordinal) && path.Contains("/records/", StringComparison.Ordinal))
+            return "CodeAltaPluginRecords";
         if (path.Contains("/alta.sqlite3/", StringComparison.Ordinal)) return "CodeAltaRecords";
         if (path.StartsWith("saved_statistics_after_deleted_sessions/", StringComparison.Ordinal)) return "CodeAltaStatisticsArchives";
         if (path.Contains(".attachments/", StringComparison.Ordinal)) return "CodeAltaAttachments";

@@ -100,11 +100,20 @@ to preserve byte offsets. Each append currently rewrites the journal. Binary dat
 attachment on its owning document and is checked against its length and SHA-256 on read. Other
 collections include `CodeAltaProfileItems`, `CodeAltaProjects`, `CodeAltaArtifacts` and `CodeAltaAttachments`.
 
-`CodeAltaPluginSql` holds each [SQL plugin database](#sql-plugin-compatibility) header, pages
-and prefix registration. RQL can inspect owners, page revisions and lengths. SQL rows are encoded inside the pages.
-Point all clients of a profile at the same RavenDB node and use a non-sharded database. A lagging
-replica can return stale pages, and the head and all changed pages must commit together.
-The built-in Statistics plugin keeps using native documents in `CodeAltaRecords`.
+Each [plugin record](#plugin-records) is a document in `CodeAltaPluginRecords`. The plugin
+identity, collection, ID and typed value can be queried directly in RavenDB Studio. For example,
+to find readings with counts of ten or more across profiles, use this RQL.
+
+```rql
+from CodeAltaPluginRecords as r
+where r.Data.Plugin = 'plugin:metrics'
+  and r.Data.Collection = 'readings'
+  and r.Data.Value.Count >= 10
+```
+
+The host also restricts queries to the current profile and plugin by ID prefix. Each document
+has its own change vector. Use one write endpoint and a non-sharded database for atomic batches.
+The built-in Statistics plugin keeps its own documents in `CodeAltaRecords`.
 
 `CodeAltaProtected` holds encrypted values. `CODEALTA_RAVENDB_KEY_FILE` supplies the 32-byte root
 key from outside the database. The provider uses AES-256-GCM with a new nonce on each write and

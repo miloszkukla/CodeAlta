@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
@@ -8,7 +9,6 @@ using CodeAlta.Core.Storage;
 using CodeAlta.NativeEngines;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
-using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Hosting.Tests;
 
@@ -360,14 +360,16 @@ public sealed class RavenDbStorageTests
     }
 
     [TestMethod]
-    public void SharedPluginDatabaseRequiresAFreshProfileAndLeavesTheOldDataIntact()
+    [DataRow("head.json")]
+    [DataRow("owners/metrics_.json")]
+    public void EarlierPluginSqlRequiresAFreshProfileAndLeavesTheOldDataIntact(string marker)
     {
         using var profile = new TestProfile();
         using var first = profile.Open(profile.Left);
         using var peer = profile.Open(profile.Right);
         var left = new CatalogOptions { GlobalRoot = profile.Left };
         var right = new CatalogOptions { GlobalRoot = profile.Right };
-        var head = Path.Combine(left.ApplicationDatabasePath, "plugin-sql", "head.json");
+        var head = Path.Combine(left.ApplicationDatabasePath, "plugin-sql", marker.Replace('/', Path.DirectorySeparatorChar));
         var bytes = """{"Revision":2,"Length":16384}"""u8.ToArray();
         var version = first.Documents!.Commit([new(head, bytes, "", Json: true)])[0];
 
@@ -380,202 +382,115 @@ public sealed class RavenDbStorageTests
     }
 
     [TestMethod]
-    public async Task PluginSqlCallbacksPersistAcrossPeersAndReopenWithoutRewritingUnchangedPages()
+    public async Task PluginRecordsAreQueryableDocumentsAcrossPeersAndReopen()
     {
         using var profile = new TestProfile();
-        var payload = RandomNumberGenerator.GetBytes(128 * 1024 + 37);
-        using (var first = profile.Open(profile.Left))
-        using (var second = profile.Open(profile.Right))
+        using var http = new HttpClient();
+        var body = RandomNumberGenerator.GetBytes(128 * 1024 + 37);
+        const string id = "release/1/É😀";
+        string version;
+        using (var left = profile.Open(profile.Left))
+        using (var right = profile.Open(profile.Right))
         {
             await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
             await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
-            var left = await OpenMetricsAsync(a);
-            var right = await OpenMetricsAsync(b);
-            await left.WriteAsync(async (connection, token) =>
-            {
-                await using var command = connection.CreateCommand();
-                command.CommandText = "INSERT INTO metrics_samples VALUES ($payload);";
-                command.Parameters.AddWithValue("$payload", payload);
-                await command.ExecuteNonQueryAsync(token);
-            });
-            CollectionAssert.AreEqual(payload, await ReadSampleAsync(right));
+            var first = Metrics(a);
+            var peer = Metrics(b);
+            version = await first.PutAsync(id, new("Day one", 12, body), "");
+            var root = a.DatabasePath + Path.DirectorySeparatorChar;
+            var stored = a.Documents!.ListMetadata(root).Single();
+            Assert.AreEqual(version, stored.Version);
+            var relative = Path.GetRelativePath(profile.Left, stored.Path).Replace(Path.DirectorySeparatorChar, '/');
+            using var response = JsonDocument.Parse(await http.GetByteArrayAsync(profile.DocumentUrl(relative)));
+            var document = response.RootElement.GetProperty("Results")[0];
+            Assert.AreEqual("CodeAltaPluginRecords", document.GetProperty("@metadata").GetProperty("@collection").GetString());
+            var data = document.GetProperty("Data");
+            Assert.AreEqual("plugin:metrics", data.GetProperty("Plugin").GetString());
+            Assert.AreEqual("readings", data.GetProperty("Collection").GetString());
+            Assert.AreEqual(id, data.GetProperty("Id").GetString());
+            Assert.AreEqual(12, data.GetProperty("Value").GetProperty("Count").GetInt32());
 
-            var documents = a.Documents!;
-            var head = documents.ListMetadata(Path.Combine(a.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar)
-                .Single(item => Path.GetFileName(item.Path) == "head.json").Path;
-            var root = Path.GetDirectoryName(head)!;
-            var pages = Path.Combine(root, "pages") + Path.DirectorySeparatorChar;
-            var version = documents.Stat(head)!.Version;
-            var before = documents.ListMetadata(pages).ToDictionary(page => page.Path, page => page.Version);
-            Assert.IsTrue(before.Count >= 8, "The BLOB spans multiple 16 KiB pages.");
-            await right.WriteAsync((connection, token) => SetMetricAsync(connection, 17, token));
-            Assert.AreEqual(17L, await ReadMetricAsync(left));
-            Assert.AreNotEqual(version, documents.Stat(head)!.Version);
-            var after = documents.ListMetadata(pages);
-            var unchanged = after.Count(page => before.GetValueOrDefault(page.Path) == page.Version);
-            Assert.IsTrue(unchanged >= 7 && unchanged < after.Count, "A counter update must leave the large sample's pages untouched.");
+            await peer.PutAsync("next", new("Day two", 4, []), "");
+            await peer.PutAsync("other", new("Week two", 12, []), "");
+            var selected = await peer.QueryAsync([
+                new ProfileFilter("Name", "Day", ProfileComparison.StartsWith),
+                new ProfileFilter("Count", 10, ProfileComparison.AtLeast)
+            ]);
+            Assert.AreEqual(id, selected.Single().Id);
+            Assert.AreEqual(version, selected.Single().Version);
+            CollectionAssert.AreEqual(body, selected.Single().Value.Payload);
             Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(a.DatabasePath)));
             Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(b.DatabasePath)));
         }
 
         using var reopened = profile.Open(profile.Left);
         await using var application = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
-        var metrics = await OpenMetricsAsync(application);
-        Assert.AreEqual(17L, await ReadMetricAsync(metrics));
-        CollectionAssert.AreEqual(payload, await ReadSampleAsync(metrics));
-        Assert.AreEqual("ok", await metrics.ReadAsync(async (connection, token) =>
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA integrity_check;";
-            return (string)(await command.ExecuteScalarAsync(token))!;
-        }));
-        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(application.DatabasePath)));
+        var restored = await Metrics(application).GetAsync(id);
+        Assert.IsNotNull(restored);
+        Assert.AreEqual(version, restored.Version);
+        CollectionAssert.AreEqual(body, restored.Value.Payload);
+        Assert.IsEmpty(application.Documents!.ListMetadata(Path.Combine(application.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar));
     }
 
     [TestMethod]
-    public async Task PluginSqlWritesOnDifferentHostsDoNotConflictAcrossPlugins()
+    public async Task ConcurrentPluginRecordsHaveIndependentVersionsAndRejectStaleBatches()
     {
         using var profile = new TestProfile();
         using var first = profile.Open(profile.Left);
         using var second = profile.Open(profile.Right);
         await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
         await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
-        var metrics = await OpenMetricsAsync(a);
-        const string key = "Sample:Sample.Plugin";
-        var sample = new PluginDatabase(b, key);
-        var table = sample.TablePrefix + "notes";
-        await sample.MigrateAsync(1, async (connection, _, _, token) =>
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"CREATE TABLE {table} (note TEXT);";
-            await command.ExecuteNonQueryAsync(token);
-        });
-
-        await metrics.WriteAsync(async (connection, token) =>
-        {
-            await SetMetricAsync(connection, 11, token);
-            await sample.WriteAsync(async (peer, peerToken) =>
-            {
-                await using var command = peer.CreateCommand();
-                command.CommandText = $"INSERT INTO {table} VALUES ('kept');";
-                await command.ExecuteNonQueryAsync(peerToken);
-            }, token);
-        });
-
-        Assert.AreEqual(11L, await ReadMetricAsync(await OpenMetricsAsync(b)));
-        var reopened = new PluginDatabase(a, key);
-        Assert.AreEqual("kept", await reopened.ReadAsync(async (connection, token) =>
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"SELECT note FROM {table};";
-            return (string)(await command.ExecuteScalarAsync(token))!;
-        }));
-        CollectionAssert.AreEqual(new[] { table }, (await a.ListTablesAsync(reopened.TablePrefix)).ToArray());
-        CollectionAssert.AreEqual(new[] { table }, (await a.DropTablesAsync(reopened.Owner, reopened.TablePrefix)).ToArray());
-        Assert.IsEmpty(await b.ListTablesAsync(sample.TablePrefix));
-        Assert.AreEqual(11L, await ReadMetricAsync(metrics));
-    }
-
-    [TestMethod]
-    public async Task PluginSqlReaderRejectsAPageNewerThanItsInitialHead()
-    {
-        using var profile = new TestProfile();
-        using var first = profile.Open(profile.Left);
-        using var second = profile.Open(profile.Right);
-        await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
-        await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
-        var left = await OpenMetricsAsync(a);
-        var right = await OpenMetricsAsync(b);
+        IPluginDatabase db = new PluginDatabase(a, "builtin:metrics");
+        var readings = db.Collection("readings", RavenRecordJson.Default.PluginReading);
+        var archive = db.Collection("archive", RavenRecordJson.Default.PluginReading);
+        var peer = Metrics(b);
+        var other = Metrics(b, "builtin:other");
+        var old = await readings.PutAsync("a", new("Original", 1, []), "");
+        var otherVersion = await readings.PutAsync("b", new("Independent", 2, []), "");
+        await Task.WhenAll(
+            peer.PutAsync("a", new("Winner", 3, []), old).AsTask(),
+            readings.PutAsync("b", new("Edited", 4, []), otherVersion).AsTask(),
+            other.PutAsync("a", new("Another plugin", 5, []), "").AsTask());
         await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
-            await left.ReadAsync(async (connection, token) =>
-            {
-                // The reader has loaded its head, but has not yet requested the counter page.
-                await right.WriteAsync((peer, peerToken) => SetMetricAsync(peer, 23, peerToken), token);
-                await using var command = connection.CreateCommand();
-                command.CommandText = "SELECT n FROM metrics_counter;";
-                return (long)(await command.ExecuteScalarAsync(token))!;
-            }));
-        Assert.AreEqual(23L, await ReadMetricAsync(left));
+            await db.CommitAsync([archive.Put("copy", new("Lost", 6, []), ""), readings.Delete("a", old)]));
+        Assert.IsNull(await archive.GetAsync("copy"));
+        Assert.AreEqual(3, (await readings.GetAsync("a"))!.Value.Count);
+        Assert.AreEqual(4, (await peer.GetAsync("b"))!.Value.Count);
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
+            await peer.PutAsync("b", new("Duplicate", 0, []), ""));
+        var versions = await db.CommitAsync([archive.Put("copy", new("Saved", 6, []), ""), readings.Delete("b")]);
+        Assert.AreEqual(versions[0], (await archive.GetAsync("copy"))!.Version);
+        Assert.IsNull(versions[1]);
+        Assert.IsNull(await peer.GetAsync("b"));
+
+        await a.DropTablesAsync("plugin:metrics", "metrics_");
+        Assert.IsEmpty(await peer.QueryAsync([]));
+        Assert.IsEmpty(await archive.QueryAsync([]));
+        Assert.AreEqual(5, (await other.GetAsync("a"))!.Value.Count);
     }
 
     [TestMethod]
-    public async Task PluginSqlCallbacksRollBackAndRejectAStaleWriterWithoutExposingUncommittedRows()
+    public async Task FilteredRecordQueriesPageAcrossTheCollectionAndRespectOrdinalOrder()
     {
         using var profile = new TestProfile();
-        using var first = profile.Open(profile.Left);
-        using var second = profile.Open(profile.Right);
-        await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
-        await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
-        var left = await OpenMetricsAsync(a);
-        var right = await OpenMetricsAsync(b);
-        var failure = new InvalidOperationException("Abort this plugin transaction.");
-        var thrown = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-            await left.WriteAsync(async (connection, token) =>
-            {
-                await SetMetricAsync(connection, 10, token);
-                throw failure;
-            }));
-        Assert.AreSame(failure, thrown);
-        Assert.AreEqual(0L, await ReadMetricAsync(left));
-        Assert.AreEqual(0L, await ReadMetricAsync(right));
-
-        // The second host publishes its transaction while the first host is still inside the plugin callback.
-        var attempts = 0;
-        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
-            await left.WriteAsync(async (connection, token) =>
-            {
-                attempts++;
-                await SetMetricAsync(connection, 11, token);
-                Assert.AreEqual(0L, await ReadMetricAsync(right));
-                await right.WriteAsync((peer, peerToken) => SetMetricAsync(peer, 12, peerToken), token);
-            }));
-        Assert.AreEqual(1, attempts, "A conflicting plugin callback must not be replayed.");
-        Assert.AreEqual(12L, await ReadMetricAsync(left));
-        Assert.AreEqual(12L, await ReadMetricAsync(right));
+        using var storage = profile.Open(profile.Left);
+        await using var application = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
+        IPluginDatabase db = new PluginDatabase(application, "builtin:metrics");
+        var readings = db.Collection("readings", RavenRecordJson.Default.PluginReading);
+        await db.CommitAsync(Enumerable.Range(0, 133)
+            .Select(i => readings.Put($"item-{i:D3}", new("alpha", i, []), "")).ToArray());
+        await readings.PutAsync("excluded", new("Beta", 100, []));
+        var selected = await readings.QueryAsync([
+            new ProfileFilter("Count", 3, ProfileComparison.AtLeast),
+            new ProfileFilter("Name", "Z", ProfileComparison.Greater)
+        ]);
+        Assert.HasCount(130, selected);
+        Assert.AreEqual("item-003", selected[0].Id);
+        Assert.AreEqual("item-132", selected[^1].Id);
     }
 
-    private static async Task<IPluginDatabase> OpenMetricsAsync(IApplicationDatabase application)
-    {
-        IPluginDatabase metrics = new PluginDatabase(application, "builtin:metrics");
-        // Deliberately no IF NOT EXISTS. Reopening must use the persisted schema version.
-        await metrics.MigrateAsync(1, async (connection, from, to, token) =>
-        {
-            Assert.AreEqual(0, from);
-            Assert.AreEqual(1, to);
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                CREATE TABLE metrics_counter (n INTEGER NOT NULL);
-                INSERT INTO metrics_counter VALUES (0);
-                CREATE TABLE metrics_samples (payload BLOB NOT NULL);
-                """;
-            await command.ExecuteNonQueryAsync(token);
-        });
-        return metrics;
-    }
-
-    private static async ValueTask SetMetricAsync(SqliteConnection connection, long value, CancellationToken token)
-    {
-        await using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE metrics_counter SET n = $value;";
-        command.Parameters.AddWithValue("$value", value);
-        Assert.AreEqual(1, await command.ExecuteNonQueryAsync(token));
-    }
-
-    private static ValueTask<long> ReadMetricAsync(IPluginDatabase metrics)
-        => metrics.ReadAsync(async (connection, token) =>
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT n FROM metrics_counter;";
-            return (long)(await command.ExecuteScalarAsync(token))!;
-        });
-
-    private static ValueTask<byte[]> ReadSampleAsync(IPluginDatabase metrics)
-        => metrics.ReadAsync(async (connection, token) =>
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT payload FROM metrics_samples;";
-            return (byte[])(await command.ExecuteScalarAsync(token))!;
-        });
+    private static PluginCollection<PluginReading> Metrics(IApplicationDatabase application, string key = "builtin:metrics")
+        => new PluginDatabase(application, key).Collection("readings", RavenRecordJson.Default.PluginReading);
 
     [TestMethod]
     public void PrefixesArePagedAndOnlySelectedProjectMetadataIsRemote()
@@ -678,3 +593,8 @@ public sealed class RavenDbStorageTests
         public void Dispose() => _directory.Delete(recursive: true);
     }
 }
+
+internal sealed record PluginReading(string Name, int Count, byte[] Payload);
+
+[JsonSerializable(typeof(PluginReading))]
+internal sealed partial class RavenRecordJson : JsonSerializerContext;
