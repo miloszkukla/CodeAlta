@@ -550,6 +550,7 @@ var trips = await notes.QueryAsync(
 - `GetAsync` returns `null` for a missing ID. Each record has an `Id`, a typed `Value` and a `Version`.
 - `QueryAsync` returns records that match every filter, ordered by ID. Use equality, prefix or range comparisons. An empty filter list selects the whole collection.
 - `PutAsync` returns the new version. Pass `""` to create only if the ID is free, the version you read to guard an update, or `null` to write unconditionally.
+- `DeleteAsync` accepts a saved version or `null` for an unconditional delete. The empty string is reserved for creation.
 
 Use `CommitAsync` to apply related changes together. This moves the draft to a new ID only if the destination is free and the draft is unchanged.
 
