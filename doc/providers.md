@@ -286,8 +286,10 @@ The user can observe a child and interrupt its current turn. Recovery checks the
 profile, thread, parent and conversation before continuing. All explicitly recorded profile paths must
 agree after normalization. For old sessions, the adapter can replay the original attachment and tool
 result format from journal events. The entire saved conversation prefix must match its digest.
-Session guidance travels with developer instructions on thread start and resume. Changing either
-invalidates the instruction hash. Command approvals show the action and environment when supplied
+Session guidance travels with developer instructions on thread start and resume. A resume keeps the
+original developer message in history. When instructions change, the adapter also appends a developer
+message that replaces the old guidance and waits for acknowledgement before submitting user input.
+Command approvals show the action and environment when supplied
 and require a user decision even when CodeAlta tools would be approved automatically.
 The pinned protocol accepts only a thread ID for compaction. Requests with custom instructions
 fail before compaction starts.

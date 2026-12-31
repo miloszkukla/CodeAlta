@@ -3,7 +3,9 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Codex;
 
@@ -125,8 +127,6 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                     var previous = request.Conversation.Take(request.Conversation.Count - missing).ToArray();
                     input.Insert(0, new UserInput.TextUserInput { Text = HistoryPreamble(previous) });
                 }
-                if (_binding.PendingInstructions is not null)
-                    await onSessionUpdate(new() { Kind = AgentSessionUpdateKind.Warning, Message = "Codex instruction changes remain pending while native work retains this process." }, token).ConfigureAwait(false);
                 await UpdateBindingAsync(binding => binding with { InputPending = true, InputAttemptId = request.RunId.Value, PendingUsers = missing, InputTargetUsers = users }, request, token).ConfigureAwait(false);
                 _readingTurn = true;
                 _turnAcknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,11 +162,18 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             await CloseConnectionAsync(preserveRun: true).ConfigureAwait(false);
             _binding = null;
         }
-        if (_client is not null && _binding?.InstructionsHash != hash)
+        if (_client is not null && (_binding?.InstructionsHash != hash ||
+            _binding.PendingInstructions is not null && !Leases.HasRetainedWork))
         {
             if (Leases.HasRetainedWork)
             {
-                await UpdateBindingAsync(binding => binding with { PendingInstructions = instructions }, request, token).ConfigureAwait(false);
+                // Refresh the root's history without disconnecting children or terminals. The
+                // next idle reconnect also refreshes the server's settings for compaction.
+                await PublishInstructionsAsync(instructions, hash, token).ConfigureAwait(false);
+                await UpdateBindingAsync(binding => binding with
+                {
+                    DeveloperInstructions = instructions, InstructionsHash = hash, PendingInstructions = instructions,
+                }, request, token).ConfigureAwait(false);
                 return;
             }
             await CloseConnectionAsync(preserveRun: true).ConfigureAwait(false);
@@ -186,6 +193,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                 var resumed = await _client.ThreadResumeAsync(new() { ThreadId = _binding.ThreadId, DeveloperInstructions = instructions, Cwd = request.WorkingDirectory, Model = request.ModelId }, token).ConfigureAwait(false);
                 if (resumed.Thread.CanAcceptDirectInput == false) throw new InvalidOperationException("A native child cannot be resumed as an independent CodeAlta session.");
                 if (resumed.Thread.Id != _binding.ThreadId) throw new IOException("Codex resumed another native thread.");
+                await PublishInstructionsAsync(instructions, hash, token).ConfigureAwait(false);
                 _binding = _binding with { InstructionsHash = hash, DeveloperInstructions = instructions, PendingInstructions = null };
             }
             else
@@ -206,6 +214,29 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
             startup?.TrySetCanceled(token);
             if (startup?.Task.IsFaulted == true) _ = startup.Task.Exception;
         }
+    }
+
+    private async Task PublishInstructionsAsync(string instructions, string hash, CancellationToken token)
+    {
+        // thread/resume updates the server's settings but leaves the original developer message
+        // in model-visible history. Append the replacement at the same role before the next turn.
+        // A complete replacement is safe to repeat if an acknowledgement is lost.
+        var binding = _binding!;
+        if (binding.InstructionsHash == hash || string.Equals(binding.DeveloperInstructions ?? "", instructions, StringComparison.Ordinal)) return;
+        if (binding.RecoveryBlockedReason is { } blocked) throw new InvalidOperationException(blocked);
+        if (binding.InputPending) throw new InvalidOperationException("Reconcile the previous Codex input before changing instructions.");
+        var text = instructions.Length == 0
+            ? "The previous CodeAlta developer instructions and updates for this session no longer apply."
+            : HarnessInstructions.CreateUpdate(null, instructions, "in the original developer message");
+        var item = new JsonObject
+        {
+            ["type"] = "message", ["role"] = "developer",
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = text }),
+        };
+        await _client!.ThreadInjectItemsAsync(new()
+        {
+            ThreadId = binding.ThreadId, Items = [JsonSerializer.SerializeToElement(item, CodexRuntimeJsonContext.Default.JsonObject)],
+        }, token).ConfigureAwait(false);
     }
 
     private async Task PumpAsync(CodexClient client, Channel<CodexServerMessage> messages, CancellationToken token, ChannelReader<CodexServerMessage>? input = null, TaskCompletionSource? startup = null)

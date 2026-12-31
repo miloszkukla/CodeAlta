@@ -100,6 +100,28 @@ public sealed class CodexAttachmentTests
         await Assert.ThrowsAsync<IOException>(() => fixture.Server.Client.AccountReadAsync(new()));
     }
 
+    [TestMethod]
+    public async Task RetainedChild_InstructionChangesReachTheRootWithoutClosingItsProcess()
+    {
+        await using var fixture = new CodexRecoveryFixture();
+        await fixture.InitializeAsync(fixture.Binding(), fixture.UserHistory());
+        var context = FreshContext(fixture);
+        var attachment = (CodexAttachment)fixture.Executor.AttachSession(context);
+        var first = await CodexTurnExecutorTests.ExecuteAsync(fixture.Executor,
+            CodexTurnExecutorTests.Request([CodexTurnExecutorTests.User("one")]) with { State = context.State, SessionInstructions = "initial" });
+        using (attachment.Owner.Leases.Acquire(CodexOwnerLeases.Kind.Descendant))
+        {
+            var second = await CodexTurnExecutorTests.ExecuteAsync(fixture.Executor,
+                CodexTurnExecutorTests.Request([CodexTurnExecutorTests.User("one"), first.AssistantMessage, CodexTurnExecutorTests.User("two")], first)
+                    with { SessionInstructions = "updated" });
+            Assert.AreEqual(first.ProviderSessionId, second.ProviderSessionId);
+            Assert.AreEqual(1, fixture.Factory.Connections.Count);
+            var update = fixture.Server.Requests("thread/inject_items").Single().GetProperty("params");
+            StringAssert.Contains(update.GetProperty("items")[0].GetProperty("content")[0].GetProperty("text").GetString()!, "updated");
+        }
+        await fixture.Executor.DetachSessionAsync(attachment);
+    }
+
     private static AgentProviderSessionContext FreshContext(CodexRecoveryFixture fixture)
         => fixture.Context with { State = fixture.Context.State with { ProviderSessionId = null, ProviderState = null } };
 }

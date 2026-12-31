@@ -105,7 +105,12 @@ public sealed class CodexTurnExecutorTests
         Assert.AreEqual(first.ProviderSessionId, resumed.GetProperty("threadId").GetString());
         Assert.AreEqual(first.ProviderSessionId, second.ProviderSessionId);
         Assert.AreNotEqual(first.ProviderState!.Value.GetProperty("InstructionsHash").GetString(), second.ProviderState!.Value.GetProperty("InstructionsHash").GetString());
-        Assert.AreEqual(0, factory.Connections.Sum(server => server.Requests("thread/inject_items").Length));
+        Assert.IsEmpty(factory.Connections[0].Requests("thread/inject_items"));
+        var update = factory.Connections[1].Requests("thread/inject_items").Single().GetProperty("params");
+        Assert.AreEqual(first.ProviderSessionId, update.GetProperty("threadId").GetString());
+        var item = update.GetProperty("items").EnumerateArray().Single();
+        Assert.AreEqual("developer", item.GetProperty("role").GetString());
+        StringAssert.Contains(item.GetProperty("content")[0].GetProperty("text").GetString()!, "full changed instructions\nsecond line");
         await Assert.ThrowsAsync<IOException>(() => factory.Connections[0].Client.AccountReadAsync(new()));
     }
 
@@ -128,9 +133,40 @@ public sealed class CodexTurnExecutorTests
         var resume = factory.Connections[1].Requests("thread/resume").Single().GetProperty("params");
         Assert.AreEqual("system\n\ndeveloper\n\nparent A", start.GetProperty("developerInstructions").GetString());
         Assert.AreEqual("system\n\ndeveloper\n\nparent B", resume.GetProperty("developerInstructions").GetString());
+        var update = factory.Connections[1].Requests("thread/inject_items").Single().GetProperty("params");
+        StringAssert.Contains(update.GetProperty("items")[0].GetProperty("content")[0].GetProperty("text").GetString()!, "parent B");
+        var third = await ExecuteAsync(executor, Request([User("one"), first.AssistantMessage, User("two"), second.AssistantMessage, User("three")], second) with
+        {
+            SystemMessage = "system", DeveloperInstructions = "developer", SessionInstructions = "parent B",
+        });
+        Assert.AreEqual(second.ProviderSessionId, third.ProviderSessionId);
+        Assert.AreEqual(1, factory.Connections.Sum(server => server.Requests("thread/inject_items").Length));
         Assert.AreEqual(first.ProviderSessionId, resume.GetProperty("threadId").GetString());
         Assert.AreEqual(first.ProviderSessionId, second.ProviderSessionId);
         Assert.AreNotEqual(first.ProviderState!.Value.GetProperty("InstructionsHash").GetString(), second.ProviderState!.Value.GetProperty("InstructionsHash").GetString());
+    }
+
+    [TestMethod]
+    public async Task InstructionChange_RejectionStopsBeforeSubmissionAndCanBeRetried()
+    {
+        await using var factory = new ScriptedCodexFactory();
+        await using var executor = new CodexTurnExecutor(factory.CreateOptions());
+        var first = await ExecuteAsync(executor, Request([User("one")]) with { SessionInstructions = "previous" });
+        factory.Configure = server => server.OnRequest = async (fake, frame) =>
+        {
+            if (frame.GetProperty("method").GetString() != "thread/inject_items") return false;
+            await fake.ErrorAsync(frame, -32602, "Rejected update");
+            return true;
+        };
+        var next = Request([User("one"), first.AssistantMessage, User("two")], first);
+        await Assert.ThrowsExactlyAsync<CodexRpcException>(() => ExecuteAsync(executor, next));
+        Assert.IsEmpty(factory.Connections[1].Requests("turn/start"));
+        factory.Configure = null;
+        var second = await ExecuteAsync(executor, next);
+        Assert.AreEqual(first.ProviderSessionId, second.ProviderSessionId);
+        var cleared = factory.Connections[2].Requests("thread/inject_items").Single().GetProperty("params");
+        StringAssert.Contains(cleared.GetProperty("items")[0].GetProperty("content")[0].GetProperty("text").GetString()!, "no longer apply");
+        CollectionAssert.AreEqual(new[] { "two" }, TextInputs(factory.Connections[2].Requests("turn/start").Single()));
     }
 
     [TestMethod]
