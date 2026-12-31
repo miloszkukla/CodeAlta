@@ -764,6 +764,13 @@ internal sealed partial class CdpPage : IChromiumPage
     private Task MoveAsync(double x, double y, CancellationToken cancellationToken)
         => _session.Input.DispatchMouseEventAsync(new InputDispatchMouseEventParams { Type = "mouseMoved", X = x, Y = y, Button = "none" }, cancellationToken);
 
+    /// <summary>Scrolls the element under the pointer in a desktop viewport. Deltas are in CSS pixels.</summary>
+    internal Task WheelAsync(BrowserPoint point, double deltaX, double deltaY, CancellationToken cancellationToken)
+        => _session.Input.DispatchMouseEventAsync(new InputDispatchMouseEventParams
+        {
+            Type = "mouseWheel", X = point.X, Y = point.Y, DeltaX = deltaX, DeltaY = deltaY,
+        }, cancellationToken);
+
     /// <inheritdoc />
     public Task ClickAsync(BrowserPoint point, int clickCount, CancellationToken cancellationToken) => ClickAtAsync(point.X, point.Y, clickCount, 0, cancellationToken);
 
