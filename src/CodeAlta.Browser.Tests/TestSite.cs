@@ -202,6 +202,8 @@ internal sealed class TestSite : IAsyncDisposable
             const tell = () => parent.postMessage(document.body.innerText.trim().length, '*');
             document.body.addEventListener('input', tell);
             setInterval(tell, 50);
+            // Before layout, innerText can include the script itself. Leave only editable text in the body.
+            document.currentScript.remove();
             </script>
             </body></html>
             """),
