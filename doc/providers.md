@@ -231,15 +231,19 @@ schema types, JSON-RPC transport, client, process, registry and installer) and n
 The built-in plugin `codex-cli` runs OpenAI's standalone `codex-app-server` (JSON-RPC over stdio), so that the model
 loop is Codex's and its sign-in is Codex's own: ChatGPT Business workspaces refuse the sign-in of the `codex` type
 (`3p_delegated_access_policy_denied`), not Codex's. `src/CodeAlta.CodexAppServer` holds the protocol only and no
-CodeAlta runtime type; `src/CodeAlta.Plugin.CodexCli` uses only the public plugin contracts and the harness toolkit.
+CodeAlta runtime type. Both modes use the same plugin, sign-in flow, installer and generated protocol types.
+The default mode uses the harness toolkit. Native mode adds the session adapter in `src/CodeAlta.Agent.Codex`.
 
 - **The release is pinned** (`CodexPinnedRelease`): the latest stable release when it was pinned, never a pre-release,
   with the SHA-256 of the `codex-app-server-package-<target>.tar.gz` of each platform. It is downloaded the first time
   a provider without `command` needs it, into `~/.alta/cache/codex-cli` (`CodexAppServerInstaller`, over
   `PinnedDownloader`). The protocol types are generated from the schema Codex checks in at the same tag, scoped to the
   methods of `codex-app-server-methods.json`; enums and unions accept the values and kinds a later Codex adds. Bump
-  both together: `dotnet run --project src/CodeAlta.CodexAppServer.Generator -- --codex-repo-dir ../codex --source-ref <tag>`,
-  then the live tests (`CodexCliLiveTests`, `CODEALTA_TEST_CODEX_CLI`, `CODEALTA_TEST_CODEX_HOME`, `CODEALTA_TEST_CODEX_TURN=1`).
+  both together. Export the pinned CLI's experimental schema with
+  `codex app-server generate-json-schema --experimental --out <dir>`, then regenerate with
+  `dotnet run --project src/CodeAlta.CodexAppServer.Generator -- --codex-repo-dir ../codex --source-ref <tag> --experimental-schema-dir <dir>`.
+  Run the live tests (`CodexCliLiveTests`, `CODEALTA_TEST_CODEX_CLI`, `CODEALTA_TEST_CODEX_HOME`, `CODEALTA_TEST_CODEX_TURN=1`).
+- **Managed mode** is the default. The following settings apply to it.
 - **A home of CodeAlta's per provider** (`CODEX_HOME`, `CodexAppServerHome`), never `~/.codex`: CodeAlta writes its
   `config.toml` before each start (`CodexCliHomeConfig`), with Codex's sandbox, sub-agents, skills, plugins, hooks,
   apps, memories and reviewer off. What depends on the session goes with each `thread/start`, `thread/resume` and
@@ -257,6 +261,22 @@ CodeAlta runtime type; `src/CodeAlta.Plugin.CodexCli` uses only the public plugi
   whose every approval is refused: `apply_patch` has no switch.
 - **The sign-in runs in CodeAlta**: `account/login/start` (browser or device code) in a short-lived app-server of the
   home, shown to the user through the prompt of `IPluginProviderAccount.SignInAsync`.
+
+##### Native sessions
+
+`native_mode = true` selects `CodexModelProviderRuntime` for the same `codex-cli` provider. Its
+`NativeSessionProtocol` is `codex-app-server`. The hub checks this identity before reopening a journal, so
+changing the provider type or disabling native mode cannot send native history to a different runtime.
+The profile comes from `codex_home`, then `CODEX_HOME`, then `~/.codex`. Neither sign-in nor session startup
+writes managed settings into that profile. Codex controls its own sandbox, instructions and approvals.
+Native sessions reject CodeAlta sandbox hosts, confidential providers and read-only tools before launch.
+
+The adapter opts into the experimental protocol at initialization. It exposes CodeAlta tools as dynamic
+tools and journals native thread and turn identities, tool outcomes and background terminals. The runtime
+keeps the owning process while child sessions or background work remain active. Child views share their
+parent's connection. The user can observe a child and interrupt its current turn. Recovery checks the
+thread and parent identities and reads native history before continuing. Approval requests from Codex
+require a user decision even when CodeAlta tools would be approved automatically.
 
 #### Provider types of plugins
 

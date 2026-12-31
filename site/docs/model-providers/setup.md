@@ -202,6 +202,8 @@ display_name = "Codex CLI"
 # command = "/opt/homebrew/bin/codex"   # a codex or codex-app-server you installed, instead of the one CodeAlta downloads
 ```
 
+### Managed mode (default)
+
 - **Its own folder.** Each provider has a Codex folder of its own (`CODEX_HOME`), separate from the `~/.codex` of your Codex CLI: CodeAlta writes the settings of that folder, so your own settings, MCP servers and skills do not apply. Several accounts are several providers. `~/.codex` cannot be used.
 - **CodeAlta's way.** Codex gets CodeAlta's instructions and tools. Its own sub-agents, skills, plugins, hooks and memories are off: sub-agents are CodeAlta sessions you see, skills are CodeAlta's. The AGENTS.md of the project reaches it with CodeAlta's instructions.
 - **Images.** With a model that reads images, Codex can generate one when you ask for it. The image shows in the session after its call, and CodeAlta keeps a copy with the session. Codex also saves it in its folder, under `generated_images`.
@@ -209,6 +211,24 @@ display_name = "Codex CLI"
 - **Sessions.** A session keeps its Codex thread: it goes on after a restart, and a fork or a rewind continues from the same point of the thread. Codex compacts its own context. A message sent while Codex works steers its turn, and ends a wait of Codex, which shows as a call.
 - **The version.** A provider without `command` runs the version CodeAlta is tested with, and moves to the next one with CodeAlta. A program you name runs as it is; its status says when it is another version.
 - **Workspace policies.** A Business or Enterprise workspace can forbid what CodeAlta runs Codex with (full access, with its own sandbox off). The session then says that the configuration could not be loaded.
+
+### Native Codex mode (experimental)
+
+To use your existing Codex sign-in, instructions and sandbox settings, add a separate **Codex CLI** provider. In its advanced settings, turn on **Native Codex mode**. Leave **Codex home** empty to use `CODEX_HOME` or, if unset, `~/.codex`. You can also name a different Codex profile.
+
+```toml
+[providers.codex-native]
+type = "codex-cli"
+display_name = "Codex Native"
+native_mode = true
+# codex_home = "~/.codex-work"
+```
+
+CodeAlta leaves this profile's `config.toml` alone. Only use a profile you trust. Its Codex tools, MCP servers and hooks can run with the permissions you configured there. Keep managed and native providers in separate folders. If you turn native mode off, clear **Codex home** to return to the managed folder. CodeAlta refuses to replace a user-written configuration or use its managed settings in native mode.
+
+Select the new provider for a new session. Codex can call CodeAlta tools, ask questions and run its own subagents and background terminals. Open a child session to follow its work or stop its current turn. Send instructions to the parent session. Codex manages its sandbox and approval policy. CodeAlta's permission mode applies to CodeAlta tools. When Codex requests an additional permission, CodeAlta asks you or declines unsupported requests.
+
+Native mode needs a regular writable session. For sandboxed, confidential or read-only CodeAlta sessions, leave native mode off. Use the pinned Codex version for the experimental APIs.
 
 ## Copilot
 
