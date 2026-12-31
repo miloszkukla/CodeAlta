@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.Processes;
+using CodeAlta.Core.Storage;
 using MxcFilesystem = Microsoft.Mxc.Sdk.V1.Policy.Filesystem;
 
 namespace CodeAlta.Sandbox;
@@ -76,7 +77,8 @@ public static class SandboxHostDiscovery
             Environment = environment,
             ToolFolders = ToolFolders(environment),
             ProgramFolders = ProgramFolders(environment),
-            SecretFolders = [.. secretFolders],
+            SecretFolders = [.. secretFolders.SelectMany(static path => ProfileDocuments.NativeFor(path) is { } native
+                ? native.PrivatePaths.Prepend(path) : new[] { path }).Distinct(SandboxPolicyBuilder.PathComparer)],
         };
     }
 
