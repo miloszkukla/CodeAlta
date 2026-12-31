@@ -44,6 +44,9 @@ public sealed record SessionPermissionSnapshot(
     /// <summary>Gets the change of the vaults the request asks, for a request of kind <c>credential</c>; null otherwise.</summary>
     public SessionPermissionCredential? Credential { get; init; }
 
+    /// <summary>Gets the complete list of additional access requested by a provider, one grant per line.</summary>
+    public string? AdditionalAccess { get; init; }
+
     /// <summary>Gets the sessions the request asks to delete, for a request of kind <c>sessionDeletion</c>; null otherwise.</summary>
     public SessionPermissionSessionDeletion? SessionDeletion { get; init; }
 
@@ -700,7 +703,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     private bool IsCanceled(PendingPermission pending)
         => pending.CancellationToken.IsCancellationRequested || (pending.OwnedExecution is { } execution && !CanUse(execution));
 
-    // A request the owned review can present: it is addressed to this execution, and it is one of the two kinds
+    // A request the owned review can present: it is addressed to this execution, and it is one of the supported kinds
     // the review shows. A richer command prompt (parsed actions, network access, a policy amendment) is still
     // refused rather than shown as less than it is. A command or a reason longer than the review shows is shown
     // cut, and says so (`Shortened`): refused, it would be denied without the user seeing it at all.
@@ -732,8 +735,19 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
                 && ValidOwnedText(credential.Detail, OwnedReasonLimit, required: true),
             AgentSessionDeletionPermissionRequest deletion => request.Kind == AgentSessionDeletionPermissionRequest.SessionDeletionKind
                 && deletion.Count > 0 && ValidOwnedText(deletion.Detail, OwnedCommandLimit, required: true),
+            AgentAdditionalPermissionRequest grant => request.Kind == "additionalPermissions"
+                && grant.ReadPaths.Count + grant.WritePaths.Count <= 128
+                && grant.ReadPaths.Concat(grant.WritePaths).All(path => ValidOwnedText(path, OwnedDirectoryLimit, required: true, identity: true) && Path.IsPathFullyQualified(path))
+                && ValidOwnedText(grant.Reason, OwnedReasonLimit, required: false)
+                && GrantDescription(grant).Length is > 0 and <= OwnedCommandLimit,
             _ => false,
         };
+
+    // Keep the exact permissions distinct from the explanation supplied by the agent. A grant is never shortened.
+    private static string GrantDescription(AgentAdditionalPermissionRequest grant)
+        => string.Join("\n", grant.ReadPaths.Select(static path => $"Read: {path}")
+            .Concat(grant.WritePaths.Select(static path => $"Write: {path}"))
+            .Concat(grant.Network ? ["Network access"] : Array.Empty<string>()));
 
     private static bool Addressed(OwnedPermissionExecution execution, AgentPermissionRequest request)
         => request.SessionId == execution.SessionId && request.ProviderId.Value == execution.ProviderId
@@ -742,7 +756,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             && (!execution.RunBound || request.RunId is null || request.RunId == execution.RunId);
 
     // The presented form of an eligible request: a command carries its command line and folder, a file change
-    // carries the root it asks to write under. Only a kind <see cref="Eligible"/> accepted reaches this.
+    // carries the root it asks to write under; an additional grant lists every path and network access.
+    // Only a kind <see cref="Eligible"/> accepted reaches this.
     private static SessionPermissionSnapshot OwnedSnapshot(SessionPermissionHandle handle, AgentPermissionRequest request)
         => OwnedShape(handle, request) with { DenialTakesFeedback = request.DenialTakesFeedback, RequiresUserDecision = request.RequiresUserDecision };
 
@@ -780,6 +795,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             {
                 SessionDeletion = new(deletion.Count, deletion.Detail),
             },
+            AgentAdditionalPermissionRequest grant => new(handle, request.ProviderId, request.Timestamp, request.Kind,
+                null, null, grant.Reason, null) { AdditionalAccess = GrantDescription(grant) },
             _ => throw new InvalidOperationException($"A permission request of kind '{request.Kind}' is not presented by the owned review."),
         };
 
@@ -822,9 +839,11 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         var handle = new SessionPermissionHandle(sessionId, request.RunId?.Value, request.InteractionId, Guid.NewGuid());
         var command = request as AgentCommandPermissionRequest;
         var file = request as AgentFileChangePermissionRequest;
+        var grant = request as AgentAdditionalPermissionRequest;
         var snapshot = new SessionPermissionSnapshot(handle, request.ProviderId, request.Timestamp, request.Kind,
-            command?.Command, command?.WorkingDirectory, command?.Reason ?? file?.Reason ?? (request as AgentGenericPermissionRequest)?.ReviewDescription, file?.GrantRoot)
+            command?.Command, command?.WorkingDirectory, command?.Reason ?? file?.Reason ?? grant?.Reason ?? (request as AgentGenericPermissionRequest)?.ReviewDescription, file?.GrantRoot)
         {
+            AdditionalAccess = grant is null ? null : GrantDescription(grant),
             Skill = request is AgentSkillPermissionRequest skill ? new(skill.Server, skill.SkillName, skill.Uri, skill.FileCount, skill.TotalBytes, skill.Dynamic) : null,
             Browser = request is AgentBrowserPermissionRequest browser ? new(browser.Browser, browser.Profile, browser.Site) : null,
             Credential = request is AgentCredentialPermissionRequest credential ? new(credential.Action, credential.Subject, credential.Detail) : null,

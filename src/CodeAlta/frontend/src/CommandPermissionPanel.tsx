@@ -244,6 +244,7 @@ export function CommandPermissionPanel({ reviewer, epoch, sessionId, canReview, 
       : entry.kind === "credential" && entry.credential
       ? t(entry.credential.action === "bind" ? "Keep the secret {name} in a vault?" : entry.credential.action === "unbind" ? "Stop keeping the secret {name} in a vault?"
         : entry.credential.action === "add_provider" ? "Add the credential provider {name}?" : "Remove the credential provider {name}?", { name: entry.credential.subject })
+      : entry.kind === "additionalPermissions" ? t("Allow this additional access?")
       : t(entry.outsideSandbox ? "Run outside the sandbox?" : entry.kind === "commandExecution" ? "Allow this command?" : "Allow file changes under this folder?")}</h3>
     <p className="sr-only" role="status">{t("A request waits for your permission.")}</p>
     {entry.kind === "skill" && entry.skill
@@ -289,6 +290,7 @@ export function CommandPermissionPanel({ reviewer, epoch, sessionId, canReview, 
       : entry.kind === "commandExecution"
       ? <><pre data-permission-command>{entry.command}</pre>
         <p className="detail"><code data-permission-directory>{entry.workingDirectory}</code></p></>
+      : entry.kind === "additionalPermissions" ? <pre data-permission-additional-access>{entry.additionalAccess}</pre>
       : <pre data-permission-grant-root>{entry.grantRoot}</pre>}
     {/* Why the agent asks to leave the sandbox, in its own words. */}
     {entry.reason !== null && entry.reason.trim() && (entry.outsideSandbox

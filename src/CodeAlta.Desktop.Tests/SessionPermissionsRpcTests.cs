@@ -44,6 +44,28 @@ public sealed class SessionPermissionsRpcTests
     }
 
     [TestMethod]
+    public async Task AdditionalAccess_RequiresAnExactBoundedGrantSeparateFromTheReason()
+    {
+        var entry = Entry();
+        var grant = entry.Request with
+        {
+            Kind = "additionalPermissions", Command = null, WorkingDirectory = null,
+            Reason = "Check dependencies", AdditionalAccess = "Read: /workspace\nNetwork access",
+        };
+        var service = Service(new([entry with { Request = grant }], false));
+        var page = await service.ListAsync(new(Epoch, "session"), default);
+        Assert.AreEqual("ok", page.Status);
+        Assert.AreEqual(grant.AdditionalAccess, page.Entries.Single().AdditionalAccess);
+        Assert.AreEqual(grant.Reason, page.Entries.Single().Reason);
+        foreach (var invalid in new[] { grant with { AdditionalAccess = null }, grant with { Shortened = true },
+            grant with { Command = "other" }, grant with { AdditionalAccess = new string('x', 4097) } })
+        {
+            var refused = Service(new([entry with { Request = invalid }], false));
+            Assert.AreEqual("wire_limit", (await refused.ListAsync(new(Epoch, "session"), default)).Status);
+        }
+    }
+
+    [TestMethod]
     public async Task ListValidationEpochDisabledAndPreCancellation_DoNotInvokeBackend()
     {
         foreach (var enabled in new[] { false, true })

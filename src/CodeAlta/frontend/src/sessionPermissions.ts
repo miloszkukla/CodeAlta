@@ -250,6 +250,11 @@ export function signInOf(subject: string, detail: string): { site: string; label
 // folder, a file change has the root it asks to write under, a skill has the skill of an MCP server it asks to load,
 // a browser request has the user's browser and profile, and the site when it asks for one.
 function shaped(entry: SessionPermissionCommand): boolean {
+  if (entry.kind === "additionalPermissions")
+    return text(entry.additionalAccess, 4096, true) && !entry.shortened
+      && entry.command === null && entry.workingDirectory === null && entry.grantRoot === null
+      && entry.skill == null && entry.browser == null && entry.credential == null && entry.sessionDeletion == null;
+  if (entry.additionalAccess != null) return false;
   if (entry.kind === "skill") {
     const skill = entry.skill;
     return !!skill && identity(skill.server) && identity(skill.name) && text(skill.uri, 1024, true)

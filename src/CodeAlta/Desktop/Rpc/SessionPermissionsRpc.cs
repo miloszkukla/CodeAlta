@@ -71,6 +71,9 @@ internal sealed class SessionPermissionsService
                 {
                     "commandExecution" => Text(value.Command, 4096, true) && Text(value.WorkingDirectory, 1024, true) && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
                     "fileChange" => Text(value.GrantRoot, 1024, true) && value.Command is null && value.WorkingDirectory is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
+                    "additionalPermissions" => Text(value.AdditionalAccess, 4096, true) && !value.Shortened
+                        && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null
+                        && value.Browser is null && value.Credential is null && value.SessionDeletion is null,
                     "browser" => value.Browser is { } browser && Identity(browser.Browser) && Identity(browser.Profile) && (browser.Site is null || Identity(browser.Site))
                         && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.SessionDeletion is null,
                     "skill" => value.Skill is { } skill && Identity(skill.Server) && Identity(skill.Name) && Text(skill.Uri, 1024, true)
@@ -84,6 +87,7 @@ internal sealed class SessionPermissionsService
                 };
                 if (entry?.Handle is not { } handle || entry.Request is not { } summary || handle.Attempt is null
                     || handle.Attempt != summary.Handle || handle.Attempt.SessionId != request.SessionId
+                    || summary.Kind != "additionalPermissions" && summary.AdditionalAccess is not null
                     || !shaped || !Identity(summary.ProviderId.Value) || !Text(summary.Reason, 1024, false)
                     || !attempts.Add(handle.Attempt.AttemptId)) return Error("wire_limit");
                 var wireHandle = new SessionPermissionCommandHandle(handle.OperationId.ToString("D"), handle.RuntimeInstanceId.ToString("D"),
@@ -92,6 +96,7 @@ internal sealed class SessionPermissionsService
                 if (!TryHandle(wireHandle, out _)) return Error("wire_limit");
                 entries.Add(new(wireHandle, summary.ProviderId.Value, summary.Kind, summary.Command, summary.WorkingDirectory, summary.GrantRoot, summary.Reason)
                 {
+                    AdditionalAccess = summary.AdditionalAccess,
                     Shortened = summary.Shortened,
                     OutsideSandbox = summary.OutsideSandbox,
                     DenialTakesFeedback = summary.DenialTakesFeedback,
@@ -228,6 +233,10 @@ internal sealed record SessionPermissionCommand(SessionPermissionCommandHandle H
 
     /// <summary>The change of the vaults a <c>credential</c> request asks; null for another kind.</summary>
     public SessionPermissionCredentialEntry? Credential { get; init; }
+
+    /// <summary>The complete grant requested by an <c>additionalPermissions</c> request, one line per entry.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AdditionalAccess { get; init; }
 
     /// <summary>The archived sessions a <c>sessionDeletion</c> request asks to delete; null for another kind.</summary>
     public SessionPermissionSessionDeletionEntry? SessionDeletion { get; init; }

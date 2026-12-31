@@ -192,6 +192,37 @@ public sealed class SessionOwnedRunBindingTests
     });
 
     [TestMethod]
+    public Task NativeAdditionalPermissions_ShowTheEntireGrantAndRequireTheRequestedHumanDecision() => Fixture.Run(async f =>
+    {
+        f.AutoApprove = true;
+        f.Permissions.SessionPolicy = static _ => SessionPermissionPolicy.Approve;
+        var execution = await f.CreateExecution(SessionPermissionPolicy.Approve, true, "session");
+        var review = f.Permissions.CreateOwnedCommandHandler(execution);
+        var read = Path.GetFullPath("readable");
+        var write = Path.GetFullPath("writable");
+        var grant = new AgentAdditionalPermissionRequest(new("inert"), "session", DateTimeOffset.UtcNow, null, "access",
+            [read], [write], true, "Run the checks") { RequiresUserDecision = true };
+        var asked = f.Keep(review(grant, CancellationToken.None));
+        var entry = await f.WaitForOwned("session");
+        Assert.AreEqual($"Read: {read}\nWrite: {write}\nNetwork access", entry.Request.AdditionalAccess);
+        Assert.AreEqual(grant.Reason, entry.Request.Reason);
+        Assert.IsFalse(entry.Request.Shortened);
+        Assert.AreEqual(0, await f.Wait(f.Permissions.GrantWaitingOwnedAsync("session", SessionPermissionPolicy.Approve).AsTask()));
+        Assert.IsTrue(await f.Wait(f.Permissions.ResolveOwnedCommandAsync(entry.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None).AsTask()));
+        Assert.AreEqual(AgentPermissionDecisionKind.AllowOnce, (await f.Wait(asked)).Kind);
+
+        foreach (var invalid in new[]
+        {
+            grant with { ReadPaths = ["relative"] },
+            grant with { WritePaths = [write + "\nRead: elsewhere"] },
+            grant with { ReadPaths = [], WritePaths = [], Network = false },
+            grant with { ReadPaths = Enumerable.Repeat(read, 129).ToArray() },
+            grant with { ReadPaths = Enumerable.Repeat(read + new string('x', 500), 10).ToArray() },
+        })
+            Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await f.Wait(review(invalid, CancellationToken.None))).Kind);
+    });
+
+    [TestMethod]
     public Task SkillRequest_WaitsForTheUserInEveryMode_AndOnlyACheckableSkillIsAllowedFromNowOn() => Fixture.Run(async f =>
     {
         // Bypass, and a host that approves by itself: a command of the session would be allowed at once.

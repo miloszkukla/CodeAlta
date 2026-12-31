@@ -213,6 +213,19 @@ test("malformed command windows are rejected whole without enabling approval", (
   }
 }));
 
+test("additional access is reviewable only as a complete grant kept separate from the reason", () => Fixture.run(async f => {
+  const grant = { ...command(), kind: "additionalPermissions", command: null, workingDirectory: null,
+    additionalAccess: "Read: /workspace\nNetwork access", reason: "Check dependencies" };
+  const states: PermissionReviewState[] = [];
+  const scope = f.reviewer(async () => page([grant]), async () => { throw Error("not expected"); })
+    .forSelection(request, f.controller().signal, value => states.push(value));
+  await f.wait(scope.refresh());
+  const entry = ready(states).entries[0];
+  assert.equal(entry.additionalAccess, grant.additionalAccess);
+  assert.equal(entry.reason, grant.reason);
+  assert.equal(offersAllowAlways(entry), false);
+}));
+
 test("a file change is reviewed like a command, by the root it asks to write under", () => Fixture.run(async f => {
   const entry = fileChange();
   const states: PermissionReviewState[] = []; const handles: unknown[] = [];
