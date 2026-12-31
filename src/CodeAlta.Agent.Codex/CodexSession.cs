@@ -156,7 +156,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         var instructions = string.Join("\n\n", new[] { request.SystemMessage, request.DeveloperInstructions }.Where(static text => !string.IsNullOrWhiteSpace(text)));
         var hash = Hash(instructions);
         var canonical = request.CanonicalConversation ?? request.Conversation;
-        if (_binding is not null && (_binding.HistoryMessages > canonical.Count || HistoryHash(canonical.Take(_binding.HistoryMessages)) != _binding.HistoryHash))
+        if (_binding is not null && !MatchesHistory(_binding, canonical))
         {
             if (Leases.HasRetainedWork) throw new InvalidOperationException("Codex history replacement remains pending while native work retains its original binding.");
             await CloseConnectionAsync(preserveRun: true).ConfigureAwait(false);

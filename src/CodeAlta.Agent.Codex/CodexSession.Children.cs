@@ -204,12 +204,13 @@ internal sealed partial class CodexSession
         {
             if (route.View is null) route.Lease.Dispose();
             route.Ready.TrySetException(ex);
-            if (_persistence is { } context && !token.IsCancellationRequested)
-                await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, sessionId,
-                    [new AgentRawEvent(context.ProviderId, sessionId, DateTimeOffset.UtcNow, "codex.childUnavailable", Schema("\"" + JsonEncodedText.Encode(route.ThreadId) + "\""))], token).ConfigureAwait(false);
             // Unknown or quarantined traffic cannot borrow the root context. Keep draining and deny callbacks.
             try
             {
+                // A journal-only resume can retire an unused owner as soon as Ready fails.
+                if (_persistence is { } context && !token.IsCancellationRequested)
+                    await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, sessionId,
+                        [new AgentRawEvent(context.ProviderId, sessionId, DateTimeOffset.UtcNow, "codex.childUnavailable", Schema("\"" + JsonEncodedText.Encode(route.ThreadId) + "\""))], token).ConfigureAwait(false);
                 if (!token.IsCancellationRequested)
                     await foreach (var message in route.Input.Reader.ReadAllAsync(token).ConfigureAwait(false))
                         if (DenyUnownedAsync(message) is { } denial) await denial.ConfigureAwait(false);

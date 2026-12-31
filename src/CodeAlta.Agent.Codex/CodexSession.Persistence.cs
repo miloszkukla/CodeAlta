@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.CodexAppServer;
 
 namespace CodeAlta.Agent.Codex;
 
@@ -96,4 +97,13 @@ internal sealed record CodexOwnerCheckpoint
     public string? WorkingDirectory { get; init; }
     public string? Command { get; init; }
     public string? CodexHome { get; init; }
+
+    internal bool MatchesOwner(string rootSessionId, string providerKey, CodexModelProviderRuntimeOptions options)
+    {
+        if (RootSessionId != rootSessionId || OwnerId != Binding.OwnerId || ProviderKey != providerKey || Command != options.Command) return false;
+        if (CodexHome == options.CodexHome) return true;
+        // The original native provider left an inherited profile unset. The plugin resolves
+        // that profile before launch. Never treat a missing path as an arbitrary profile.
+        return CodexHome is null && options.CodexHome == CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, string.Empty, providerKey);
+    }
 }

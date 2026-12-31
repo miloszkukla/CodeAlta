@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.CodexAppServer;
 
 namespace CodeAlta.Agent.Codex.Tests;
 
@@ -8,9 +11,10 @@ namespace CodeAlta.Agent.Codex.Tests;
 public sealed class CodexNativeChildRecoveryTests
 {
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ColdChildResume_ResumesOriginalParentsBeforeChildrenAndPreservesReplacementRoot(bool replaceRoot)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public async Task ColdChildResume_ResumesOriginalParentsBeforeChildrenAndPreservesReplacementRoot(bool replaceRoot, bool resolveNativeHome)
     {
         await using var fixture = new CodexNativeChildFixture();
         await fixture.StartAsync();
@@ -45,7 +49,8 @@ public sealed class CodexNativeChildRecoveryTests
                 return false;
             };
         };
-        await using var executor = new CodexTurnExecutor(fixture.Core.Factory.CreateOptions(controlTimeout: TestTime.Seconds(5)));
+        var home = resolveNativeHome ? CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, fixture.Core.Path, "codex-server") : null;
+        await using var executor = new CodexTurnExecutor(fixture.Core.Factory.CreateOptions(codexHome: home, controlTimeout: TestTime.Seconds(5)));
         await using var runtime = new AgentRuntime(new("codex-server"), "Codex App Server", new() { StateRootPath = fixture.Core.Path,
             Providers = [new() { Provider = fixture.Core.Context.Provider, TurnExecutor = executor }] });
 
@@ -78,6 +83,58 @@ public sealed class CodexNativeChildRecoveryTests
             Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Kind == AgentContentKind.Assistant && item.Content.StartsWith("original ", StringComparison.Ordinal)));
             Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.Kind == AgentContentKind.Assistant && item.Content.StartsWith("recovered ", StringComparison.Ordinal)));
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OriginalChildJournal_OnlyResumesAnUnchangedObservedToolResult(bool edited)
+    {
+        await using var fixture = new CodexNativeChildFixture();
+        await fixture.StartAsync();
+        await fixture.AttachAsync("child-a", "thread-1", "turn-1", "child-turn");
+        await fixture.FinishChildAsync("child-a", "child-turn", "original child answer");
+        await fixture.FinishRootAsync();
+        var binding = fixture.Views["child-a"].Binding;
+        var description = fixture.Server.NativeThreads["child-a"].DeepClone().AsObject();
+        await fixture.Core.Session.DisposeAsync();
+        await fixture.Core.Executor.DisposeAsync();
+        fixture.Views.Clear();
+
+        var store = fixture.Core.Store;
+        var history = await store.ReadEventsAsync(binding.SessionId);
+        var state = (await store.GetStateAsync(binding.SessionId))!;
+        var messages = AgentSession.ReplayConversation(history, state, normalizeMissingResults: false);
+        var original = messages.Select(message => message.ToJson()).Append(CodexLegacyRecoveryTests.CallJson).Append(CodexLegacyRecoveryTests.ResultJson);
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", original))));
+        var raw = history.OfType<AgentRawEvent>().Last(item => item.BackendEventType == "codex.childCheckpoint");
+        var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint)!;
+        checkpoint = checkpoint with { Sequence = checkpoint.Sequence + 1, Binding = checkpoint.Binding with { HistoryMessages = messages.Count + 2, HistoryHash = hash } };
+        var output = CodexLegacyRecoveryTests.ResultJson;
+        if (edited) output = output.Replace("done", "edited", StringComparison.Ordinal);
+        await store.AppendEventsAsync(state.ProtocolFamily!, binding.ProviderKey, binding.SessionId,
+        [
+            raw with { BackendEventType = "local.assistantMessage", Raw = JsonElement.Parse(CodexLegacyRecoveryTests.CallJson) },
+            raw with { BackendEventType = "local.toolMessage", Raw = JsonElement.Parse(output) },
+            raw with { Raw = JsonSerializer.SerializeToElement(checkpoint, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint) },
+        ]);
+        fixture.Core.Factory.Configure = server =>
+        {
+            server.NativeThreads["child-a"] = description;
+            AddCompletedHistory(server, "child-a", "child-turn", "original child answer");
+        };
+        var home = CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, fixture.Core.Path, "codex-server");
+        await using var executor = new CodexTurnExecutor(fixture.Core.Factory.CreateOptions(codexHome: home));
+        await using var runtime = new AgentRuntime(new("codex-server"), "Codex App Server", new() { StateRootPath = fixture.Core.Path,
+            Providers = [new() { Provider = fixture.Core.Context.Provider, TurnExecutor = executor }] });
+
+        var view = (IAgentNativeSessionView)await runtime.ResumeSessionAsync(binding.SessionId, new() { NativeChildren = fixture.Host, OnPermissionRequest = DenyAsync }).WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual(!edited, view.CanControl);
+        Assert.AreEqual(!edited, fixture.Views.ContainsKey("child-a"));
+        Assert.AreEqual(!edited, fixture.Server.Requests("thread/resume").Any(frame => frame.GetProperty("params").GetProperty("threadId").GetString() == "child-a"));
+        Assert.AreEqual(1, (await view.GetHistoryAsync()).OfType<AgentRawEvent>().Count(item => item.BackendEventType == "local.toolMessage"));
+        Assert.AreEqual(0, fixture.Server.Requests("turn/start").Length);
+        if (edited) Assert.AreEqual(state.ProviderState!.Value.GetRawText(), (await store.GetStateAsync(binding.SessionId))!.ProviderState!.Value.GetRawText());
     }
 
     [TestMethod]

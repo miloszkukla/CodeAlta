@@ -7,6 +7,34 @@ namespace CodeAlta.Agent.Codex;
 
 internal sealed partial class CodexSession
 {
+    internal sealed class ChildHistoryMismatchException() : IOException("The child history no longer matches its native thread.");
+
+    private static bool MatchesHistory(CodexBinding binding, IReadOnlyList<AgentConversationMessage> conversation)
+    {
+        if (binding.HistoryMessages < 0 || binding.HistoryMessages > conversation.Count) return false;
+        var prefix = conversation.Take(binding.HistoryMessages);
+        if (HistoryHash(prefix) == binding.HistoryHash) return true;
+        return prefix.Any(static message => message.Parts.Any(IsObservedResult))
+            && Hash(string.Join("\n", prefix.Select(SerializeOriginalMessage))) == binding.HistoryHash;
+    }
+
+    private static bool IsObservedResult(AgentMessagePart part)
+        => part is AgentMessagePart.ToolResult { Result.Origin: AgentToolResultOrigin.Observed };
+
+    // Original Codex journals hashed observed tool outcomes with the default origin
+    // written explicitly. Restore just that field, then verify the entire prefix.
+    // The next successful checkpoint uses the current serialization.
+    private static string SerializeOriginalMessage(AgentConversationMessage message)
+    {
+        if (!message.Parts.Any(IsObservedResult))
+            return JsonSerializer.Serialize(message, AgentJsonSerializerContext.Default.AgentConversationMessage);
+        var original = JsonSerializer.SerializeToNode(message, AgentJsonSerializerContext.Default.AgentConversationMessage)!;
+        for (var index = 0; index < message.Parts.Count; index++)
+            if (IsObservedResult(message.Parts[index]))
+                original["parts"]![index]!["result"]!["origin"] = nameof(AgentToolResultOrigin.Observed);
+        return original.ToJsonString();
+    }
+
     internal async Task<AgentProviderRecoveryResult> RecoverAsync(AgentProviderSessionContext context, CodexBinding binding, CancellationToken token)
     {
         using var operation = Leases.Acquire(CodexOwnerLeases.Kind.Operation);
@@ -20,7 +48,7 @@ internal sealed partial class CodexSession
             {
                 var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
                 if (checkpoint?.OwnerId != OwnerId) continue;
-                if (checkpoint.RootSessionId != (_root?.SessionId ?? sessionId) || checkpoint.ProviderKey != context.Provider.ProviderKey || checkpoint.Command != options.Command || checkpoint.CodexHome != options.CodexHome)
+                if (!checkpoint.MatchesOwner(_root?.SessionId ?? sessionId, context.Provider.ProviderKey, options))
                     throw new IOException("The durable Codex owner does not match this session or profile.");
                 if (checkpoint.Sequence <= _checkpointSequence) continue;
                 binding = checkpoint.Binding;
@@ -28,8 +56,10 @@ internal sealed partial class CodexSession
             }
             _binding = binding;
             var originalConversation = AgentSession.ReplayConversation(context.History, context.State, normalizeMissingResults: false);
-            if (binding.HistoryMessages > originalConversation.Count || HistoryHash(originalConversation.Take(binding.HistoryMessages)) != binding.HistoryHash)
+            if (!MatchesHistory(binding, originalConversation))
             {
+                // A native child cannot start a replacement thread of its own.
+                if (_root is not null) throw new ChildHistoryMismatchException();
                 if (Leases.HasRetainedWork) throw new InvalidOperationException("Codex history replacement remains pending while native work retains its original binding.");
                 await CloseConnectionAsync().ConfigureAwait(false);
                 var replaced = context.State with { ProviderSessionId = null, ProviderState = null };

@@ -173,11 +173,16 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
     {
         CheckSession(context);
         var rootHistory = await context.Store.ReadEventsAsync(binding.RootSessionId, token).ConfigureAwait(false);
-        var checkpoints = rootHistory.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == "codex.ownerCheckpoint")
-            .Select(raw => raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint))
-            .Where(checkpoint => checkpoint?.OwnerId == binding.RootOwnerId).ToArray();
-        var checkpoint = checkpoints.LastOrDefault();
-        if (checkpoint is null || checkpoint.ProviderKey != binding.ProviderKey || checkpoint.Binding.ThreadId != binding.RootThreadId || checkpoint.Command != options.Command || checkpoint.CodexHome != options.CodexHome)
+        CodexOwnerCheckpoint? checkpoint = null;
+        foreach (var raw in rootHistory.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == "codex.ownerCheckpoint"))
+        {
+            var candidate = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
+            if (candidate?.OwnerId != binding.RootOwnerId) continue;
+            if (!candidate.MatchesOwner(binding.RootSessionId, binding.ProviderKey, options))
+                return new JournalNativeSessionView(context.ProviderId, binding, context.Store);
+            if (checkpoint is null || checkpoint.Sequence < candidate.Sequence) checkpoint = candidate;
+        }
+        if (checkpoint is null || checkpoint.Binding.ThreadId != binding.RootThreadId)
             return new JournalNativeSessionView(context.ProviderId, binding, context.Store);
         CodexSession owner;
         lock (_ownerGate)
@@ -187,7 +192,12 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
             CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
         var rootState = new AgentSessionState { SessionId = binding.RootSessionId, ProtocolFamily = context.Provider.ProtocolFamily, ProviderKey = binding.ProviderKey, UpdatedAt = DateTimeOffset.UtcNow };
         await owner.RestorePassiveOwnerAsync(context with { Summary = rootSummary, State = rootState, History = rootHistory }, checkpoint, token).ConfigureAwait(false);
-        return await owner.ResumeChildAsync(binding, token).ConfigureAwait(false);
+        try { return await owner.ResumeChildAsync(binding, token).ConfigureAwait(false); }
+        catch (CodexSession.ChildHistoryMismatchException)
+        {
+            await RetireIfUnusedAsync(owner).ConfigureAwait(false);
+            return new JournalNativeSessionView(context.ProviderId, binding, context.Store);
+        }
     }
     internal async Task ShutdownAsync()
     {
