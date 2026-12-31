@@ -58,6 +58,28 @@ internal sealed class BookmarkStore
             await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, cancellationToken);
 
+    // During automatic cleanup the session lease excludes other processes adding a bookmark.
+    // Probe only this session, including bookmarks of messages, without relying on a host's snapshot.
+    internal async ValueTask<bool> HasSessionAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        if (_documents is { } documents)
+            return await Task.Run(() => documents.Store.Query(documents.Prefix,
+                new ProfileFilter(nameof(Bookmark.SessionId), sessionId)).Count != 0, cancellationToken).ConfigureAwait(false);
+
+        var generation = Generation;
+        var version = await _database.GetVersionAsync(Owner, cancellationToken).ConfigureAwait(false);
+        if (version == 0) return generation != Generation;
+        if (version != SchemaVersion) return true;
+        var found = await _database.ReadAsync(Owner, async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT 1 FROM {Table} WHERE session_id = $id LIMIT 1;";
+            command.Parameters.AddWithValue("$id", sessionId);
+            return await command.ExecuteScalarAsync(token).ConfigureAwait(false) is not null;
+        }, cancellationToken).ConfigureAwait(false);
+        return found || generation != Generation;
+    }
+
     /// <summary>Reads every bookmark. A row that does not read as a bookmark is left out.</summary>
     internal ValueTask<List<Bookmark>> ReadAllAsync(CancellationToken cancellationToken)
         => _documents is { } bookmarksStore

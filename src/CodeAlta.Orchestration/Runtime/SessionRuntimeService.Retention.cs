@@ -1,5 +1,6 @@
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog.Bookmarks;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -8,6 +9,18 @@ public sealed partial class SessionRuntimeService
     private readonly Dictionary<string, int> _retentionWork = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _retentionClaims = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _retiredSessionIds = new(StringComparer.OrdinalIgnoreCase);
+
+    internal BookmarkStore? RetentionBookmarks { get; init; }
+
+    internal async ValueTask<bool> IsBookmarkedAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        if (RetentionBookmarks is null) return false;
+        try { return await RetentionBookmarks.HasSessionAsync(sessionId, cancellationToken).ConfigureAwait(false); }
+        catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
+        {
+            throw new IOException("Unable to check session bookmarks before automatic cleanup.", exception);
+        }
+    }
 
     /// <summary>Keeps a session from being retired while an external owner is admitting work for it.</summary>
     /// <param name="sessionId">The session.</param>
@@ -83,6 +96,9 @@ public sealed partial class SessionRuntimeService
         // A session another process runs or shows is not old, whatever its journal says.
         if (!TryHoldForWrite(candidate.SessionId, out var lease)) return "session_in_use";
         using var held = lease;
+        // A CLI bookmark added after the desktop restored its protection snapshot must still keep the session.
+        // Leave the lease held through deletion. If the read fails the command cannot authorize retirement.
+        if (await IsBookmarkedAsync(candidate.SessionId, cancellationToken).ConfigureAwait(false)) return "session_protected";
         var actor = GetActorForWork(candidate.SessionId);
         // Holding this original query serializes direct hub/runtime admissions, not merely UI/owned sends.
         // Never detach an idle-looking provider: any attachment (remote/background work included) protects it.
@@ -172,6 +188,12 @@ public sealed partial class SessionRuntimeService
             // A session retired in this pass is gone: what it left needs no claim. Any other session must not be in use.
             using var claims = owner.Length == 0 || retiredSessionIds.Contains(owner) ? null : TryClaimSweep(owner, protection);
             if (owner.Length > 0 && !retiredSessionIds.Contains(owner) && claims is null) continue;
+            // The folder can contain a journal that was absent from the listing. Apply the same lease and
+            // bookmark check as for a listed session before removing any of its files.
+            IDisposable? lease = null;
+            if (claims is not null && !TryHoldForWrite(owner, out lease)) continue;
+            using var held = lease;
+            if (claims is not null && await IsBookmarkedAsync(owner, cancellationToken).ConfigureAwait(false)) continue;
             var journalDeleted = false;
             foreach (var file in owned)
             {

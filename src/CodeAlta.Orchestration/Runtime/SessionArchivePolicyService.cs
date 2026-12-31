@@ -141,15 +141,33 @@ public sealed class SessionArchivePolicyService
             foreach (var (sessionId, withinProject) in expired)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_protection.IsSessionKept(sessionId) || Descendants(sessionId, below).Any(member => _protection.IsSessionKept(member.SessionId)))
+                var family = Descendants(sessionId, below).Select(static member => member.SessionId).Prepend(sessionId).ToArray();
+                if (family.Any(_protection.IsSessionKept))
                 {
                     kept++;
                     continue;
                 }
 
                 // A session that cannot be archived now is kept, and the pass goes on with the others.
+                var leases = new List<IDisposable>();
                 try
                 {
+                    // An external bookmark can arrive after restoration. Keep the leases through the archive
+                    // so another process cannot mark a member of this family after its check.
+                    var bookmarked = false;
+                    foreach (var member in family)
+                    {
+                        if (_runtime.TakesSessionLeases) leases.Add(_runtime.HoldSession(member));
+                        if (!await _runtime.IsBookmarkedAsync(member, cancellationToken).ConfigureAwait(false)) continue;
+                        bookmarked = true;
+                        break;
+                    }
+                    if (bookmarked)
+                    {
+                        kept++;
+                        continue;
+                    }
+
                     // The archive itself keeps a policy of a project within its project: the sessions below are those it finds then.
                     var result = (withinProject, _archive) switch
                     {
@@ -165,6 +183,10 @@ public sealed class SessionArchivePolicyService
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
                     kept++;
+                }
+                finally
+                {
+                    foreach (var lease in leases) lease.Dispose();
                 }
             }
 
