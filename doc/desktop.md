@@ -51,9 +51,19 @@ model override or attachments. Terminals and browser pages never restart from th
 The user-operated browser owns a short-lived Chromium connection per window. It displays the
 browser viewport in an Avalonia control and forwards input. The request gate checks navigations,
 frames and loopback requests against the desktop and debugging ports. This profile has no
-session tools. Plugin HTML takes a separate path. `NativeCanvases` watches the shared canvas
-broker, and `CanvasFragment` maps bounded markup and named fields to native controls.
-Only declared actions go back through `CanvasesService`. Plugin scripts do not run in this viewer.
+session tools. `NativeAgentBrowsers` grants a separate temporary browser to a session on explicit
+approval. The Browser plugin checks the grant when preparing tools and when acting, and observes
+cancellation on revocation. The grant belongs to the session tab across moves and ends on close.
+Browser file requests use the session permission service.
+
+`NativeCanvases` watches the shared canvas broker, and `CanvasFragment` maps bounded markup
+and named fields to native controls. The three built-in views use their native windows. The
+interactive option for a plugin module starts a separate Chromium context. The driver answers
+requests in memory from the frontend asset manifest and the current plugin's module set.
+An unrecognized request is refused. The `canvas.html` entry reuses the plugin component,
+sanitizer, import map and RPC client. It has no desktop connection. `NativeCanvasScript` fixes
+the instance and connection, bounds the queue and carries only canvas actions, status changes
+and the instance's RPC frames. A plugin reload ends that view.
 
 `NativeSpeech` shares a runtime with local search by meaning. The speech window owns the
 recording, and only its explicit insert action changes a draft. The statistics dashboard reads

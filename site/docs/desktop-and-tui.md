@@ -41,18 +41,23 @@ Open **Workspace** in the sidebar for the following tasks.
 - Open **Work items**, **Issues and pull requests** or **Reviews** in a project. A review can include draft comments on a file, branch or uncommitted changes. **Submit review** sends the verdict to the selected session or starts one.
 - Use **Workflows** to inspect and run scripts or resume a previous run. **Background jobs** shows command output and lets you stop a job.
 - Open **Statistics** to choose how much history to index and compare activity, token use and costs across periods or for the current project.
-- Open **Browser** to visit a web address in a temporary profile. Use **Ctrl+L** to edit the address and **Ctrl+T** to add a tab. An installed Chromium-based browser is required. The session agent has no controls for these pages. Close the window to end that browsing session.
-- Open **Plugin canvases** to read plugin views, edit fields and use their action buttons. Choose a project or a session first for a view that needs one. A plugin that draws its interface with JavaScript may provide a text description here.
+- Open **Browser** to visit a web address in a temporary profile. Use **Ctrl+L** to edit the address and **Ctrl+T** to add a tab. An installed Chromium-based browser is required. Only you control these pages. Close the window to end that browsing session.
+- Use **Agent browser** to let one session browse in a separate temporary profile. Review the project and session before allowing access. For a draft, this creates a session without sending your prompt. The agent can interact with sites, submit forms and send page content to its model. File operations ask for your approval. Return to **Agent browser** to see its tabs, preview the selected page or revoke access. Closing the dialog leaves access enabled. Closing the session tab or quitting the app ends it.
+- Open **Plugin canvases** to read plugin views, edit fields and use their action buttons. Choose a project or a session first for a view that needs one. Choose **Open interactive view** to run a plugin’s JavaScript or React interface. It uses a separate temporary Chromium profile and the packaged frontend files. This view can communicate with that plugin instance. It cannot navigate to websites. Closing the interactive view returns to the native canvas.
 - Use **Settings and MCP → Search index and models** to exclude projects, rebuild the index or install a model for search by meaning. Choose **Words**, **Meaning** or **Automatic** in **Explore**.
 - Manage **Skills, plugins and MCP servers** or search **Documentation**.
 
 ### Machines, automations and artifacts
 
-**Machines** opens a separate window. Pair a machine or join a server, browse its projects, and attach to or start a remote session. In **Machines → Servers**, you can set up or recover a server, sign in, approve a computer and manage access, policies, budgets and activity. Available actions depend on your permissions.
+**Machines** opens a separate window. Pair a machine or join a server, browse its projects, and attach to or start a remote session. In **Machines → Servers**, you can set up or recover a server, sign in, approve a computer and manage access, policies, budgets and activity. Available actions depend on your permissions. You can set an on-call rotation for a team, map sign-in groups to roles, review access changes proposed by an agent and choose a successor when removing a person. Adding a shared provider requires a server that supports create-only requests. Update older servers before using this action.
 
 **Automations** lets you edit triggers and schedules, review a project automation, try it with an event and inspect activity. The developer instance starts with scheduling paused on a fresh profile.
 
-In a local project, choose **Artifacts** to create or open an artifact, edit source files, manage slides or work with SVG shapes and design tokens. Drag or resize supported SVG shapes in the preview. In a deck, reorder slides, edit speaker notes and choose **Present** for an audience view without notes. The native preview simplifies web content. Save changes and use **Open here** for interactive web pages or **Open in browser** for your system browser. Folders outside the project are read-only.
+In a local project, choose **Artifacts** to create or open an artifact, edit source files, manage slides or work with SVG shapes and design tokens. Drag or resize supported SVG shapes in the preview. Use **Apply properties** to set exact coordinates, colors, opacity or stroke width on a supported layer.
+
+In a deck, reorder slides, edit speaker notes or choose **Appearance** to change the color mode, tone or transition. **Undo deck edit** and **Redo deck edit** act on the latest supported change while the revision still matches. Choose **Present** for an audience view without notes. **Presenter view** lets you select the audience display, navigate steps, run a timer or black out the audience window. Place that window before revealing private notes on your own display.
+
+The native preview simplifies web content and transitions. Save changes and use **Open here** for interactive web pages or **Open in browser** for your system browser. Folders outside the project are read-only.
 
 ### Desktop MCP server
 
@@ -62,7 +67,7 @@ The native window leaves its MCP server off by default. Choose **Workspace → S
 
 The two desktop implementations share the profile lock. Close one before opening the other, or start a separate profile with `alta --avalonia --profile <folder>`. Save edits and any draft text you want to keep before closing. A link passed to `alta --avalonia` can prepare a draft. Review it before sending.
 
-Start `alta` without the flag for the standard desktop, including JavaScript plugin interfaces, agent-operated browser sessions and the full web artifact editors. The comparison below describes that desktop.
+Start `alta` without the flag for the standard desktop, including plugins that depend on the full desktop shell, shared browser sessions and the full web artifact editors. The comparison below describes that desktop.
 
 ## Compare the two apps
 

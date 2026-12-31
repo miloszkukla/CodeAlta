@@ -72,7 +72,7 @@ dotnet run --project src/CodeAlta -c Release -- --avalonia --dev .
 ```
 
 For a faster build that skips Node.js and the web assets, use the following commands from `src`.
-Run the regular build again before launching the web desktop or packaging the tool.
+Run the regular build again before opening scripted plugin views, launching the web desktop or packaging the tool.
 
 ```sh
 dotnet build CodeAlta -c Release -p:NeoAstraBuildFrontend=false
@@ -86,8 +86,10 @@ MCP server on an available loopback port. The native control tools work from fre
 the active workspace. They exclude password inputs and approval actions. See [the user guide](../../site/docs/desktop-and-tui.md#native-avalonia-window)
 for the supported workflows and how to switch back.
 
-The browser and **Open here** in Artifacts need an installed Chromium-based browser. Only these
-views start a browser process. They use a temporary profile. The rest of the window works without it.
+**Browser**, **Open here** in Artifacts and the interactive view of a scripted plugin need an
+installed Chromium-based browser. They use temporary profiles. The agent browser has its own
+per-session opt-in and separate temporary tabs, subject to the session sandbox. The core native
+workspace runs without a browser. Build frontend assets to test scripted canvases.
 Dictation uses the system input device and the existing local speech worker. On Linux, provide
 a default ALSA input. On macOS, use the app bundle with the microphone usage description.
 
