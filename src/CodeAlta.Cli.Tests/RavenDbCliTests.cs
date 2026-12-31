@@ -13,6 +13,7 @@ public sealed class RavenDbCliTests
         if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(database))
             Assert.Inconclusive("Set CODEALTA_TEST_RAVENDB_URL and CODEALTA_TEST_RAVENDB_DATABASE for a local RavenDB test database.");
 
+        Assert.IsTrue(new Uri(url, UriKind.Absolute).IsLoopback);
         using var first = new CliTestRoot();
         using var second = new CliTestRoot();
         var profile = Guid.NewGuid().ToString("N");

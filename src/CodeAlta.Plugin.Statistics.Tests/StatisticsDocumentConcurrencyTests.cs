@@ -9,10 +9,12 @@ namespace CodeAlta.Plugin.Statistics.Tests;
 public sealed class StatisticsDocumentConcurrencyTests
 {
     [TestMethod]
-    public async Task IndependentSessions_CommitAcrossAnOverlappingWriterWithoutReplayingTheCallback()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task IndependentSessions_CommitAcrossAnOverlappingWriterWithoutReplayingTheCallback(bool ravenDb)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        using var registration = StatisticsTestStorage.Open(root, ravenDb);
         await using var harness = await StoreHarness.CreateAsync(root: root);
         var store = harness.Store;
         var peer = await store.ReadAsync(sql => sql.Documents!);
@@ -39,10 +41,12 @@ public sealed class StatisticsDocumentConcurrencyTests
     }
 
     [TestMethod]
-    public async Task SameSessionAndUnboundedScans_RejectInsertsEvenWhenTheWritesTouchDifferentRows()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SameSessionAndUnboundedScans_RejectInsertsEvenWhenTheWritesTouchDifferentRows(bool ravenDb)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        using var registration = StatisticsTestStorage.Open(root, ravenDb);
         await using var harness = await StoreHarness.CreateAsync(root: root);
         var store = harness.Store;
         var scoped = await store.ReadAsync(sql => sql.Documents!);
@@ -61,10 +65,12 @@ public sealed class StatisticsDocumentConcurrencyTests
     }
 
     [TestMethod]
-    public async Task CatchUp_ProtectsTheIntervalBetweenReadingACursorAndApplyingItsFacts()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CatchUp_ProtectsTheIntervalBetweenReadingACursorAndApplyingItsFacts(bool ravenDb)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        using var registration = StatisticsTestStorage.Open(root, ravenDb);
         await using var harness = await StoreHarness.CreateAsync(root: root);
         var store = harness.Store;
         var left = await store.ReadCursorAsync("left", default);
@@ -112,10 +118,12 @@ public sealed class StatisticsDocumentConcurrencyTests
     }
 
     [TestMethod]
-    public async Task Report_RetriesInsteadOfReturningRowsFromTwoRevisions()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Report_RetriesInsteadOfReturningRowsFromTwoRevisions(bool ravenDb)
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        using var registration = StatisticsTestStorage.Open(root, ravenDb);
         await using var harness = await StoreHarness.CreateAsync(root: root);
         var store = harness.Store;
         var peer = await store.ReadAsync(sql => sql.Documents!);
