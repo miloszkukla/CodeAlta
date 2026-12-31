@@ -739,7 +739,13 @@ public sealed partial class StatisticsQueries
             case "content-kind":
                 return long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var content) && Enum.IsDefined((ContentKind)content) ? ((ContentKind)content).ToString().ToLowerInvariant() : key;
             case "purpose":
-                return key == "1" ? "compaction" : "turn";
+                return Enum.TryParse<UsagePurpose>(key, out var purpose) ? purpose switch
+                {
+                    UsagePurpose.Turn => "turn",
+                    UsagePurpose.Compaction => "compaction",
+                    UsagePurpose.PromptPrediction => "prompt-prediction",
+                    _ => key,
+                } : key;
             case "effort":
                 return key.Length == 0 ? "none" : key;
             default:

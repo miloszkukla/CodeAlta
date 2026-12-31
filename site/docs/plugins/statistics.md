@@ -19,6 +19,7 @@ The built-in Statistics plugin shows how you use CodeAlta. It adds a statistics 
 ## What it adds
 
 - A statistics card for each turn and session in the timeline. The card is derived from the session's records, not stored in the conversation.
+- For [separate prompt suggestions](../sessions/readme.md#prompt-suggestions), the provider's reported tokens and cost count toward the session total under `prompt-prediction`. They do not change the speed or model shown for the answer.
 - The turn card shows time to first token (TTFT) from the start of the first request that streamed text or reasoning. A tool call before that request doesn't increase its TTFT.
 - Speed uses only requests with at least 200 ms of observed streaming, so a burst of buffered text doesn't produce a misleading rate. The card divides those requests' reported output tokens by their streaming time; ≈ marks a character-based estimate when a count is missing. Desktop shows a live estimate beside the context window. A short stream can show TTFT without a speed; old journals without timing show neither.
 - In CodeAlta Desktop, the Statistics page with the numbers of every session, kept up to date as sessions run.

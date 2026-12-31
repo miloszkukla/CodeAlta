@@ -130,6 +130,9 @@ internal enum UsagePurpose : byte
 
     /// <summary>A request that compacts the context.</summary>
     Compaction,
+
+    /// <summary>A separate request for a suggestion after a turn.</summary>
+    PromptPrediction,
 }
 
 /// <summary>The lists of names the facts count.</summary>
@@ -332,7 +335,7 @@ internal sealed class ActivityMeasures
 /// <param name="Model">The model the provider says it used.</param>
 /// <param name="Effort">The reasoning effort; empty when none.</param>
 /// <param name="AgentPrompt">The agent prompt in force; empty when none.</param>
-/// <param name="Purpose">Whether the request was part of a turn or of a compaction.</param>
+/// <param name="Purpose">Whether the request served a turn, a compaction or a prompt prediction.</param>
 internal readonly record struct UsageKey(QuarterHour Quarter, string Provider, string Model, string Effort, string AgentPrompt, UsagePurpose Purpose);
 
 /// <summary>The measures of <see cref="UsageKey"/>.</summary>

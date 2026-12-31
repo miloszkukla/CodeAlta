@@ -216,7 +216,10 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
                 OnContent(content, timestamp, run);
                 break;
             case UsageRecord usage:
-                OnUsage(usage, timestamp, run);
+                var purpose = PurposeOf(usage);
+                OnUsage(usage, timestamp, run, purpose);
+                // A background request may finish after the session has switched providers.
+                if (purpose == UsagePurpose.PromptPrediction) return;
                 break;
             case ToolRecord tool:
                 OnTool(tool, timestamp, run);
@@ -296,6 +299,9 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
             case ModelChangedRecord changed:
                 OnModelChanged(changed);
                 break;
+            case UsageRecord usage when PurposeOf(usage) == UsagePurpose.PromptPrediction:
+                // A fork inherits the conversation's choices only.
+                return;
             case UsageRecord { Operation: { } op } when !string.IsNullOrWhiteSpace(op.Model) && (HasTokens(op) || HasCost(op) || op.DurationMs is not null):
                 // The same requests that name the model in a session of its own.
                 ApplyReportedModel(op.Model);
@@ -1093,11 +1099,18 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
 
     // ----- requests -----
 
-    private void OnUsage(UsageRecord record, DateTimeOffset timestamp, OpenRunState? run)
+    private static UsagePurpose PurposeOf(UsageRecord record)
+    {
+        var initiator = record.Operation?.Initiator;
+        if (record.RunId is null && string.Equals(initiator, "prompt-prediction", StringComparison.OrdinalIgnoreCase))
+            return UsagePurpose.PromptPrediction;
+        return string.Equals(initiator, "compaction", StringComparison.OrdinalIgnoreCase) ? UsagePurpose.Compaction : UsagePurpose.Turn;
+    }
+
+    private void OnUsage(UsageRecord record, DateTimeOffset timestamp, OpenRunState? run, UsagePurpose purpose)
     {
         var op = record.Operation;
-        if (run is not null && record.Generation is { } sample &&
-            !string.Equals(op?.Initiator, "compaction", StringComparison.OrdinalIgnoreCase))
+        if (run is not null && record.Generation is { } sample && purpose == UsagePurpose.Turn)
         {
             run.Generation = TurnGeneration.Append(run.Generation, sample, op?.OutputTokens);
         }
@@ -1121,25 +1134,27 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
         }
 
         _lastOperation = op;
-        var purpose = string.Equals(op.Initiator, "compaction", StringComparison.OrdinalIgnoreCase) ? UsagePurpose.Compaction : UsagePurpose.Turn;
-        if (!string.IsNullOrWhiteSpace(op.Model))
+        var prediction = purpose == UsagePurpose.PromptPrediction;
+        if (!prediction && !string.IsNullOrWhiteSpace(op.Model))
         {
             ApplyReportedModel(op.Model);
             // A compaction may run on another model: only a request of the conversation says the model of the run.
             if (run is not null && purpose == UsagePurpose.Turn) SettleRunModel(run, op.Model);
         }
 
-        var model = CurrentModel();
-        var effort = NormalizeEffort(op.ReasoningEffort) ?? _state.Effort;
+        // Standalone predictions use their own model, effort and instructions. They never rename the session model.
+        var model = prediction ? (string.IsNullOrWhiteSpace(op.Model) ? "unknown" : op.Model) : CurrentModel();
+        var effort = NormalizeEffort(op.ReasoningEffort) ?? (prediction ? string.Empty : _state.Effort);
 
         // A provider that reports the cost and the duration of a whole turn repeats them: the same pair twice in a run is one. A
         // cost without a duration is the cost of its request (the credits of Copilot), and two requests may well cost the same.
         var repeated = run is not null && op.Cost is not null && op.DurationMs is not null && run.LastCost == op.Cost && run.LastCostDuration == op.DurationMs;
-        var measures = _batch.UsageFor(new UsageKey(quarter, provider, model, effort, _state.AgentPrompt, purpose));
+        var measures = _batch.UsageFor(new UsageKey(quarter, provider, model, effort, prediction ? string.Empty : _state.AgentPrompt, purpose));
+        // A standalone operation is one request even when its provider reports only the cost or duration.
+        if (hasTokens || prediction) measures.Requests++;
         if (hasTokens)
         {
             var split = AgentInputTokenUsage.From(op);
-            measures.Requests++;
             measures.InputTokens += split?.Total ?? 0;
             measures.FreshInputTokens += split?.Uncached ?? 0;
             measures.CacheReadTokens += split?.CacheRead ?? 0;
@@ -1162,7 +1177,7 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
             measures.ProviderDurationMs += (long)duration;
         }
 
-        if (record.WindowTokens is { } windowTokens && record.WindowLimit is { } windowLimit && windowLimit > 0 && windowTokens >= 0)
+        if (!prediction && record.WindowTokens is { } windowTokens && record.WindowLimit is { } windowLimit && windowLimit > 0 && windowTokens >= 0)
         {
             var fill = Math.Min((long)((double)windowTokens * 1_000_000 / windowLimit), 10_000_000L);
             measures.ContextSamples++;

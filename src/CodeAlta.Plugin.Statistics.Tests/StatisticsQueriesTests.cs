@@ -173,7 +173,25 @@ public sealed class StatisticsQueriesTests
         var byPromptKind = await harness.Queries.SeriesAsync(request, "prompts", "prompt-kind");
         Assert.IsTrue(byPromptKind.Series.All(static line => line.Key == line.Label && !char.IsAsciiDigit(line.Key[0])), string.Join(",", byPromptKind.Series.Select(static line => line.Key)));
         var byPurpose = await harness.Queries.SeriesAsync(request, "requests", "purpose");
-        CollectionAssert.IsSubsetOf(byPurpose.Series.Select(static line => line.Key).ToArray(), new[] { "turn", "compaction" });
+        CollectionAssert.IsSubsetOf(byPurpose.Series.Select(static line => line.Key).ToArray(), new[] { "turn", "compaction", "prompt-prediction" });
+    }
+
+    [TestMethod]
+    public async Task PromptPrediction_CountsOnceInTotalRequestsAndHasItsOwnPurpose()
+    {
+        await using var harness = await QueryHarness.CreateAsync(sessions: 0);
+        var at = JournalBuilder.Time(0);
+        var journal = new JournalBuilder().Header(at).ModelChanged(at, "run", "codex", "main")
+            .Usage(at.AddSeconds(1), "run", model: "main", input: 100, output: 20)
+            .Idle(at.AddSeconds(2), "run")
+            .Usage(at.AddSeconds(3), null, model: "main", input: null, output: null, cost: .25, initiator: "prompt-prediction");
+        await harness.AddAsync(SessionFactsReducerTests.Reduce(journal));
+        var request = new StatisticsRequest { Period = "2026-10-08..2026-10-09", Frequency = StatisticsFrequency.Day };
+        var byPurpose = await harness.Queries.SeriesAsync(request, "requests", "purpose");
+        Assert.AreEqual(1, byPurpose.Series.Single(static line => line.Key == "turn").Total);
+        Assert.AreEqual(1, byPurpose.Series.Single(static line => line.Key == "prompt-prediction").Total);
+        Assert.AreEqual(2, (await harness.Queries.SeriesAsync(request, "requests")).Series.Single().Total);
+        Assert.AreEqual(120, (await harness.Queries.SeriesAsync(request, "tokens")).Series.Single().Total);
     }
 
     [TestMethod]

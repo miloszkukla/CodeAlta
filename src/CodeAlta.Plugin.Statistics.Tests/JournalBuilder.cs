@@ -246,7 +246,7 @@ internal sealed class JournalBuilder
 
     public JournalBuilder Usage(
         DateTimeOffset time,
-        string run,
+        string? run,
         string model = "gpt-6.1-sol",
         long? input = 1000,
         long? output = 100,
@@ -261,7 +261,8 @@ internal sealed class JournalBuilder
         long window = 5000,
         long limit = 100000,
         string kind = "UsageUpdated",
-        string? provider = null)
+        string? provider = null,
+        string? effort = null)
     {
         var op = new StringBuilder($"{{\"model\":\"{model}\"");
         void Number(string name, long? value)
@@ -291,6 +292,11 @@ internal sealed class JournalBuilder
         if (initiator is not null)
         {
             op.Append($",\"initiator\":\"{initiator}\"");
+        }
+
+        if (effort is not null)
+        {
+            op.Append($",\"reasoningEffort\":\"{effort}\"");
         }
 
         if (costUnit is not null)

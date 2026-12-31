@@ -125,6 +125,16 @@ public sealed class SessionUsageSummaryTests
             Assert.AreEqual(("2000", "400", "1200", "200", "100", "61000"), (totals!.Operation.InputTokens, totals.Operation.OutputTokens,
                 totals.Operation.CachedInputTokens, totals.Operation.CacheWriteTokens, totals.Operation.ReasoningTokens, totals.Operation.DurationMs));
             CollectionAssert.AreEqual(new[] { new SessionUsageCost("0.5", "AI credits"), new SessionUsageCost("1.5", null) }, totals.Costs);
+            // A prediction has no run and can report the same cost and duration as the turn. It is a distinct request.
+            var prediction = new AgentOperationUsageSnapshot(Model: "small", InputTokens: 30, OutputTokens: 5, Cost: 1.5,
+                DurationMs: 61_000, Initiator: "prompt-prediction") { IsTemporaryOverride = true };
+            await store.AppendEventsAsync("fixture", "fixture", "session", [
+                new AgentSessionUpdateEvent(new("fixture"), "session", created, null, AgentSessionUpdateKind.UsageUpdated, null,
+                    Usage: new(LastOperation: prediction, Scope: AgentUsageScope.LastOperation)),
+            ]);
+            var withPrediction = await Totals();
+            Assert.AreEqual(("2030", "405", "122000"), (withPrediction!.Operation.InputTokens, withPrediction.Operation.OutputTokens, withPrediction.Operation.DurationMs));
+            CollectionAssert.AreEqual(new[] { new SessionUsageCost("0.5", "AI credits"), new SessionUsageCost("3", null) }, withPrediction.Costs);
             var missing = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => SessionUsageSummaryReader.ReadAsync(reads.ReadUsageUpdatesAsync, "other", default));
             Assert.AreEqual("missing_session", missing.Code);
         }

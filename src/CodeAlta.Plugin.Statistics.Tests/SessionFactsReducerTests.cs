@@ -655,6 +655,48 @@ public sealed class SessionFactsReducerTests
     }
 
     [TestMethod]
+    public void PromptPrediction_AfterIdleIsItsOwnRequestAndLeavesTheForegroundModelAlone()
+    {
+        var journal = new JournalBuilder().ModelChanged(T0, "r1", "codex", "main", "High")
+            .Usage(T0.AddSeconds(1), "r1", model: "main", input: 100, output: 10, cost: .25, duration: 50)
+            .Idle(T0.AddSeconds(2), "r1")
+            .Usage(T0.AddSeconds(3), null, model: "small", input: 20, output: 5, cost: .25, duration: 50, initiator: "prompt-prediction", effort: "Low");
+
+        var result = CatchUp(journal);
+        var batch = result.Batch;
+        var prediction = batch.Usage[new UsageKey(QuarterHour.Of(T0), "codex", "small", "low", "", UsagePurpose.PromptPrediction)];
+        Assert.AreEqual(1, prediction.Requests);
+        Assert.AreEqual(20, prediction.InputTokens);
+        Assert.AreEqual(5, prediction.OutputTokens);
+        Assert.AreEqual(50, prediction.ProviderDurationMs);
+        Assert.AreEqual(0, prediction.ContextSamples);
+        Assert.AreEqual(2, Sum(batch.Usage, static usage => usage.Requests));
+        Assert.AreEqual(.5, batch.Cost.Values.Sum(static cost => cost.Total), 1e-9);
+        var run = batch.Runs.Single().Value;
+        Assert.AreEqual(1, run.Requests);
+        Assert.AreEqual(100, run.InputTokens);
+        Assert.AreEqual(.25, run.CostUsd, 1e-9);
+        Assert.AreEqual("main", result.Cursor.State.Model);
+        Assert.AreEqual("high", result.Cursor.State.Effort);
+        Assert.IsFalse(result.Cursor.State.ModelAliases.ContainsKey("main"));
+        Assert.AreEqual(0, CatchUp(journal, result.Cursor).Batch.Usage.Count, "A second catch-up does not count the request again.");
+    }
+
+    [TestMethod]
+    public void PromptPrediction_InheritedByAForkDoesNotRenameItsModelOrAddUsage()
+    {
+        var journal = new JournalBuilder().Header(T0, countedFrom: T0.AddSeconds(4))
+            .ModelChanged(T0.AddSeconds(1), "source", "codex", "main")
+            .Idle(T0.AddSeconds(2), "source")
+            .Usage(T0.AddSeconds(3), null, model: "small", initiator: "prompt-prediction")
+            .User(T0.AddSeconds(5), "own").Idle(T0.AddSeconds(6), "own");
+
+        var batch = Reduce(journal);
+        Assert.AreEqual(0, batch.Usage.Count);
+        Assert.AreEqual("main", batch.Runs["own"].Model);
+    }
+
+    [TestMethod]
     public void Usage_OfACompactionRequestIsKeptApart()
     {
         var b = new JournalBuilder();
