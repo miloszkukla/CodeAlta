@@ -226,6 +226,10 @@ native_mode = true
 
 CodeAlta reads older providers with `type = "codex-app-server"` in native mode automatically. Keep the provider key, command and Codex profile you used for existing sessions. Saving the provider in Settings updates its section to `type = "codex-cli"` and `native_mode = true`.
 
+Before upgrading, back up the session state and journal together. If the old provider inherited `CODEX_HOME`, set **Codex home** to that same folder before changing the environment. CodeAlta can reopen old sessions with attachments when the saved thread binding, profile and conversation still match. A transcript alone cannot restore a missing thread binding.
+
+An older provider with no command keeps looking for `codex` on `PATH`. On Windows, supply a native `.exe` if only a command script is installed. To use the version CodeAlta downloads, clear **Command** when saving the provider as **Codex CLI**.
+
 To limit the models Codex offers, set **Single selectable model** (`single_model_id`) to a model ID or use **Model filter (regular expression)** (`models_include_regex`) to match IDs. If you set both, the model must match the filter. Saving a switch back to managed mode in Desktop clears these filters.
 
 To add another account, choose **Duplicate**. The copy gets a separate Codex home. Sign in there or choose the profile for that account.
@@ -234,7 +238,7 @@ CodeAlta leaves this profile's `config.toml` alone. Only use a profile you trust
 
 Select the new provider for a new session. Codex can call CodeAlta tools, ask questions and run its own subagents and background terminals. Open a child session to follow its work or stop its current turn. Send instructions to the parent session. Codex manages its sandbox and approval policy. CodeAlta's permission mode applies to CodeAlta tools. When Codex requests an additional permission, CodeAlta asks you or declines unsupported requests.
 
-Native mode needs a regular writable session. For sandboxed, confidential or read-only CodeAlta sessions, leave native mode off. Use the pinned Codex version for the experimental APIs.
+Native mode needs a regular writable session. For sandboxed, confidential or read-only CodeAlta sessions, leave native mode off. The headless CLI cannot attach native children, so it disables subagent creation. Native sessions support standard compaction. The pinned app-server cannot apply custom compaction instructions.
 
 ## Copilot
 

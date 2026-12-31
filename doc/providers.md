@@ -266,8 +266,12 @@ The default mode uses the harness toolkit. Native mode adds the session adapter 
 
 `native_mode = true` selects `CodexModelProviderRuntime` for the same `codex-cli` provider. The catalog
 resolves the legacy `codex-app-server` provider type to this combination in memory, preserving the provider key.
+An explicit type takes precedence even for the keys `codex` and `copilot`. Old sections without a command
+resolve `codex` on PATH. The settings editor writes that command on migration. A new `codex-cli` section
+without a command uses the pinned app-server. Native Windows launches require a native executable.
 Its `NativeSessionProtocol` stays `codex-app-server`. When reopening a native child, the hub checks this
-identity before starting a runtime. If the provider has changed, it opens a view of the journal instead.
+identity before starting a runtime. If the provider has changed, it opens the journal without requesting
+credentials for the replacement provider. A read-only project catalog disables native child creation.
 The profile comes from `codex_home`, then `CODEX_HOME`, then `~/.codex`. Neither sign-in nor session startup
 writes managed settings into that profile. Codex controls its own sandbox, instructions and approvals.
 Native sessions reject CodeAlta sandbox hosts, confidential providers and read-only tools before launch.
@@ -279,9 +283,14 @@ parent's connection. Each child turn applies current tool grants and disabled to
 and worktree. Only built-in plugins that opt in through `ProvidesNativeChildTools` run their preparation
 hook. MCP uses this hook to restore tools the child loaded earlier, including after a restart.
 The user can observe a child and interrupt its current turn. Recovery checks the
-profile, thread, parent and conversation before continuing. It accepts a legacy serialization only when
-the entire saved conversation prefix matches its digest. Approval requests from Codex
-require a user decision even when CodeAlta tools would be approved automatically.
+profile, thread, parent and conversation before continuing. All explicitly recorded profile paths must
+agree after normalization. For old sessions, the adapter can replay the original attachment and tool
+result format from journal events. The entire saved conversation prefix must match its digest.
+Session guidance travels with developer instructions on thread start and resume. Changing either
+invalidates the instruction hash. Command approvals show the action and environment when supplied
+and require a user decision even when CodeAlta tools would be approved automatically.
+The pinned protocol accepts only a thread ID for compaction. Requests with custom instructions
+fail before compaction starts.
 
 #### Provider types of plugins
 
