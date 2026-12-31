@@ -70,6 +70,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
 
     private readonly ApplicationDatabaseOptions _options;
     private readonly IProfileDocuments? _documents;
+    private readonly Lazy<bool> _sharedPluginSql;
     private readonly Logger _logger = LogManager.GetLogger("CodeAlta.Database");
     private readonly AsyncFifoLock _writeQueue = new();
 
@@ -102,6 +103,8 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         _options = options;
         DatabasePath = Path.GetFullPath(options.DatabasePath);
         _documents = options.InMemory ? new EphemeralProfileDocuments() : ProfileDocuments.For(DatabasePath);
+        _sharedPluginSql = new(() => _documents is not null && PluginPageFile.HasSharedDatabase(_documents, DatabasePath),
+            LazyThreadSafetyMode.PublicationOnly);
         if (_documents?.Stat(Path.Combine(DatabasePath, "schema.json")) is not null)
             throw new InvalidDataException("This database contains earlier SQL projection data. Migrate it or choose a separate profile before using native documents.");
         _backupDirectory = string.IsNullOrWhiteSpace(options.BackupDirectory)
@@ -180,7 +183,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         if (UsesPluginSql(owner))
         {
             ThrowIfDisposed();
-            return await RunPluginSqlAsync(read, readOnly: true, cancellationToken).ConfigureAwait(false);
+            return await RunPluginSqlAsync(owner, read, readOnly: true, cancellationToken).ConfigureAwait(false);
         }
 
         var recovered = false;
@@ -259,7 +262,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
         bool recoverDamagedFile,
         CancellationToken cancellationToken,
-        IReadOnlyList<ProfileChange>? pluginDeletes)
+        IReadOnlyList<ProfileChange>? pluginChanges)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentNullException.ThrowIfNull(write);
@@ -280,7 +283,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                 _currentWrite.Value = scope;
                 try
                 {
-                    if (plugin) return await RunPluginSqlAsync(write, readOnly: false, cancellationToken, pluginDeletes).ConfigureAwait(false);
+                    if (plugin) return await RunPluginSqlAsync(owner, write, readOnly: false, cancellationToken, pluginChanges).ConfigureAwait(false);
                     return await RunWriteAsync(owner, write, cancellationToken).ConfigureAwait(false);
                 }
                 finally
@@ -377,7 +380,8 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             return;
         }
 
-        await WriteAsync<object?>(
+        List<ProfileChange>? registrations = UsesPluginSql(owner) && tablePrefix is not null && !_sharedPluginSql.Value ? [] : null;
+        await WriteCoreAsync<object?>(
                 owner,
                 async (connection, token) =>
                 {
@@ -390,6 +394,15 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     if (recorded > version)
                     {
                         throw new ApplicationDatabaseNewerVersionException(owner, recorded, version);
+                    }
+
+                    if (registrations is not null)
+                    {
+                        var registered = PluginPageFile.FindOwner(_documents!, DatabasePath, tablePrefix!);
+                        if (registered is null)
+                            registrations.Add(PluginPageFile.RegisterOwner(DatabasePath, tablePrefix!, owner));
+                        else if (registered != owner)
+                            throw new InvalidOperationException($"Another plugin already owns the SQL prefix '{tablePrefix}'.");
                     }
 
                     var before = tablePrefix is null ? null : await ReadSchemaAsync(connection, token).ConfigureAwait(false);
@@ -409,7 +422,8 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     return null;
                 },
                 recoverDamagedFile,
-                cancellationToken)
+                cancellationToken,
+                registrations)
             .ConfigureAwait(false);
     }
 
@@ -418,13 +432,15 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
         IReadOnlyList<string> native = [];
+        var owner = "database";
         if (_documents is not null)
         {
             native = PluginCollections(tablePrefix, deletes: null, cancellationToken);
-            if (_documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null) return native;
+            owner = _sharedPluginSql.Value ? "plugin:catalog" : PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix);
+            if (owner is null) return native;
         }
         return await ReadAsync(
-                _documents is null ? "database" : "plugin:catalog",
+                owner,
                 async (connection, token) =>
                 {
                     var objects = await ReadSchemaAsync(connection, token).ConfigureAwait(false);
@@ -470,7 +486,10 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             ThrowIfInsideWrite($"Dropping tables of '{owner}'");
             deletes = [];
             native = PluginCollections(tablePrefix, deletes, cancellationToken);
-            if (!UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null)
+            if (UsesPluginSql(owner) && !_sharedPluginSql.Value &&
+                PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix, deletes) is { } registered && registered != owner)
+                throw new InvalidOperationException($"Another plugin owns the SQL prefix '{tablePrefix}'.");
+            if (!UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(PluginSqlRoot(owner))) is null)
             {
                 if (deletes.Count > 0) _documents.Commit(deletes);
                 return native;
@@ -770,12 +789,17 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     // Other application owners must keep using their native document stores and indexes.
     private bool UsesPluginSql(string owner) => _documents is not null && owner.StartsWith("plugin:", StringComparison.Ordinal);
 
+    private string PluginSqlRoot(string owner) => _sharedPluginSql.Value
+        ? Path.Combine(DatabasePath, "plugin-sql")
+        : PluginPageFile.Root(DatabasePath, owner);
+
     private async ValueTask<T> RunPluginSqlAsync<T>(
+        string owner,
         Func<SqliteConnection, CancellationToken, ValueTask<T>> callback, bool readOnly, CancellationToken cancellationToken,
-        IReadOnlyList<ProfileChange>? pluginDeletes = null)
+        IReadOnlyList<ProfileChange>? pluginChanges = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var pages = new PluginPageFile(_documents!, DatabasePath);
+        var pages = new PluginPageFile(_documents!, PluginSqlRoot(owner));
         try
         {
             T result;
@@ -797,7 +821,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                 else result = await InTransactionAsync(connection, callback, cancellationToken).ConfigureAwait(false);
             }
             pages.ThrowIfFailed();
-            if (!readOnly) pages.Commit(pluginDeletes);
+            if (!readOnly) pages.Commit(pluginChanges);
             return result;
         }
         catch
