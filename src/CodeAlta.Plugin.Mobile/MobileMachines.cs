@@ -188,6 +188,19 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         list["machine"] = machine.Name;
     }
 
+    internal async Task<JsonObject?> ReadSessionAsync(MobileMachinePage page, string id, CancellationToken cancellationToken)
+    {
+        var key = page.Machine.Id + "/" + id;
+        var before = _remoteLive.GetValueOrDefault(key);
+        var session = await page.Sessions.GetAsync(id, cancellationToken).ConfigureAwait(false);
+        // A missed idle display must not hold the phone in a running state. Only retire the
+        // exact frame seen before this read, so a newer turn starting during the read wins.
+        if (MobileAlta.Text(before, "live") == MobileLive.Running
+            && MobileAlta.Text(session?["live"] as JsonObject, "live") == MobileLive.Idle)
+            _remoteLive.TryRemove(new KeyValuePair<string, JsonObject>(key, before!));
+        return Qualify(session, page.Machine);
+    }
+
     internal JsonObject? Qualify(JsonObject? session, PluginMachine machine, bool listed = false)
     {
         if (session is null) return null;

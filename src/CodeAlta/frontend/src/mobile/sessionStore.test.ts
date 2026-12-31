@@ -171,6 +171,25 @@ test("a page tells the computer and the spaces the phone sees, and a card carrie
   assert.deepEqual(store.spaces, [space]);
 });
 
+test("paired status recovers a missed idle display but cannot replace a newer running display", () => {
+  const store = createSessionStore(), id = "@node/s", item = { ...session(id, 1), machineId: "node" };
+  const running = live(id, "running", iso(0), { machineId: "node", canSteer: true });
+  const idle = { ...item, live: live(id, "idle", iso(1), { machineId: "node", suggestion: "check it", suggestionRunId: "done" }) };
+  store.applyLive(running);
+  const started = store.beginRead();
+  store.applyLive({ ...running, line: "Newer work" });
+  store.applySession(idle, started);
+  assert.equal(store.view(id)?.live?.live, "running");
+  assert.equal(store.view(id)?.live?.suggestion ?? null, null);
+  store.applySession(idle, store.beginRead());
+  assert.equal(store.view(id)?.live?.live, "idle");
+  assert.equal(store.view(id)?.live?.canSteer, false);
+  assert.equal(store.view(id)?.live?.suggestionRunId, "done");
+  store.applySession({ ...item, live: running });
+  assert.equal(store.view(id)?.live?.live, "running");
+  assert.equal(store.view(id)?.live?.suggestion, null);
+});
+
 test("remote status fills a late suggestion, keeps it through a display-only frame and never overwrites a newer run", () => {
   const store = createSessionStore(), id = "@node/s", item = { ...session(id, 1), machineId: "node" };
   const display = live(id, "idle", iso(0), { machineId: "node" });

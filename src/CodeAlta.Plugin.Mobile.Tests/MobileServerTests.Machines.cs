@@ -278,7 +278,7 @@ public sealed partial class MobileServerTests
         async Task<JsonObject> ReadAsync()
         {
             var page = (await router.OpenAsync("remote", stop.Token))!;
-            return router.Qualify(await page.Sessions.GetAsync("same", stop.Token), page.Machine)!["live"]!.AsObject();
+            return (await router.ReadSessionAsync(page, "same", stop.Token))!["live"]!.AsObject();
         }
         Assert.IsNull((await NextAsync(1, false, null))["suggestion"]);
         var status = FakeAlta.Status("same", "p1", "personal");
@@ -300,6 +300,24 @@ public sealed partial class MobileServerTests
         machines.Alta.Answer("session status same", FakeAlta.Status("same", "p1", "personal"));
         Assert.IsNull((await ReadAsync())["suggestion"], "The remote switch withdraws the cached offer too.");
         Assert.IsNull((await NextAsync(4, true, null))["suggestionRunId"]);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        machines.Alta.Answer("session status same", (_, _) =>
+        {
+            started.TrySetResult();
+            return release.Task;
+        });
+        var delayed = ReadAsync();
+        await started.Task.WaitAsync(stop.Token);
+        await NextAsync(5, true, null);
+        release.SetResult(FakeAlta.Transcript(0, status));
+        var newer = await delayed;
+        Assert.AreEqual("running", (string?)newer["live"], "A display received during the read must win.");
+        Assert.IsNull(newer["suggestion"]);
+        var recovered = await ReadAsync();
+        Assert.AreEqual("idle", (string?)recovered["live"], "A fresh status recovers a missed idle display.");
+        Assert.AreEqual("second", (string?)recovered["suggestionRunId"]);
+        Assert.IsFalse((bool)recovered["canSteer"]!);
         machines.Displays.Writer.Complete();
         await following.WithinAsync(TestTime.Seconds(10));
     }

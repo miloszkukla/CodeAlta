@@ -7,7 +7,7 @@ import { createApprovalPanel } from "./approvalPanel";
 import { createWaitingRuns } from "./waitingRuns";
 import { createAskPanel } from "./askPanel";
 import { createBackgroundJobs } from "./backgroundJobs";
-import { isBusy, type Live, type Machine, type Options, type ProjectList, type PromptMode, type SessionChoices, type Space, type TimelineEvent } from "./contract";
+import { isBusy, type Live, type Machine, type Options, type ProjectList, type PromptMode, type SessionChoices, type SessionPage, type Space, type TimelineEvent } from "./contract";
 import { activityLine, el, icon, iconSvg, type IconName } from "./dom";
 import { createDrafts, newSessionDraft } from "./drafts";
 import { installedApp, setUpInstall } from "./install";
@@ -238,6 +238,12 @@ export function startMobile(window: Window & typeof globalThis) {
     if (sessions.list().length) note.textContent = "";
   }
 
+  // A list refresh can withdraw the open session's offer without a corresponding live event.
+  function applyPage(page: SessionPage, startedAt: number, append: boolean) {
+    const id = detail.id, before = id && sessions.view(id)?.live;
+    sessions.applyPage(page, startedAt, append);
+    if (id && sessions.view(id)?.live !== before) showComposer();
+  }
   let listError: string | null = null;
   const readList = coalesce(async () => {
     if (signedOut) return;
@@ -248,7 +254,7 @@ export function startMobile(window: Window & typeof globalThis) {
       for (const size of readSizes(sessions.count)) {
         const page = await api.sessions(offset, size, filter, sessions.scope);
         if (filter !== sessions.filter) return;
-        sessions.applyPage(page, startedAt, append);
+        applyPage(page, startedAt, append);
         listError = page.error ?? null;
         showMachineName(page.machine);
         append = true;
@@ -273,7 +279,7 @@ export function startMobile(window: Window & typeof globalThis) {
     for (let read = 0; read < 4 && sessions.hasMore && topLevelCount(sessions.list()) < cards; read++) {
       const page = await api.sessions(sessions.next, pageSize, filter, sessions.scope);
       if (filter !== sessions.filter) return false;
-      sessions.applyPage(page, startedAt, true);
+      applyPage(page, startedAt, true);
     }
     return true;
   }
@@ -287,7 +293,7 @@ export function startMobile(window: Window & typeof globalThis) {
     try {
       const cards = topLevelCount(sessions.list()) + pageSize;
       const page = await api.sessions(sessions.next, pageSize, filter, sessions.scope);
-      if (filter === sessions.filter) { sessions.applyPage(page, startedAt, true); if (await readOn(filter, startedAt, cards)) renderList(); }
+      if (filter === sessions.filter) { applyPage(page, startedAt, true); if (await readOn(filter, startedAt, cards)) renderList(); }
     } catch (error) {
       if (!(error instanceof SignedOutError)) showToast(`Not loaded: ${failureText(error, host)}`);
     } finally {
@@ -1036,6 +1042,10 @@ export function startMobile(window: Window & typeof globalThis) {
   // What the model suggests as the next prompt, as a chip over the box; for each session, the suggestion a prompt was sent after.
   const suggestionChip = $<HTMLButtonElement>("suggestion"), suggestionText = $("suggestion-text");
   const answeredSuggestions = new Map<string, PromptSuggestion>();
+  const suggestionsKey = "alta.showPromptSuggestions";
+  const suggestionsBox = $<HTMLInputElement>("session-show-suggestions");
+  let showSuggestions = store.get(suggestionsKey) !== "0";
+  let shownOffer: (PromptSuggestion & { id: string }) | null = null;
   let composerFor: string | null = null;
   // Files and photos held with a prompt, for each session and the new one (phoneFiles.ts).
   const files = createPhoneFiles({
@@ -1139,15 +1149,24 @@ export function startMobile(window: Window & typeof globalThis) {
   }
 
   // The chip shows only over an empty box, while nothing runs or waits for the person (showAsk tells what waits).
+  function eligibleOffer(id: string | null, live: Live | null | undefined) {
+    if (!id || !showSuggestions || !readOnlyNote.hidden) return null;
+    const waiting = !approvalRoot.hidden || !askBar.hidden || (sendingPrompts.get(id) ?? 0) > 0;
+    const text = phoneSuggestion(live, { text: promptBox.value, files: files.get(id).length, waiting, answered: answeredSuggestions.get(id) ?? null });
+    return text ? { id, text, runId: live?.suggestionRunId || null } : null;
+  }
   function showSuggestion(id: string | null, live: Live | null | undefined) {
-    const waiting = !approvalRoot.hidden || !askBar.hidden || (!!id && (sendingPrompts.get(id) ?? 0) > 0);
-    const suggestion = id ? phoneSuggestion(live, { text: promptBox.value, files: files.get(id).length, waiting, answered: answeredSuggestions.get(id) ?? null }) : null;
+    shownOffer = eligibleOffer(id, live);
+    const suggestion = shownOffer?.text;
     const was = !suggestionChip.hidden;
     suggestionChip.hidden = !suggestion;
+    suggestionText.textContent = suggestion ?? "";
     if (suggestion) {
-      suggestionText.textContent = suggestion;
       suggestionChip.title = `Use suggestion: ${suggestion}`;
       suggestionChip.setAttribute("aria-label", suggestionChip.title);
+    } else {
+      suggestionChip.removeAttribute("title");
+      suggestionChip.removeAttribute("aria-label");
     }
     if (was !== !!suggestion) padComposer();
   }
@@ -1158,35 +1177,47 @@ export function startMobile(window: Window & typeof globalThis) {
     const id = detail.id;
     if (!id || signedOut || document.hidden || checkingSuggestion) return;
     const before = sessions.view(id)?.live;
-    if (!before || isBusy(before.live) || !before.suggestion && isLocalMachine(machineOf(id))) return;
+    if (!before || isLocalMachine(machineOf(id)) && (isBusy(before.live) || !before.suggestion)) return;
     checkingSuggestion = true;
     try {
       const current = await api.session(id);
       if (detail.id !== id || sessions.view(id)?.live !== before || !current.live) return;
-      if (current.live.suggestion === before.suggestion && current.live.suggestionRunId === before.suggestionRunId) return;
+      const transitioned = isBusy(current.live.live) !== isBusy(before.live);
+      if (!transitioned && current.live.suggestion === before.suggestion && current.live.suggestionRunId === before.suggestionRunId) return;
       sessions.applySession(current);
+      if (transitioned) {
+        answeredSuggestions.delete(id);
+        drawTimeline();
+        scheduleDetailRead(400);
+      }
       showComposer();
     } catch { /* The next heartbeat or stream update will check again. */ }
     finally { checkingSuggestion = false; }
   }
   // A tap or a space on the phone keyboard fills an empty draft for editing.
   function takeSuggestion() {
-    const id = composerFor, suggestion = suggestionText.textContent ?? "";
-    if (!id || suggestionChip.hidden || !suggestion || promptBox.value) return;
+    const id = composerFor;
+    if (!id || detail.id !== id || suggestionChip.hidden || shownOffer?.id !== id) return false;
+    const current = eligibleOffer(id, sessions.view(id)?.live);
+    if (!current || current.text !== shownOffer.text || current.runId !== shownOffer.runId) {
+      showComposer();
+      return false;
+    }
+    const suggestion = current.text;
     promptBox.value = suggestion;
     drafts.set(id, suggestion);
     grow();
     showComposer();
     promptBox.focus();
     promptBox.setSelectionRange(suggestion.length, suggestion.length);
+    return true;
   }
   suggestionChip.addEventListener("click", takeSuggestion);
   // Soft keyboards may send no useful keydown. Only consume a single typed space, never pasted or composed text.
   promptBox.addEventListener("beforeinput", event => {
     if (event.defaultPrevented || !event.cancelable || event.isComposing || event.inputType !== "insertText"
       || (event.data !== " " && event.data !== "\u3000") || promptBox.value || suggestionChip.hidden) return;
-    event.preventDefault();
-    takeSuggestion();
+    if (takeSuggestion()) event.preventDefault();
   });
 
   function showAsk() {
@@ -1316,6 +1347,7 @@ export function startMobile(window: Window & typeof globalThis) {
       ...modes.map(m => option(m.id, modeName(m.id, modes), m.id === shown.permissionMode)));
     $("session-mode-text").textContent = modeDescription(shown.permissionMode, modes);
     queueFirstBox.checked = queueFirst;
+    suggestionsBox.checked = showSuggestions;
   }
   pickMoreButton.addEventListener("click", () => {
     const id = detail.id;
@@ -1350,6 +1382,11 @@ export function startMobile(window: Window & typeof globalThis) {
     $("session-mode-text").textContent = modeDescription(sessionMode.value === providerPermissionMode ? null : sessionMode.value, choicesOf.get(id)?.permissionModes);
   });
   queueFirstBox.addEventListener("change", () => { queueFirst = queueFirstBox.checked; store.set(queueFirstKey, queueFirst ? "1" : "0"); showComposer(); });
+  suggestionsBox.addEventListener("change", () => {
+    showSuggestions = suggestionsBox.checked;
+    store.set(suggestionsKey, showSuggestions ? "1" : "0");
+    showComposer();
+  });
   $("session-more-done").addEventListener("click", () => sessionMoreSheet.close());
   function endStopping(id: string) {
     window.clearTimeout(stopping.get(id));

@@ -130,6 +130,13 @@ export function createSessionStore() {
       const current = live.get(session.id), status = session.live;
       if (!status || current && current.stamp > startedAt) return;
       if (!current) live.set(session.id, { live: status, stamp: ++stamp });
+      // If the phone missed the paired session's transition, a fresh status can correct it.
+      // The stamp check above protects any display received while the read was in flight.
+      else if (otherMachine(session.machineId ?? status.machineId) && isBusy(status.live) !== isBusy(current.live.live)) {
+        const suggestion = isBusy(status.live) ? null : status.suggestion;
+        live.set(session.id, { live: { ...status, line: status.line ?? current.live.line, at: status.at ?? current.live.at,
+          suggestion, suggestionRunId: suggestion ? status.suggestionRunId ?? null : null }, stamp: ++stamp });
+      }
       // A paired machine can finish predicting after the list went idle. Keep the stream's
       // activity and line and take just the offer, including an explicit withdrawal.
       else if (!isBusy(current.live.live) && (status.suggestion !== undefined || isBusy(status.live))) {

@@ -84,7 +84,7 @@ internal sealed partial class MobileServer
                 return Json(await page.Api.JobAsync(id, resource["jobs/".Length..], false, cancellationToken).ConfigureAwait(false));
             return Json(resource switch
             {
-                "" => _options.Machines!.Qualify(await page.Sessions.GetAsync(id, cancellationToken).ConfigureAwait(false), page.Machine),
+                "" => await _options.Machines!.ReadSessionAsync(page, id, cancellationToken).ConfigureAwait(false),
                 "events" => await page.Sessions.EventsAsync(id, Math.Max(0, Long("since") ?? 0), cancellationToken).ConfigureAwait(false),
                 "events/latest" => await page.Sessions.LatestEventsAsync(id, Long("before") is > 0 ? Long("before") : null, cancellationToken).ConfigureAwait(false),
                 "choices" => await page.Api.ChoicesAsync(id, cancellationToken).ConfigureAwait(false),
