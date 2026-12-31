@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -94,11 +95,17 @@ public sealed class FleetSecretControllerCheckpoint
             var document = Load();
             if (!document.Secrets.TryGetValue(secretId, out var entry)) document.Secrets[secretId] = entry = new SecretEntry();
             if (!change(entry)) return;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(document, FleetSecretControllerJsonContext.Default.ControllerDocument);
+            if (ProfileFile.IsRemote(_path))
+            {
+                ProfileFile.WriteAllBytes(_path, bytes);
+                return;
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_path))!);
             var staging = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllBytes(staging, JsonSerializer.SerializeToUtf8Bytes(document, FleetSecretControllerJsonContext.Default.ControllerDocument));
-            // A rename that replaces the file while another checkpoint reads it (a plain move is refused then), never leaving a
-            // moment without it: a missing file reads as nothing withdrawn.
+            File.WriteAllBytes(staging, bytes);
+            // A missing file reads as nothing withdrawn.
             StagedFileReplacement.MoveOverWithoutGap(staging, _path);
         }
     }
@@ -106,6 +113,7 @@ public sealed class FleetSecretControllerCheckpoint
     // The lock of the file, shared by every checkpoint over it in every process: taken and released on the same thread.
     private IDisposable AcquireFileLock()
     {
+        if (ProfileFile.IsRemote(_path)) return ProfileLock.Acquire(_path + ".lock", TimeSpan.FromSeconds(10));
         var full = Path.GetFullPath(_path);
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) full = full.ToUpperInvariant();
         var mutex = new Mutex(false, "CodeAlta.fleet-checkpoint." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(full)), 0, 16));
@@ -144,7 +152,7 @@ public sealed class FleetSecretControllerCheckpoint
     {
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(_path), FleetSecretControllerJsonContext.Default.ControllerDocument) ?? new ControllerDocument();
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_path), FleetSecretControllerJsonContext.Default.ControllerDocument) ?? new ControllerDocument();
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {

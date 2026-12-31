@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Core.Processes;
 using ModelContextProtocol.Authentication;
 
@@ -65,7 +66,7 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
 
     public string Path => _path;
 
-    public bool Exists => File.Exists(_path);
+    public bool Exists => ProfileFile.Exists(_path);
 
     public static string GetTokenPath(McpHome home, string serverKey, string? serverUrl)
     {
@@ -95,7 +96,6 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
     public async ValueTask StoreTokensAsync(TokenContainer token, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(token);
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
         var protectedClientSecret = string.IsNullOrEmpty(token.ClientSecret)
             ? null
             : _secretStore.Value.ProtectText(token.ClientSecret);
@@ -113,7 +113,7 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
             AuthorizationServer = token.AuthorizationServer,
         };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(state, McpOAuthJsonContext.Default.McpOAuthTokenState);
-        await WriteOwnerOnlyAsync(_path, bytes, cancellationToken).ConfigureAwait(false);
+        await SafeFile.WritePrivateBytesAsync(_path, bytes, hideOnWindows: false, cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask<TokenContainer?> GetTokensAsync(CancellationToken cancellationToken)
@@ -128,10 +128,10 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
         TokenContainer? token = null;
         try
         {
-            using var stream = StagedFileReplacement.OpenReplacedFile(_path);
-            if (stream is not null)
+            var bytes = SafeFile.ReadAllBytes(_path);
+            if (bytes is not null)
             {
-                token = ToTokens(JsonSerializer.Deserialize(stream, McpOAuthJsonContext.Default.McpOAuthTokenState), includeSecret: false);
+                token = ToTokens(JsonSerializer.Deserialize(bytes, McpOAuthJsonContext.Default.McpOAuthTokenState), includeSecret: false);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -146,13 +146,13 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
         try
         {
             // A refresh may replace the file while it is read: the read finds the previous token or the new one, never none.
-            await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(_path, cancellationToken).ConfigureAwait(false);
-            if (stream is null)
+            var bytes = await SafeFile.ReadAllBytesAsync(_path, cancellationToken).ConfigureAwait(false);
+            if (bytes is null)
             {
                 return null;
             }
 
-            return ToTokens(await JsonSerializer.DeserializeAsync(stream, McpOAuthJsonContext.Default.McpOAuthTokenState, cancellationToken).ConfigureAwait(false), includeSecret);
+            return ToTokens(JsonSerializer.Deserialize(bytes, McpOAuthJsonContext.Default.McpOAuthTokenState), includeSecret);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -234,9 +234,9 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
 
     public void Delete()
     {
-        if (File.Exists(_path))
+        if (ProfileFile.Exists(_path))
         {
-            File.Delete(_path);
+            ProfileFile.Delete(_path);
         }
     }
 
@@ -249,48 +249,6 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
         }
 
         return builder.Length == 0 ? "server" : builder.ToString();
-    }
-
-    private static async ValueTask WriteOwnerOnlyAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
-    {
-        var staged = StagedFileReplacement.StagedPathOf(path);
-        try
-        {
-            var options = new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                BufferSize = 1,
-                Options = FileOptions.Asynchronous,
-            };
-            if (!OperatingSystem.IsWindows())
-            {
-                // Restrict permissions at creation before the first credential byte is written.
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
-            await using (var stream = new FileStream(staged, options))
-            {
-                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            await StagedFileReplacement.MoveOverAsync(staged, path).ConfigureAwait(false);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(staged))
-                {
-                    File.Delete(staged);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
     }
 
     private sealed record McpOAuthTokenState

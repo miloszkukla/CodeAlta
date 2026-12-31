@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using System.Text;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Update;
@@ -26,6 +27,7 @@ internal sealed class NodeManagement(CodeAltaInstanceProfile profile, string run
         {
             try
             {
+                if (ProfileLog.For(path) is { } log) return log.ReadTail(lines, out _) ?? "";
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 return NodeLogCommand.Tail(stream, lines);
             }

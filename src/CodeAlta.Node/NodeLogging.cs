@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 using XenoAtom.Logging.Writers;
 
@@ -36,21 +37,26 @@ internal static class NodeLogging
         ArgumentException.ThrowIfNullOrWhiteSpace(stateRoot);
         if (LogManager.IsInitialized) return false;
         var path = GetLogFilePath(stateRoot);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var config = new LogManagerConfig
         {
             ErrorHandler = static failure => Console.Error.WriteLine($"altanode: logging: {failure.Exception.Message}"),
         };
         config.RootLogger.MinimumLevel = LogLevel.Warn;
-        config.RootLogger.Writers.Add(new FileLogWriter(new FileLogWriterOptions(path)
+        if (ProfileLog.For(path) is { } log)
+            config.RootLogger.Writers.Add(new StreamLogWriter(log.OpenWriter(), ownsStream: true) { Formatter = Formatter(masker), AutoFlush = false });
+        else
         {
-            AutoFlush = true,
-            FileSizeLimitBytes = 10L * 1024 * 1024,
-            RollingInterval = FileRollingInterval.Daily,
-            RetainedFileCountLimit = 10,
-            FailureMode = FileLogWriterFailureMode.Ignore,
-            Formatter = Formatter(masker),
-        }));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            config.RootLogger.Writers.Add(new FileLogWriter(new FileLogWriterOptions(path)
+            {
+                AutoFlush = true,
+                FileSizeLimitBytes = 10L * 1024 * 1024,
+                RollingInterval = FileRollingInterval.Daily,
+                RetainedFileCountLimit = 10,
+                FailureMode = FileLogWriterFailureMode.Ignore,
+                Formatter = Formatter(masker),
+            }));
+        }
         if (console) config.RootLogger.Writers.Add(new StreamLogWriter(Console.OpenStandardOutput(), ownsStream: false) { AutoFlush = true, Formatter = Formatter(masker) });
         // The records the log keeps go to the collector too, when the telemetry of the node sends logs.
         if (telemetry is not null) config.RootLogger.Writers.Add(telemetry);

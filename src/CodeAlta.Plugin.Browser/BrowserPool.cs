@@ -6,6 +6,7 @@ using CodeAlta.Browser.Drivers.Cdp;
 using CodeAlta.Browser.Launch;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Core.Processes;
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Plugin.Browser;
@@ -218,6 +219,8 @@ internal sealed class BrowserPool : IAsyncDisposable
         var browser = target.Browser;
         try
         {
+            if (target.Profile.Kind == BrowserProfileKind.Persistent && browser.Engine is BrowserEngine.Chromium or BrowserEngine.Firefox)
+                RememberProfile(target.Profile.Name ?? BrowserProfileSpec.DefaultName);
             switch (target.Profile.Kind, browser.Engine)
             {
                 case (_, BrowserEngine.Embedded):
@@ -270,7 +273,42 @@ internal sealed class BrowserPool : IAsyncDisposable
     public string TemporaryRoot => Path.Combine(_host.Root, "temp");
 
     /// <summary>Gets the folder of the persistent profiles: one folder per name, with a folder per browser in it.</summary>
-    public string PersistentRoot => Path.Combine(_host.Root, "profiles");
+    public string PersistentRoot => ProfileDocuments.NativeFor(_host.StateRoot)?.BrowserProfilesRoot(_host.StateRoot)
+        ?? Path.Combine(_host.Root, "profiles");
+
+    private string ProfileCatalog => Path.Combine(_host.Root, "managed-profiles");
+
+    internal string[] ProfileNames()
+    {
+        IEnumerable<string?> local = Directory.Exists(PersistentRoot)
+            ? Directory.EnumerateDirectories(PersistentRoot).Select(Path.GetFileName) : [];
+        IEnumerable<string?> saved = ProfileDocuments.For(ProfileCatalog) is { } documents
+            ? documents.ListMetadata(ProfileCatalog + Path.DirectorySeparatorChar)
+                .Where(item => item.Path.EndsWith(".json", StringComparison.Ordinal))
+                .Select(item => Path.GetFileNameWithoutExtension(item.Path)) : [];
+        return [.. local.Concat(saved).OfType<string>().Where(BrowserProfileSpec.IsValidName)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+    }
+
+    internal void RememberProfile(string name)
+    {
+        if (!BrowserProfileSpec.IsValidName(name)) throw new ArgumentException("Invalid browser profile name.", nameof(name));
+        var path = Path.Combine(ProfileCatalog, name + ".json");
+        if (ProfileDocuments.For(path) is not { } documents || documents.Stat(path) is not null) return;
+        try { documents.Commit([new(path, """{"Format":1}"""u8.ToArray(), "", Json: true)]); }
+        catch (ProfileConflictException) when (documents.Stat(path) is not null) { }
+    }
+
+    internal void DeleteProfile(string name)
+    {
+        if (!BrowserProfileSpec.IsValidName(name)) throw new ArgumentException("Invalid browser profile name.", nameof(name));
+        var path = Path.Combine(ProfileCatalog, name + ".json");
+        var documents = ProfileDocuments.For(path);
+        var previous = documents?.Stat(path);
+        var folder = Path.Combine(PersistentRoot, name);
+        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        if (previous is not null) documents!.Commit([new(path, null, previous.Version)]);
+    }
 
     /// <summary>The folder of a persistent profile for a browser: each browser has its own format.</summary>
     public string PersistentFolder(string name, InstalledBrowser browser) => Path.Combine(PersistentRoot, name, browser.Id);

@@ -4,6 +4,7 @@ using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Hosting;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Node;
 
@@ -51,7 +52,7 @@ internal sealed class NodeLocalControl
     }
 
     /// <summary>Gets whether the profile has the device key of a node.</summary>
-    public bool HasNodeKey => File.Exists(Path.Combine(Catalog.FleetRoot, DeviceIdentity.KeyFileName));
+    public bool HasNodeKey => ProfileFile.Exists(Path.Combine(Catalog.FleetRoot, DeviceIdentity.KeyFileName));
 
     /// <summary>Opens the owner's channel to the node, with its own key read from the profile.</summary>
     /// <param name="cancellationToken">Cancels the connection.</param>

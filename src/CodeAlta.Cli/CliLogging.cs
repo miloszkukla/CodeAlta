@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 using XenoAtom.Logging.Writers;
 
@@ -23,7 +24,6 @@ internal static class CliLogging
         ArgumentNullException.ThrowIfNull(output);
         if (LogManager.IsInitialized) return false;
         var directory = Path.Combine(stateRoot, "logs");
-        Directory.CreateDirectory(directory);
         var config = new LogManagerConfig
         {
             ErrorHandler = failure => output.Error($"altacli: logging: {failure.Exception.Message}"),
@@ -46,8 +46,12 @@ internal static class CliLogging
     /// Creates the writer of the log file. Runs of altacli on the same state root share the file: a run appends to it, and
     /// does not archive it when it starts, which fails while another run has it open.
     /// </summary>
-    internal static FileLogWriter CreateFileWriter(string path)
-        => new(new FileLogWriterOptions(path)
+    internal static LogWriter CreateFileWriter(string path)
+    {
+        if (ProfileLog.For(path) is { } log)
+            return new StreamLogWriter(log.OpenWriter(), ownsStream: true) { AutoFlush = false };
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        return new FileLogWriter(new FileLogWriterOptions(path)
         {
             AutoFlush = true, FileSizeLimitBytes = 10L * 1024 * 1024,
             RollingInterval = FileRollingInterval.Daily, RetainedFileCountLimit = 10,
@@ -55,6 +59,7 @@ internal static class CliLogging
             FileShare = FileShare.ReadWrite,
             FailureMode = FileLogWriterFailureMode.Ignore,
         });
+    }
 
     /// <summary>Writes the failure that ends the run to the log.</summary>
     public static void ReportFailure(Exception failure, string message)

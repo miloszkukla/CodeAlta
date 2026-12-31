@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Mistral;
 
@@ -349,8 +350,8 @@ internal sealed class MistralVibeCredentialStore
         {
             // A refresh may replace the file while it is read: the read finds the previous credential or the new one, never
             // none, and keeps the content it opened.
-            await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(_path, cancellationToken).ConfigureAwait(false);
-            return stream is null ? null : await JsonSerializer.DeserializeAsync(stream, MistralVibeJsonContext.Default.MistralVibeCredential, cancellationToken).ConfigureAwait(false);
+            var bytes = await SafeFile.ReadAllBytesAsync(_path, cancellationToken).ConfigureAwait(false);
+            return bytes is null ? null : JsonSerializer.Deserialize(bytes, MistralVibeJsonContext.Default.MistralVibeCredential);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {
@@ -370,7 +371,7 @@ internal sealed class MistralVibeCredentialStore
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            File.Delete(_path);
+            ProfileFile.Delete(_path);
         }
         catch (DirectoryNotFoundException)
         {

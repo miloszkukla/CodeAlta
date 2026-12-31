@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Identity;
 
@@ -262,7 +263,7 @@ public sealed class TrustedDeviceStore : IDeviceTrustPolicy
 
     private static List<TrustedDevice> Load(string path)
     {
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             return [];
         }
@@ -270,7 +271,7 @@ public sealed class TrustedDeviceStore : IDeviceTrustPolicy
         TrustedDevicesFile? file;
         try
         {
-            file = JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetIdentityJsonContext.Default.TrustedDevicesFile);
+            file = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetIdentityJsonContext.Default.TrustedDevicesFile);
         }
         catch (JsonException exception)
         {

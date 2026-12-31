@@ -4,6 +4,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Hosting;
 
@@ -435,10 +436,10 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     // start keeps sessions from sending until it is read again.
     private void ApplyKept()
     {
-        if (!Directory.Exists(KeptFolder)) return;
+        if (!ProfileDirectory.Exists(KeptFolder)) return;
         var configured = ConfiguredKeys();
         if (configured is not null) ApplyKept(configured);
-        else if (Directory.EnumerateFiles(KeptFolder, "*.json").Any())
+        else if (ProfileDirectory.EnumerateFiles(KeptFolder, "*.json").Any())
         {
             // Without configuration, none of the kept origins is verified. Block rather than applying
             // an unknown account's settings (its default permission mode could be less restrictive).
@@ -448,8 +449,8 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
 
     private void ApplyKept(HashSet<Account> configured)
     {
-        if (!Directory.Exists(KeptFolder)) return;
-        foreach (var path in Directory.EnumerateFiles(KeptFolder, "*.json"))
+        if (!ProfileDirectory.Exists(KeptFolder)) return;
+        foreach (var path in ProfileDirectory.EnumerateFiles(KeptFolder, "*.json"))
         {
             // The policy of a provider removed since is not applied again.
             if (ReadKept(path, configured) is not { } kept) continue;
@@ -461,10 +462,10 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     private void MarkMissingFresh()
     {
         var folder = KeptFolder;
-        if (!Directory.Exists(folder)) return;
+        if (!ProfileDirectory.Exists(folder)) return;
         var configured = ConfiguredKeys();
         if (configured is null) return; // Keep the state already in force; the cached origins cannot be verified.
-        foreach (var path in Directory.EnumerateFiles(folder, "*.json"))
+        foreach (var path in ProfileDirectory.EnumerateFiles(folder, "*.json"))
         {
             if (ReadKept(path, configured) is not { ForceRefresh: true } kept) continue;
             lock (_freshThisStart)
@@ -496,14 +497,14 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     // The kept policies of the providers that are no longer configured are removed.
     private void ForgetRemoved(IReadOnlyCollection<CodeAltaProviderDocument> providers)
     {
-        if (!_keeps || !Directory.Exists(KeptFolder)) return;
+        if (!_keeps || !ProfileDirectory.Exists(KeptFolder)) return;
         var configured = providers.Select(static provider => FileName(provider.ProviderKey)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in Directory.EnumerateFiles(KeptFolder, "*.json"))
+        foreach (var path in ProfileDirectory.EnumerateFiles(KeptFolder, "*.json"))
         {
             if (configured.Contains(Path.GetFileName(path))) continue;
             try
             {
-                File.Delete(path);
+                ProfileFile.Delete(path);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -520,7 +521,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         {
             try
             {
-                File.Delete(path);
+                ProfileFile.Delete(path);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -530,7 +531,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
             return;
         }
 
-        Directory.CreateDirectory(KeptFolder);
+        ProfileDirectory.CreateDirectory(KeptFolder);
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
         {

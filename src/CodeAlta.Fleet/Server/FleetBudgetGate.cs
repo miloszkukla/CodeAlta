@@ -7,6 +7,7 @@ using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -526,7 +527,7 @@ public sealed class FleetBudgetGate
             {
                 try
                 {
-                    foreach (var kept in JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetBudgetGateJsonContext.Default.ListKeptBudget) ?? [])
+                    foreach (var kept in JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetBudgetGateJsonContext.Default.ListKeptBudget) ?? [])
                         if (kept.Id is { Length: > 0 } && kept.Signed is not null) budgets[kept.Id] = kept;
                 }
                 catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException or IOException or UnauthorizedAccessException)

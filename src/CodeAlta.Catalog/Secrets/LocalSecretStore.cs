@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Secrets;
 
@@ -176,6 +177,8 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
     public static ISecretProtector ForThisMachine(string folder)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        // The document provider protects this key independently of the operating system of each client.
+        if (ProfileFile.IsRemote(Path.Combine(folder, KeyFileName))) return ForKind(SecretProtectionKinds.File, folder);
         if (OperatingSystem.IsWindows()) return new DpapiSecretProtector();
         var kind = OperatingSystem.IsMacOS() ? SecretProtectionKinds.Keychain : SecretProtectionKinds.Libsecret;
         return CommandSecretKeyStore.IsAvailable(kind)
@@ -196,6 +199,8 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        if (kind != SecretProtectionKinds.File && ProfileFile.IsRemote(Path.Combine(folder, KeyFileName)))
+            throw new SecretStoreUnavailableException("A profile document cannot use a machine's key store.");
         return kind switch
         {
             SecretProtectionKinds.Dpapi => OperatingSystem.IsWindows() ? new DpapiSecretProtector() : throw new SecretStoreUnavailableException("It was protected by Windows: it cannot be read on this system."),
@@ -469,6 +474,7 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
     {
         ArgumentNullException.ThrowIfNull(keyStoreOf);
         string? moved = null;
+        if (ProfileFile.IsRemote(StorePath)) return null;
         Change(document =>
         {
             if (document.Protection is not { } kind || kind is not (SecretProtectionKinds.Keychain or SecretProtectionKinds.Libsecret)) return false;
@@ -508,19 +514,33 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
         lock (_gate)
         {
             using var held = ConfigFileLock.Acquire(StorePath);
-            if (Directory.Exists(FolderPath))
+            if (ProfileDirectory.Exists(FolderPath))
             {
-                if (Read().Document.Protection is { } kind && kind != SecretProtectionKinds.Dpapi)
+                if (!ProfileFile.IsRemote(StorePath) && Read().Document.Protection is { } kind && kind != SecretProtectionKinds.Dpapi)
                 {
                     KeyStoreOf(kind).Delete();
                 }
 
-                Directory.Delete(FolderPath, recursive: true);
+                ProfileDirectory.Delete(FolderPath, recursive: true);
             }
 
             _snapshot = null;
             _protector = null;
         }
+    }
+
+    // A replacement in a document store is already atomic. Never persist a second copy of a secret for staging.
+    internal static void ReplacePrivateFile(string path, string content)
+    {
+        if (ProfileFile.IsRemote(path))
+        {
+            ProfileFile.WriteAllText(path, content);
+            return;
+        }
+
+        var temporary = path + ".tmp";
+        WritePrivateFile(temporary, content);
+        StagedFileReplacement.MoveOverWithoutGap(temporary, path);
     }
 
     // Writes a file only the user can read and write, in a folder only the user can open.
@@ -603,6 +623,10 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
     // The protection of the store: the one it was made with, or the one of this machine for its first secret.
     private ISecretProtector ProtectorFor(StoreDocument document)
     {
+        // An existing store must keep the original key, even when the next operation is a write.
+        if (document.Protection == SecretProtectionKinds.File && _givenProtector is null && ProfileFile.IsRemote(StorePath)
+            && !ProfileFile.Exists(Path.Combine(FolderPath, KeyFileName)))
+            throw new SecretStoreUnavailableException("The profile key is missing. Restore it before changing the store.");
         if (_protector is { } known && (document.Protection is null || document.Protection == known.Kind)) return SetKind(document, known);
         if (_givenProtector is { } given)
         {
@@ -613,6 +637,7 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
 
         if (document.Protection is { } kind)
         {
+            if (ProfileFile.IsRemote(StorePath)) return SetKind(document, _protector = ForKind(kind, FolderPath));
             return SetKind(document, _protector = kind == SecretProtectionKinds.Dpapi
                 ? (OperatingSystem.IsWindows() ? new DpapiSecretProtector() : throw new SecretStoreUnavailableException("The secrets of this profile were protected by Windows: they cannot be read on this system."))
                 : new MasterKeySecretProtector(KeyStoreOf(kind)));
@@ -664,18 +689,26 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
     {
         lock (_gate)
         {
-            var info = new FileInfo(StorePath);
-            var stamp = info.Exists ? info.LastWriteTimeUtc.Ticks ^ (info.Length << 1) : 0;
+            var stamp = StampOf(StorePath);
             if (_snapshot is { } known && known.Stamp == stamp) return known;
-            return _snapshot = new Snapshot(stamp, info.Exists ? Load(StorePath) : new StoreDocument());
+            return _snapshot = new Snapshot(stamp, stamp != 0 ? Load(StorePath) : new StoreDocument());
         }
+    }
+
+    internal static long StampOf(string path)
+    {
+        if (ProfileFile.Stat(path) is not { } info) return 0;
+        var stamp = info.LastWriteTimeUtc.Ticks ^ (info.Length << 1);
+        // Several writes can share the timestamp and byte count returned by the document provider.
+        if (info.Version.Length > 0) stamp ^= StringComparer.Ordinal.GetHashCode(info.Version);
+        return stamp == 0 ? 1 : stamp;
     }
 
     private static StoreDocument Load(string path)
     {
         try
         {
-            var document = JsonSerializer.Deserialize(File.ReadAllBytes(path), SecretStoreJsonContext.Default.StoreDocument) ?? new StoreDocument();
+            var document = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), SecretStoreJsonContext.Default.StoreDocument) ?? new StoreDocument();
             // Names are those of environment variables: one name whatever its case, as on Windows.
             document.Secrets = new(document.Secrets.Where(static entry => IsName(entry.Key)), StringComparer.OrdinalIgnoreCase);
             document.Variables = new(document.Variables.Where(static entry => IsName(entry.Key) && entry.Value.Value is not null), StringComparer.OrdinalIgnoreCase);
@@ -699,13 +732,9 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
         lock (_gate)
         {
             using var held = ConfigFileLock.Acquire(StorePath);
-            var document = File.Exists(StorePath) ? Load(StorePath) : new StoreDocument();
+            var document = ProfileFile.Exists(StorePath) ? Load(StorePath) : new StoreDocument();
             if (!change(document)) return false;
-            var temporary = StorePath + ".tmp";
-            WritePrivateFile(temporary, JsonSerializer.Serialize(document, SecretStoreJsonContext.Default.StoreDocument));
-            // A rename that replaces the file while a host reads it (its masker follows the store), never leaving a moment without
-            // it: a missing store reads as one without secrets.
-            StagedFileReplacement.MoveOverWithoutGap(temporary, StorePath);
+            ReplacePrivateFile(StorePath, JsonSerializer.Serialize(document, SecretStoreJsonContext.Default.StoreDocument));
             _snapshot = null;
             return true;
         }

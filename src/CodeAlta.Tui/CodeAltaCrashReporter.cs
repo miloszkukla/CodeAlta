@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using System.Text;
 using XenoAtom.Logging;
 using XenoAtom.Terminal;
@@ -99,6 +100,11 @@ internal static class CodeAltaCrashReporter
             }
 
             var logPath = CodeAltaLogging.GetLogFilePath(homeRoot);
+            if (ProfileLog.For(logPath) is { } log)
+            {
+                log.Append(FormatCrashLog(source, exception));
+                return;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
             File.AppendAllText(logPath, FormatCrashLog(source, exception), Encoding.UTF8);
         }

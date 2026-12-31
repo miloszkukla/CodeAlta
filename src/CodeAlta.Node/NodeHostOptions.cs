@@ -28,6 +28,9 @@ public sealed record NodeHostOptions
     /// </summary>
     public Action? Admitted { get; init; }
 
+    /// <summary>Drains the process log before releasing profile storage.</summary>
+    internal Action? ReleasingProfile { get; init; }
+
     /// <summary>Gets whether the host starts its plugins. Default true.</summary>
     public bool StartPlugins { get; init; } = true;
 

@@ -114,7 +114,8 @@ internal sealed class NodeApplication
             var automations = new NodeAutomationCommands(_output, _error);
             var agents = new NodeAgentCommands(_output, _error) { Stop = ClientStop };
             return await Create(new NodeCommandHandlers(RunNodeAsync, service.StatusAsync, NotImplementedAsync, client.PairAsync, client.MachinesAsync,
-                    client.ConnectAsync, client.RemoteAsync, service.InstallAsync, service.UninstallAsync, logs.RunAsync, devices.DevicesAsync,
+                    client.ConnectAsync, client.RemoteAsync, service.InstallAsync, service.UninstallAsync,
+                    options => WithProfileAsync(options.Profile, () => logs.RunAsync(options)), devices.DevicesAsync,
                     devices.RevokeAsync, devices.PermissionsAsync,
                     options => WithProfileAsync(options, () => client.MovesAsync(options)),
                     options => WithProfileAsync(options.Profile, () => projects.RunAsync(options)),
@@ -384,6 +385,21 @@ internal sealed class NodeApplication
         NodeHost? running = null;
         NodeFleet? listening = null;
         NodeServers? linked = null;
+        void CloseLog()
+        {
+            // The last spans, metrics and records go before the log closes, while its storage is still open.
+            var last = telemetry;
+            telemetry = null;
+            try { last?.Dispose(); }
+            finally
+            {
+                if (ownsLogging)
+                {
+                    ownsLogging = false;
+                    NodeLogging.Shutdown();
+                }
+            }
+        }
         try
         {
             // The providers of the node reach its model servers through this, once its model host runs.
@@ -394,6 +410,7 @@ internal sealed class NodeApplication
                 ModelServerTransports = modelServerTransports.Resolve,
                 ModelHost = () => modelServerTransports.Local,
                 // The log and the telemetry of the state root start once its lock is held: a refused start leaves them to its instance.
+                ReleasingProfile = CloseLog,
                 Admitted = () =>
                 {
                     // One masking for the log file, standard output and the records the telemetry exports.
@@ -533,9 +550,7 @@ internal sealed class NodeApplication
         }
         finally
         {
-            // The last spans, metrics and records go before the log closes.
-            telemetry?.Dispose();
-            if (ownsLogging) NodeLogging.Shutdown();
+            CloseLog();
         }
     }
 

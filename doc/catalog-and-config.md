@@ -12,7 +12,7 @@ without I/O and uses the existing files, including the SQLite databases describe
 
 For a document provider, names in this guide are logical paths. A session registers `IProfileDocuments`
 at each root that it owns. The most specific registration selects the provider. The provider can leave
-machine-local paths such as lock files and credentials on disk. A provider failure propagates to the
+paths used by native tools on disk. A provider failure propagates to the
 caller without falling back to a local copy. Unregister the provider only after all writers have closed.
 
 - `SafeFile`, `ProfileFile` and `ProfileDirectory` use the active store for lookups, metadata scans,
@@ -49,8 +49,21 @@ can all be present while the corresponding physical file is absent.
 | Profile settings, catalogs, journals and managed attachments, plugin records, statistics, search and coordinator state | Selected storage provider |
 | Repository metadata under `.alta` | Project registration where configured, otherwise the checkout |
 | Working trees, Git transport bundles, browser downloads, script and sandbox working copies | Native tool directories |
-| Credentials, private keys, device authorizations, machine settings, locks and leases, process discovery | Local machine |
-| Installed software, browser profiles, logs, traces and disposable caches | Local machine |
+| CodeAlta credentials, private keys and device authorizations | Protected document storage when configured, otherwise the machine's secret store |
+| Shared writer locks, instance ownership, session leases, application logs, browser profile names | Selected storage provider |
+| Verified SHA-256 installer packages | Document provider when supported |
+| Executables, running browser profiles, process discovery, local lock handles, runtime traces and caches | Native directories |
+
+`ProfileLock` uses conditional creates and deletes for shared ownership. Each owner keeps a private
+temporary file open as proof of liveness. After a crash, a client with access to the same temporary
+directory can recover ownership only if it can exclusively open and verify the proof. A missing proof
+or disconnected host requires operator intervention. Verify that the previous process cannot resume
+before removing its stale lock document. Process IDs, hostnames and elapsed time are insufficient.
+
+`ProfileLog` stores a bounded sequence of batches and a conditional cursor. `INativeProfileStorage`
+chooses where Git and browsers can open real directories and whether to keep verified installer
+packages. A complete package has an immutable set of chunks and a completion marker published last.
+The installer checks the release digest again before using a restored package.
 
 A logical path containing `.sqlite3` can be a namespace for documents. Only local database providers
 use a physical SQLite file. The SQLite details in the rest of this guide describe the local provider.

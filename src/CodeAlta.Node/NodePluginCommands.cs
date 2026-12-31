@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
@@ -127,6 +128,7 @@ internal sealed class NodePluginCommands(TextWriter output, TextWriter error)
         {
             // A node may have started since the initial profile check.
             using var guard = CodeAltaSingleInstanceGuard.Acquire(control.Profile.LockFilePath);
+            using var shared = ProfileLock.AcquireInstance(control.Profile.StateRoot);
             var updated = NodePlugins.SetEnabledOffline(control.Catalog, id, enabled);
             await output.WriteLineAsync($"Plugin {updated.Id}: {(enabled ? "enabled" : "disabled")} in config.toml (no node runs on this profile; applies at next start).").ConfigureAwait(false);
             return NodeExitCodes.Success;

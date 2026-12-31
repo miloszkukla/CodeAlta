@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Catalog.SessionMoves;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Moves;
@@ -89,7 +90,7 @@ internal sealed class DesktopMoves
     {
         lock (_gate)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
             SafeFile.WriteAllBytes(_settingsPath, JsonSerializer.SerializeToUtf8Bytes(new DesktopMoveSettings { ReceiveMoves = enabled }, DesktopMoveJsonContext.Default.DesktopMoveSettings));
             _receivesMoves = enabled;
         }
@@ -364,8 +365,8 @@ internal sealed class DesktopMoves
     {
         try
         {
-            return File.Exists(_settingsPath)
-                && JsonSerializer.Deserialize(File.ReadAllBytes(_settingsPath), DesktopMoveJsonContext.Default.DesktopMoveSettings) is { ReceiveMoves: true };
+            return ProfileFile.Exists(_settingsPath)
+                && JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_settingsPath), DesktopMoveJsonContext.Default.DesktopMoveSettings) is { ReceiveMoves: true };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -47,7 +48,7 @@ internal sealed class FleetStatisticsOutbox
         FleetStatisticsOutboxFile? state = null;
         try
         {
-            state = JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetStatisticsOutboxJson.Default.FleetStatisticsOutboxFile);
+            state = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetStatisticsOutboxJson.Default.FleetStatisticsOutboxFile);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {

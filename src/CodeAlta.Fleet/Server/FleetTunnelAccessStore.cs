@@ -7,6 +7,7 @@ using CodeAlta.Catalog.Secrets;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -48,7 +49,7 @@ public sealed class FleetTunnelAccessStore
         ArgumentNullException.ThrowIfNull(time);
         var root = Path.Combine(fleetRoot, "tunnel-access");
         // Like the device key: no interactive keychain unlock is needed by a headless node.
-        ISecretProtector protector = OperatingSystem.IsWindows() ? new DpapiSecretProtector()
+        ISecretProtector protector = OperatingSystem.IsWindows() && !ProfileFile.IsRemote(root) ? new DpapiSecretProtector()
             : new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(root, "secrets", "master-key")));
         _secrets = new LocalSecretStore(root, protector);
         _time = time;

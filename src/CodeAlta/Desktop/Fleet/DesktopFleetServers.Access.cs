@@ -1,6 +1,7 @@
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Fleet;
 
@@ -159,7 +160,7 @@ internal sealed partial class DesktopFleetServers
     {
         try
         {
-            return System.Text.Json.JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(_store.LinkFolder(linkId), GrantDecisionsFileName)),
+            return System.Text.Json.JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(Path.Combine(_store.LinkFolder(linkId), GrantDecisionsFileName)),
                 DesktopGrantDecisionsJson.Default.DictionaryStringFleetGrantDecision) ?? [];
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
@@ -175,8 +176,8 @@ internal sealed partial class DesktopFleetServers
             var decisions = ReadGrantDecisions(linkId);
             decisions[grantId] = decision;
             var folder = _store.LinkFolder(linkId);
-            Directory.CreateDirectory(folder);
-            File.WriteAllBytes(Path.Combine(folder, GrantDecisionsFileName), System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(decisions,
+            ProfileDirectory.CreateDirectory(folder);
+            ProfileFile.WriteAllBytes(Path.Combine(folder, GrantDecisionsFileName), System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(decisions,
                 DesktopGrantDecisionsJson.Default.DictionaryStringFleetGrantDecision));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

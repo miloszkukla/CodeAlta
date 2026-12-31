@@ -1,7 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using System.Text.Json.Serialization;
-using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Secrets;
 
@@ -116,9 +116,7 @@ public sealed partial class LocalSecretStore
 
             if (changed)
             {
-                var temporary = CheckpointPath + ".tmp";
-                WritePrivateFile(temporary, JsonSerializer.Serialize(document, CheckpointJsonContext.Default.CheckpointDocument));
-                StagedFileReplacement.MoveOverWithoutGap(temporary, CheckpointPath);
+                ReplacePrivateFile(CheckpointPath, JsonSerializer.Serialize(document, CheckpointJsonContext.Default.CheckpointDocument));
             }
 
             return unrecordedEnvironments.Count == 0 && unrecordedSecrets.Count == 0 ? FleetCheckpoint.Empty : new FleetCheckpoint(unrecordedEnvironments, unrecordedSecrets);
@@ -137,7 +135,7 @@ public sealed partial class LocalSecretStore
     {
         try
         {
-            var document = JsonSerializer.Deserialize(File.ReadAllBytes(path), CheckpointJsonContext.Default.CheckpointDocument) ?? new CheckpointDocument();
+            var document = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), CheckpointJsonContext.Default.CheckpointDocument) ?? new CheckpointDocument();
             document.Organizations = new(document.Organizations.Where(static entry => entry.Value is not null), StringComparer.Ordinal);
             return document;
         }

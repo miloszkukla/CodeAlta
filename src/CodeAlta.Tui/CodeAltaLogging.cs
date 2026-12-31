@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 using XenoAtom.Logging.Writers;
 using XenoAtom.Terminal;
@@ -25,7 +26,6 @@ internal static class CodeAltaLogging
         }
 
         var config = CreateConfig(homeRoot);
-        Directory.CreateDirectory(Path.GetDirectoryName(CreateFileWriterOptions(homeRoot).FilePath)!);
         LogManager.InitializeForAsync(config);
         return true;
     }
@@ -52,7 +52,10 @@ internal static class CodeAltaLogging
         };
 
         config.RootLogger.MinimumLevel = LogLevel.Warn;
-        config.RootLogger.Writers.Add(new FileLogWriter(fileWriterOptions));
+        if (ProfileLog.For(fileWriterOptions.FilePath) is { } log)
+            config.RootLogger.Writers.Add(new StreamLogWriter(log.OpenWriter(), ownsStream: true) { Formatter = CodeAltaLocalTimeLogFormatter.Instance, AutoFlush = false });
+        else
+            config.RootLogger.Writers.Add(new FileLogWriter(fileWriterOptions));
         config.RootLogger.Writers.Add(UiLogWriter);
         config.Loggers.Add("CodeAlta", LogLevel.Info);
         return config;

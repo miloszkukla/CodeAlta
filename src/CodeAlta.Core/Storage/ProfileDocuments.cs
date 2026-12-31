@@ -35,7 +35,13 @@ public static class ProfileDocuments
     /// <summary>Returns the registered root of a managed logical name, or null for a physical file.</summary>
     public static string? RegisteredRoot(string path) => Lookup(path)?.Root;
 
-    private static Registration? Lookup(string path)
+    /// <summary>
+    /// Gets the native resource provider for a profile, including execution paths intentionally
+    /// outside the document selector. This never grants document access to the named path.
+    /// </summary>
+    public static INativeProfileStorage? NativeFor(string path) => Lookup(path, native: true)?.Documents as INativeProfileStorage;
+
+    private static Registration? Lookup(string path, bool native = false)
     {
         var registrations = _registrations;
         if (registrations.Length == 0 || string.IsNullOrEmpty(path)) return null;
@@ -44,7 +50,7 @@ public static class ProfileDocuments
         {
             if (full.Equals(registration.Root, Comparison)) return registration;
             if (!full.StartsWith(registration.Prefix, Comparison)) continue;
-            return registration.Includes is null || registration.Includes(full[registration.Prefix.Length..].Replace(Path.DirectorySeparatorChar, '/'))
+            return native || registration.Includes is null || registration.Includes(full[registration.Prefix.Length..].Replace(Path.DirectorySeparatorChar, '/'))
                 ? registration : null;
         }
         return null;

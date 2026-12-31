@@ -1,6 +1,8 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using CodeAlta.Core.Storage;
 using CodeAlta.Server.Storage;
 
 namespace CodeAlta.Server.Hosting;
@@ -27,10 +29,12 @@ internal static class ServerOwnCertificate
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(sealer);
-        if (File.Exists(paths.OwnCertificatePath))
+        if (ProfileFile.Exists(paths.OwnCertificatePath)) return Load();
+
+        X509Certificate2 Load()
         {
             // Never replaced silently: a new key would break the pin every client holds.
-            var kept = sealer.Unseal(File.ReadAllText(paths.OwnCertificatePath).Trim(), Purpose, Scope)
+            var kept = sealer.Unseal(ProfileFile.ReadAllText(paths.OwnCertificatePath).Trim(), Purpose, Scope)
                 ?? throw new InvalidOperationException($"The certificate of the server ({paths.OwnCertificatePath}) does not open with its key ring ({paths.KeysRoot}). " +
                     "Restore the key ring, or delete the file to make a new certificate, whose new pin every device then needs.");
             return X509CertificateLoader.LoadPkcs12(Convert.FromBase64String(kept), null);
@@ -51,11 +55,18 @@ internal static class ServerOwnCertificate
         var pfx = made.Export(X509ContentType.Pkcs12);
         try
         {
+            var sealedCertificate = sealer.Seal(Convert.ToBase64String(pfx), Purpose, Scope);
+            if (ProfileFile.IsRemote(paths.OwnCertificatePath))
+            {
+                if (!ProfileFile.TryCreate(paths.OwnCertificatePath, Encoding.UTF8.GetBytes(sealedCertificate))) return Load();
+                return X509CertificateLoader.LoadPkcs12(pfx, null);
+            }
+
             var folder = Path.GetDirectoryName(paths.OwnCertificatePath)!;
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
             else Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var temporary = paths.OwnCertificatePath + ".tmp";
-            File.WriteAllText(temporary, sealer.Seal(Convert.ToBase64String(pfx), Purpose, Scope));
+            File.WriteAllText(temporary, sealedCertificate);
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             File.Move(temporary, paths.OwnCertificatePath, overwrite: false);
             // Kestrel on Windows needs a key it can persist: the certificate is loaded from its PKCS #12, as it is kept.

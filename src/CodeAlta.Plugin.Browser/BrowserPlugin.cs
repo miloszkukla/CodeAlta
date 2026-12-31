@@ -1542,9 +1542,7 @@ public sealed class BrowserPlugin : PluginBase
     {
         try
         {
-            return Directory.Exists(_pool.PersistentRoot)
-                ? [.. Directory.EnumerateDirectories(_pool.PersistentRoot).Select(Path.GetFileName).OfType<string>().Where(BrowserProfileSpec.IsValidName).Order(StringComparer.Ordinal)]
-                : [];
+            return _pool.ProfileNames();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -1600,6 +1598,7 @@ public sealed class BrowserPlugin : PluginBase
             return Task.FromResult(View(error: $"Sessions browse in the profile {name} now: close their tabs first ({choice.Browser.Name} opens a profile once)."));
         }
 
+        _pool.RememberProfile(name);
         var folder = Directory.CreateDirectory(_pool.PersistentFolder(name, choice.Browser)).FullName;
         try
         {
@@ -1629,8 +1628,7 @@ public sealed class BrowserPlugin : PluginBase
 
         try
         {
-            var folder = Path.Combine(_pool.PersistentRoot, name);
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            _pool.DeleteProfile(name);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

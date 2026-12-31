@@ -1,5 +1,11 @@
 using System.Security.Cryptography;
+using System.Text;
+using System.Xml.Linq;
+using CodeAlta.Core.Storage;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.Repositories;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CodeAlta.Server.Storage;
 
@@ -38,6 +44,16 @@ public sealed class ServerSecretSealer
     public static ServerSecretSealer Create(string keysRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(keysRoot);
+        if (ProfileFile.IsRemote(keysRoot))
+        {
+            // Keep the discriminator independent of the client's physical root. The profile provider
+            // protects each key at rest, including on hosts with no shared Windows user account.
+            var services = new ServiceCollection();
+            services.AddDataProtection().SetApplicationName(ApplicationName);
+            services.Configure<KeyManagementOptions>(options => options.XmlRepository = new ProfileKeyRing(keysRoot));
+            return new ServerSecretSealer(services.BuildServiceProvider().GetRequiredService<IDataProtectionProvider>());
+        }
+
         var folder = OperatingSystem.IsWindows()
             ? Directory.CreateDirectory(keysRoot)
             : Directory.CreateDirectory(keysRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -49,6 +65,30 @@ public sealed class ServerSecretSealer
             if (OperatingSystem.IsWindows()) builder.ProtectKeysWithDpapi();
         });
         return new ServerSecretSealer(provider);
+    }
+
+    private sealed class ProfileKeyRing(string folder) : IXmlRepository
+    {
+        public IReadOnlyCollection<XElement> GetAllElements()
+        {
+            var elements = new List<XElement>();
+            foreach (var path in ProfileDirectory.EnumerateFiles(folder, "*.xml"))
+            {
+                // Incomplete or unreadable rings must fail rather than trigger key generation.
+                using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read);
+                elements.Add(XElement.Load(stream));
+            }
+            return elements;
+        }
+
+        public void StoreElement(XElement element, string friendlyName)
+        {
+            var name = !string.IsNullOrEmpty(friendlyName) && friendlyName.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')
+                ? friendlyName : Guid.NewGuid().ToString("N");
+            var path = Path.Combine(folder, name + ".xml");
+            if (!ProfileFile.TryCreate(path, Encoding.UTF8.GetBytes(element.ToString(SaveOptions.DisableFormatting))))
+                throw new IOException("The profile already contains a data protection key with this name.");
+        }
     }
 
     /// <summary>Gets whether a value of the database is sealed.</summary>

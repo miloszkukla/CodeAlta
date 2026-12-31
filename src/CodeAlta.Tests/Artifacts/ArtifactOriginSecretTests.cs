@@ -1,10 +1,25 @@
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Tests.Artifacts;
 
 [TestClass]
 public sealed class ArtifactOriginSecretTests
 {
+    [TestMethod]
+    public async Task DocumentKeys_ArtifactOriginsShareOneKeyAndRejectCorruption()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        var keys = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => ArtifactOriginSecret.LoadOrCreate(root))));
+        foreach (var key in keys) CollectionAssert.AreEqual(keys[0], key);
+        var path = ArtifactOriginSecret.PathOf(root);
+        ProfileFile.WriteAllBytes(path, [1]);
+        Assert.ThrowsExactly<InvalidDataException>(() => ArtifactOriginSecret.LoadOrCreate(root));
+        Assert.AreEqual(1L, ProfileFile.Length(path));
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
     [TestMethod]
     public async Task TheSecretOfAProfile_IsMadeOnce_AndReadByEveryCodeAltaOfTheProfile()
     {

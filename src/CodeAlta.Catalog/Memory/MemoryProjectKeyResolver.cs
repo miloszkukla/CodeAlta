@@ -96,7 +96,7 @@ public sealed class MemoryProjectKeyResolver
         var lockPath = Path.Combine(folder, ".identities.lock");
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
 
         var doc = ReadIdentities(identitiesPath) ?? new ProjectIdentityDocument();
         var changed = false;

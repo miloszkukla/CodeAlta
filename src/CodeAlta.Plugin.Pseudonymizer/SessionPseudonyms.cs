@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Pseudonymization;
 
 namespace CodeAlta.Plugin.Pseudonymizer;
@@ -35,10 +36,11 @@ internal sealed class SessionPseudonyms
     /// <exception cref="AgentProviderBoundaryException">The file exists and cannot be read: the session sends nothing rather than number its pseudonyms again.</exception>
     public static SessionPseudonyms Load(string path, ISecretProtector protector)
     {
-        if (!File.Exists(path)) return new SessionPseudonyms(path, protector, new PseudonymTable(), new PseudonymCache());
         try
         {
-            var json = protector.Unprotect(File.ReadAllBytes(path));
+            if (SafeFile.ReadAllBytes(path) is not { } encrypted)
+                return new SessionPseudonyms(path, protector, new PseudonymTable(), new PseudonymCache());
+            var json = protector.Unprotect(encrypted);
             var document = JsonSerializer.Deserialize(json, SessionPseudonymsJsonContext.Default.SessionPseudonymsDocument)
                 ?? throw new JsonException("The file is empty.");
             var table = PseudonymTable.FromJson(Convert.FromBase64String(document.Table ?? throw new JsonException("The file has no table.")));
@@ -75,10 +77,14 @@ internal sealed class SessionPseudonyms
             try
             {
                 var bytes = _protector.Protect(JsonSerializer.SerializeToUtf8Bytes(document, SessionPseudonymsJsonContext.Default.SessionPseudonymsDocument));
-                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                var staged = StagedFileReplacement.StagedPathOf(_path);
-                File.WriteAllBytes(staged, bytes);
-                StagedFileReplacement.MoveOver(staged, _path);
+                if (ProfileFile.IsRemote(_path)) ProfileFile.WriteAllBytes(_path, bytes);
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+                    var staged = StagedFileReplacement.StagedPathOf(_path);
+                    File.WriteAllBytes(staged, bytes);
+                    StagedFileReplacement.MoveOver(staged, _path);
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecretStoreUnavailableException)
             {

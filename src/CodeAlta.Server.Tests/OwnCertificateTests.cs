@@ -3,6 +3,8 @@ using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Server;
 using CodeAlta.Server.Hosting;
+using CodeAlta.Server.Storage;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Server.Tests;
 
@@ -15,6 +17,59 @@ namespace CodeAlta.Server.Tests;
 [TestClass]
 public sealed class OwnCertificateTests
 {
+    [TestMethod]
+    public void DocumentKeys_ServerKeyRingAndCertificateOpenAtAnotherRoot()
+    {
+        var first = new ServerPaths(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        var second = new ServerPaths(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        var documents = new InMemoryProfileDocuments();
+        using var left = ProfileDocuments.Register(first.DataRoot, documents);
+        using var right = ProfileDocuments.Register(second.DataRoot, documents);
+        var sealer = ServerSecretSealer.Create(first.KeysRoot);
+        var value = sealer.Seal("test-value", "test", "org");
+        using var certificate = ServerOwnCertificate.LoadOrCreate(first, sealer, TimeProvider.System);
+        Assert.IsNotEmpty(ProfileDirectory.GetFiles(first.KeysRoot, "*.xml"));
+        // The test double uses absolute paths. Present the same document contents at a second root.
+        documents.Commit(documents.List(first.DataRoot + Path.DirectorySeparatorChar)
+            .Select(d => new ProfileChange(Path.Combine(second.DataRoot, Path.GetRelativePath(first.DataRoot, d.Path)), d.Content)).ToArray());
+        var reopened = ServerSecretSealer.Create(second.KeysRoot);
+        Assert.AreEqual("test-value", reopened.Unseal(value, "test", "org"));
+        Assert.IsNull(reopened.Unseal(value, "test", "elsewhere"));
+        using var fromSecond = ServerOwnCertificate.LoadOrCreate(second, reopened, TimeProvider.System);
+        Assert.AreEqual(certificate.Thumbprint, fromSecond.Thumbprint);
+        ProfileFile.WriteAllText(second.OwnCertificatePath, "invalid");
+        Assert.ThrowsExactly<InvalidOperationException>(() => ServerOwnCertificate.LoadOrCreate(second, reopened, TimeProvider.System));
+        Assert.AreEqual("invalid", ProfileFile.ReadAllText(second.OwnCertificatePath));
+        Assert.IsFalse(Directory.Exists(first.DataRoot));
+        Assert.IsFalse(Directory.Exists(second.DataRoot));
+    }
+
+    [TestMethod]
+    public void DocumentKeys_FleetIdentityTrustAndServerLinksReopenWithoutLocalFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        var fleet = Path.Combine(root, "fleet");
+        using var first = DeviceIdentity.LoadOrCreate(fleet);
+        using var second = DeviceIdentity.LoadOrCreate(fleet);
+        Assert.AreEqual(first.Fingerprint, second.Fingerprint);
+        var trusted = new TrustedDeviceStore(fleet, TimeProvider.System);
+        trusted.Add("test", first.Fingerprint, DevicePermissions.View);
+        Assert.IsNotNull(new TrustedDeviceStore(fleet, TimeProvider.System).FindTrusted(first.Fingerprint));
+        var links = new FleetServerLinkStore(fleet);
+        var now = DateTimeOffset.UtcNow;
+        var link = new FleetServerLink("test", "https://example.test", "org", "test", first.DeviceId, FleetDeviceKinds.Node, FleetServerLinkStates.Approved, now, now);
+        links.Save(link);
+        Assert.AreEqual(link, new FleetServerLinkStore(fleet).List().Single());
+        ProfileFile.WriteAllText(Path.Combine(links.LinkFolder(link.Id), "state.json"), "{}");
+        Assert.IsTrue(links.Remove(link.Id));
+        Assert.IsFalse(ProfileDirectory.Exists(links.LinkFolder(link.Id)));
+        ProfileFile.WriteAllText(first.KeyPath, "damaged");
+        Assert.ThrowsExactly<InvalidDataException>(() => DeviceIdentity.LoadOrCreate(fleet));
+        Assert.AreEqual("damaged", ProfileFile.ReadAllText(first.KeyPath));
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
     [TestMethod]
     public async Task AServerWithItsOwnCertificateIsReachedWithItsPinOnly_AndKeepsItAcrossRestarts()
     {

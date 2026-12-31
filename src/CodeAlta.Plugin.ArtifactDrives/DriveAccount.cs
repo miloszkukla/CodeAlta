@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 using CodeAlta.SignInClients;
 
@@ -359,7 +360,7 @@ internal sealed class DriveAccount : IDisposable
     /// <returns>A task that ends when the place is forgotten.</returns>
     public Task DisconnectAsync(string locationId, CancellationToken cancellationToken)
         // (Where nothing is kept there is nothing to forget, and no folder is made for it.)
-        => !File.Exists(StatePath()) ? Task.CompletedTask : ChangeAsync(state => state.Locations.Exists(existing => existing.Id == locationId)
+        => !ProfileFile.Exists(StatePath()) ? Task.CompletedTask : ChangeAsync(state => state.Locations.Exists(existing => existing.Id == locationId)
             ? state with { Locations = [.. state.Locations.Where(existing => existing.Id != locationId)] }
             : state, cancellationToken);
 
@@ -373,17 +374,17 @@ internal sealed class DriveAccount : IDisposable
     public async Task SignOutAsync(CancellationToken cancellationToken)
     {
         var path = StatePath();
-        if (!Directory.Exists(Path.GetDirectoryName(path)))
+        if (!ProfileDirectory.Exists(Path.GetDirectoryName(path)))
         {
             // Nothing is kept. A sign-in of this CodeAlta that is about to keep something finds the sign-out counted
             // and keeps nothing; one that kept it just before made the folder, which is looked at again.
             Forget();
-            if (!Directory.Exists(Path.GetDirectoryName(path))) return;
+            if (!ProfileDirectory.Exists(Path.GetDirectoryName(path))) return;
         }
 
         await using var held = await LockAsync(path, cancellationToken).ConfigureAwait(false);
         // The file first: when it cannot be removed, the user is told, and is still signed in.
-        File.Delete(path);
+        ProfileFile.Delete(path);
         // Under the lock of the file: what a sign-in of this CodeAlta writes after it finds the sign-out counted.
         Forget();
 
@@ -558,14 +559,14 @@ internal sealed class DriveAccount : IDisposable
         var path = StatePath();
         var folder = Path.GetDirectoryName(path)!;
         // A folder that the user alone opens, also when it was there.
-        if (OperatingSystem.IsWindows())
+        if (!ProfileFile.IsRemote(path))
         {
-            Directory.CreateDirectory(folder);
-        }
-        else
-        {
-            Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
+            else
+            {
+                Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
         }
 
         await using var held = await LockAsync(path, cancellationToken).ConfigureAwait(false);
@@ -579,7 +580,7 @@ internal sealed class DriveAccount : IDisposable
         {
             var protector = ProtectorOf(kind, folder);
             var file = new DriveStateFile { Protection = protector.Kind, State = Convert.ToBase64String(protector.Protect(JsonSerializer.SerializeToUtf8Bytes(changed, DriveStateJsonContext.Default.DriveState))) };
-            await WritePrivateAsync(path, JsonSerializer.SerializeToUtf8Bytes(file, DriveStateJsonContext.Default.DriveStateFile), cancellationToken).ConfigureAwait(false);
+            await SafeFile.WritePrivateBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(file, DriveStateJsonContext.Default.DriveStateFile), hideOnWindows: false, cancellationToken).ConfigureAwait(false);
         }
         catch (SecretStoreUnavailableException exception)
         {
@@ -590,44 +591,15 @@ internal sealed class DriveAccount : IDisposable
     }
 
     // The lock of the file of the state, which another CodeAlta of the user may hold for a moment.
-    private async ValueTask<FileStream> LockAsync(string path, CancellationToken cancellationToken)
+    private async ValueTask<ProfileLock> LockAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
-            return await LockFile.AcquireAsync(path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
+            return await ProfileLock.AcquireAsync(path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException exception)
         {
             throw new IOException($"Another CodeAlta is changing the sign-in to {_client.Provider} kept on this computer: try again.", exception);
-        }
-    }
-
-    // Writes the file beside its place, as a file the user alone opens from its first byte, then moves it over the one before.
-    private static async Task WritePrivateAsync(string path, byte[] content, CancellationToken cancellationToken)
-    {
-        var staged = StagedFileReplacement.StagedPathOf(path);
-        try
-        {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            await using (var stream = new FileStream(staged, options))
-            {
-                await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            await StagedFileReplacement.MoveOverAsync(staged, path).ConfigureAwait(false);
-        }
-        finally
-        {
-            try
-            {
-                File.Delete(staged);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // What is left beside the file holds nothing the file does not, and is the user's alone.
-            }
         }
     }
 

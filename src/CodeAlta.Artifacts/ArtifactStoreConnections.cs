@@ -160,7 +160,7 @@ public sealed class ArtifactStoreConnections
     private async ValueTask ChangeAsync(Func<ArtifactStoreConnectionsFile, bool> change, CancellationToken cancellationToken)
     {
         ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        await using var held = await LockFile.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var held = await ProfileLock.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
         // A file that is there and cannot be opened is not written over: the failure goes to the caller.
         var file = Read(out var damaged, forChange: true);
         // A newer CodeAlta may record what this one would drop by writing the file again.

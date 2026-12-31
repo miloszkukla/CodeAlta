@@ -115,7 +115,7 @@ public sealed class MemoryHygieneStore
         }
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var existing = ProfileFile.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir)
             ? await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false)
@@ -162,7 +162,7 @@ public sealed class MemoryHygieneStore
         }
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var all = (await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false)).ToList();
         var index = all.FindIndex(p => string.Equals(p.Id, proposalId, StringComparison.Ordinal));
@@ -331,7 +331,7 @@ public sealed class MemoryHygieneStore
         }
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var all = (await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false)).ToList();
         var index = all.FindIndex(p => string.Equals(p.Id, proposalId, StringComparison.Ordinal));
@@ -432,7 +432,7 @@ public sealed class MemoryHygieneStore
         }
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
-        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await ProfileLock.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var lines = new List<string>();
         if (ProfileFile.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir))

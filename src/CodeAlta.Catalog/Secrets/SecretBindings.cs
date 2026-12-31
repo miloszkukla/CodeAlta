@@ -101,14 +101,7 @@ public sealed class SecretBindings
     public string FilePath { get; }
 
     /// <summary>Gets a number that changes each time the file changes.</summary>
-    public long ChangeStamp
-    {
-        get
-        {
-            var info = new FileInfo(FilePath);
-            return info.Exists ? info.LastWriteTimeUtc.Ticks ^ (info.Length << 1) : 0;
-        }
-    }
+    public long ChangeStamp => LocalSecretStore.StampOf(FilePath);
 
     /// <summary>Lists the bindings.</summary>
     /// <returns>The bindings, in the order of their names.</returns>
@@ -463,9 +456,7 @@ public sealed class SecretBindings
             var document = Load();
             if (!change(document)) return false;
             document["format"] = 1;
-            var temporary = FilePath + ".tmp";
-            LocalSecretStore.WritePrivateFile(temporary, Write(document));
-            StagedFileReplacement.MoveOverWithoutGap(temporary, FilePath);
+            LocalSecretStore.ReplacePrivateFile(FilePath, Write(document));
             _read = null;
             return true;
         }

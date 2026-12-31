@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Agent.Copilot;
@@ -304,9 +305,9 @@ internal sealed class CopilotDirectCredentialStore
     // Policy must distinguish a missing file (signed out) from an unreadable one (retain the last policy).
     internal async ValueTask<CopilotDirectCredentialCache?> ReadForPolicyAsync(CancellationToken cancellationToken)
     {
-        await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(_path, cancellationToken).ConfigureAwait(false);
-        if (stream is null) return null;
-        return await JsonSerializer.DeserializeAsync(stream, CopilotDirectJsonContext.Default.CopilotDirectCredentialCache, cancellationToken).ConfigureAwait(false)
+        var bytes = await SafeFile.ReadAllBytesAsync(_path, cancellationToken).ConfigureAwait(false);
+        if (bytes is null) return null;
+        return JsonSerializer.Deserialize(bytes, CopilotDirectJsonContext.Default.CopilotDirectCredentialCache)
             ?? throw new JsonException("Empty GitHub credential cache.");
     }
 
@@ -322,9 +323,9 @@ internal sealed class CopilotDirectCredentialStore
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            if (File.Exists(_path))
+            if (ProfileFile.Exists(_path))
             {
-                File.Delete(_path);
+                ProfileFile.Delete(_path);
             }
         }
         catch (DirectoryNotFoundException)

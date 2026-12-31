@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using System.Globalization;
 using System.Text;
 
@@ -47,14 +48,20 @@ internal sealed class NodeLogCommand(TextWriter output, TextWriter error)
         }
 
         var path = NodeLogging.GetLogFilePath(profile.StateRoot);
-        if (!File.Exists(path) && !options.Follow)
+        var log = ProfileLog.For(path);
+        long position = 0;
+        var documentTail = log?.ReadTail(lines, out position);
+        if (!options.Follow && (log is null ? !File.Exists(path) : documentTail is null))
         {
             await error.WriteLineAsync($"altanode logs: no log yet at {path}: the node writes it once it runs (altanode run, or its service).").ConfigureAwait(false);
             return NodeExitCodes.Failure;
         }
 
-        long position = 0;
-        if (File.Exists(path))
+        if (log is not null)
+        {
+            await output.WriteAsync(documentTail).ConfigureAwait(false);
+        }
+        else if (File.Exists(path))
         {
             using var stream = Open(path);
             if (stream is not null)
@@ -73,7 +80,8 @@ internal sealed class NodeLogCommand(TextWriter output, TextWriter error)
         await output.FlushAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            await FollowAsync(path, position, stop.Token).ConfigureAwait(false);
+            if (log is null) await FollowAsync(path, position, stop.Token).ConfigureAwait(false);
+            else await FollowAsync(log, position, stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
@@ -125,6 +133,22 @@ internal sealed class NodeLogCommand(TextWriter output, TextWriter error)
 
         stream.Position = 0;
         return ReadToEnd(stream);
+    }
+
+    private async Task FollowAsync(ProfileLog log, long position, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var text = log.ReadAfter(ref position);
+            if (text.Length == 0)
+            {
+                await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            await output.WriteAsync(text).ConfigureAwait(false);
+            await output.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     private async Task FollowAsync(string path, long position, CancellationToken cancellationToken)

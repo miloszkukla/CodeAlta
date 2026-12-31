@@ -2,6 +2,7 @@ using System.Diagnostics;
 using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
@@ -161,7 +162,7 @@ public sealed class NodeHost : IAsyncDisposable
         CodeAltaHost? host = null;
         try
         {
-            profileStorage = ProfileStorage.Open(profile.GlobalRoot);
+            profileStorage = ProfileLock.OwnInstance(ProfileStorage.Open(profile.GlobalRoot), profile.StateRoot);
             options.Admitted?.Invoke();
             var logger = LogManager.GetLogger("CodeAlta.Node");
             toolEndpoints = new LoopbackHarnessToolEndpoints(LogManager.GetLogger("CodeAlta.Node.ToolEndpoints"));
@@ -236,8 +237,9 @@ public sealed class NodeHost : IAsyncDisposable
             }
             finally
             {
-                try { profileStorage?.Dispose(); }
-                finally { guard.Dispose(); }
+                using var releaseGuard = guard;
+                using var releaseStorage = profileStorage;
+                if (profileStorage is not null) options.ReleasingProfile?.Invoke();
             }
 
             throw;
@@ -402,9 +404,10 @@ public sealed class NodeHost : IAsyncDisposable
         }
         finally
         {
-            try { _profileStorage.Dispose(); }
-            finally { _guard.Dispose(); }
+            using var releaseGuard = _guard;
+            using var releaseStorage = _profileStorage;
             _logger.Info("CodeAlta Node stopped.");
+            _options.ReleasingProfile?.Invoke();
         }
     }
 

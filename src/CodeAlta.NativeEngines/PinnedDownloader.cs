@@ -149,12 +149,16 @@ public sealed class PinnedDownloader : IDisposable
         ArgumentException.ThrowIfNullOrEmpty(directory);
         ArgumentNullException.ThrowIfNull(progress);
         var final = Path.Combine(directory, file.Name);
-        if (File.Exists(final) && new FileInfo(final).Length == file.Size)
+        var packages = PinnedPackageStore.For(directory, file);
+        if (File.Exists(final) && new FileInfo(final).Length == file.Size
+            && (packages is null || await VerifyAsync(final, file, cancellationToken).ConfigureAwait(false)))
         {
             // It got its name after its check, in an earlier attempt.
             progress.Received(file.Size);
             return;
         }
+
+        if (packages is not null && await packages.RestoreAsync(final, progress, cancellationToken).ConfigureAwait(false)) return;
 
         var part = final + ".part";
         var have = File.Exists(part) ? new FileInfo(part).Length : 0;
@@ -216,6 +220,7 @@ public sealed class PinnedDownloader : IDisposable
             throw new PinnedDownloadException("checksum");
         }
 
+        if (packages is not null) await packages.PublishAsync(part, cancellationToken).ConfigureAwait(false);
         File.Move(part, final, overwrite: true);
     }
 
