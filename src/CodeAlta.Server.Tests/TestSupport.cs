@@ -34,9 +34,10 @@ internal sealed class TempDirectory : IDisposable
 
     public TempDirectory() => Directory.CreateDirectory(Path);
 
-    // Machine-local setup codes, locks, service state and key material still belong to this host.
+    // Exercise shared ownership, setup and key material while keeping service discovery on this host.
     internal void UseDocuments() => _registration ??= ProfileDocuments.Register(Path, new InMemoryProfileDocuments(),
-        static path => path.Split('/')[0] is "coordinator" or "backups" or "instance-id" or "devtunnel.json");
+        static path => path.Split('/')[0] is "coordinator" or "backups" or "instance-id" or "devtunnel.json"
+            or ".locks" or "keys" or "tls" or "setup-code.json" or "logs");
 
     public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "altaserver-tests", Guid.NewGuid().ToString("N"));
 
