@@ -11,7 +11,7 @@ import { browserStartLimit, devToolsAnswerLimit, testLimit, testLimitRanOut } fr
 export const browserVariable = "CODEALTA_TEST_BROWSER";
 
 /**
- * Where Edge is looked for, in order. A path the variable gives is taken as it is: a browser that was asked for
+ * Try Edge first, then Chrome and Chromium. A path the variable gives is taken as it is: a browser that was asked for
  * and is not there fails the tests at its start, it does not skip them.
  */
 export function findBrowser(env: NodeJS.ProcessEnv, home: string, exists: (path: string) => boolean): string | undefined {
@@ -25,6 +25,15 @@ export function findBrowser(env: NodeJS.ProcessEnv, home: string, exists: (path:
     "/usr/bin/microsoft-edge",
     "/usr/bin/microsoft-edge-stable",
     "/opt/microsoft/msedge/msedge",
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/opt/google/chrome/chrome",
   ].find(exists);
 }
 

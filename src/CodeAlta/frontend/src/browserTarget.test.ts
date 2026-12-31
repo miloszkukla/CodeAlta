@@ -74,7 +74,7 @@ test("spawn errors and missing port deadlines are reported, not retried", async 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("the browser is the one the variable names, else the first Edge of the system", () => {
+test("the browser uses an explicit path, then Edge, then Chrome or Chromium", () => {
   const mac = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge";
   const own = join("/Users/me", "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge");
   assert.equal(findBrowser({}, "/Users/me", path => path === mac || path === own), mac);
@@ -82,6 +82,9 @@ test("the browser is the one the variable names, else the first Edge of the syst
   assert.equal(findBrowser({}, "/home/me", path => path === "/usr/bin/microsoft-edge-stable" || path === "/opt/microsoft/msedge/msedge"), "/usr/bin/microsoft-edge-stable");
   assert.equal(findBrowser({}, "C:/Users/me", path => path.endsWith("/Program Files/Microsoft/Edge/Application/msedge.exe")), "C:/Program Files/Microsoft/Edge/Application/msedge.exe");
   assert.equal(findBrowser({}, "/home/me", () => false), undefined);
+  assert.equal(findBrowser({}, "/home/me", path => path === "/usr/bin/chromium"), "/usr/bin/chromium");
+  assert.equal(findBrowser({}, "/home/me", path => path === "/usr/bin/chromium" || path === "/usr/bin/microsoft-edge"), "/usr/bin/microsoft-edge");
+  assert.equal(findBrowser({}, "/Users/me", path => path === "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
   assert.equal(findBrowser({ [browserVariable]: "  " }, "/home/me", () => false), undefined);
   // A browser that was asked for is not looked for: one that is missing fails at its start, it is not skipped.
   assert.equal(findBrowser({ [browserVariable]: " /opt/chromium/chrome " }, "/Users/me", path => path === mac), "/opt/chromium/chrome");

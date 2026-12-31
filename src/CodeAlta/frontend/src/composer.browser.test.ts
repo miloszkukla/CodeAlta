@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, emulatePlatformScript, endBrowser, selectAllInput, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
@@ -40,6 +41,14 @@ const scenarios = [
 ];
 for (const { name, mac, nativeChild = false, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
+  // Managed Chromium installations can block file URLs. Expose only the three fixture assets.
+  const server = createServer((request, response) => {
+    const asset = request.url === "/" ? ["fixture.html", "text/html; charset=utf-8"]
+      : request.url === "/style.css" ? ["style.css", "text/css"]
+      : request.url === "/fixture.js" ? ["fixture.js", "text/javascript"] : null;
+    if (!asset) { response.writeHead(404).end(); return; }
+    response.writeHead(200, { "Content-Type": asset[1] }).end(readFileSync(join(root, asset[0])));
+  });
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
   try {
@@ -64,7 +73,10 @@ for (const { name, mac, nativeChild = false, permission, outside, removed, optio
     const policy = audio ? JSON.parse(await readFile(new URL("../../neoastra.json", import.meta.url), "utf8")).assets.csp : null;
     const csp = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : "";
     await writeFile(page, `<!doctype html><html><head><meta charset="utf-8">${csp}<link rel="stylesheet" href="style.css"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>`);
-    browser = spawn(edge!, [...browserBaseArgs, "--allow-file-access-from-files",
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    browser = spawn(edge!, [...browserBaseArgs,
       `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type?: string; webSocketDebuggerUrl?: string }[];
@@ -134,7 +146,7 @@ for (const { name, mac, nativeChild = false, permission, outside, removed, optio
       ${gone ? "window.fixtureGone={listed:false,reads:0,gate:null};" : ""}` });
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
     await command("Emulation.setDeviceMetricsOverride", { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href });
+    await command("Page.navigate", { url: `http://127.0.0.1:${address.port}/` });
     if (nativeChild) {
       assert.equal(await wait("!!document.querySelector('.native-session-controls')"), true, exceptions.join("\n"));
       assert.equal(await evaluate("!!document.querySelector('#session-prompt, .composer-queue-strip, .provider-chooser')"), false);
@@ -1364,6 +1376,7 @@ for (const { name, mac, nativeChild = false, permission, outside, removed, optio
   } finally {
     // Edge's launcher can exit while the browser it started goes on: the browser itself is asked to close.
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
+    server.close();
     socket?.close(); await endBrowser(browser); await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
