@@ -126,55 +126,62 @@ public sealed class DocumentPluginDatabaseTests
     }
 
     [TestMethod]
-    public async Task MixedDatabaseLayouts_RefuseToHidePluginData()
+    [DataRow("head.json", false)]
+    [DataRow("pages/0000000000.json", false)]
+    [DataRow("head.json", true)]
+    public async Task SharedPluginLayout_IsRejectedWithoutChangingAnyRecords(string marker, bool mixed)
     {
         using var temp = new TestTempDirectory();
         await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
         var database = application.Database;
-        await CreateCounterAsync(database);
+        if (mixed) await CreateCounterAsync(database);
         var documents = database.Documents!;
-        var root = Path.Combine(database.DatabasePath, "plugin-sql");
-        var head = documents.List(root + Path.DirectorySeparatorChar).Single(item => Path.GetFileName(item.Path) == "head.json");
-        documents.Commit([new(Path.Combine(root, "head.json"), head.Content, "", Json: true)]);
+        var root = Path.Combine(database.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar;
+        var path = root + marker.Replace('/', Path.DirectorySeparatorChar);
+        documents.Commit([new(path, "{}"u8.ToArray(), "", Json: true)]);
+        var before = documents.List(root).Select(item => (item.Path, item.Version)).ToArray();
         using var registration = ProfileDocuments.Register(application.Directory, documents);
-        await using var reopened = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = database.DatabasePath });
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await CreateCounterAsync(reopened));
+
+        var error = Assert.ThrowsExactly<InvalidDataException>(() =>
+            new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = database.DatabasePath }));
+        StringAssert.Contains(error.Message, "empty profile");
+        CollectionAssert.AreEquivalent(before, documents.List(root).Select(item => (item.Path, item.Version)).ToArray());
     }
 
     [TestMethod]
-    public async Task SharedDatabaseFromEarlierBuild_RemainsReadableAndEnforcesMigrationPrefixes()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PluginSql_UsesTheSameRelationalOperationsOnBothProviders(bool documents)
     {
         using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var database = application.Database;
-        var sample = await CreateCounterAsync(database);
-        await sample.WriteAsync((connection, token) => ExecuteAsync(connection, "UPDATE sample_counter SET n = 23;", token));
-        var documents = database.Documents!;
-        var root = Path.Combine(database.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar;
-        // Recreate the old layout, with head.json and pages/ directly below plugin-sql/.
-        var changes = new List<ProfileChange>();
-        foreach (var item in documents.List(root))
-        {
-            changes.Add(new(item.Path, null, item.Version));
-            var relative = item.Path[root.Length..];
-            if (!relative.StartsWith("owners" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                changes.Add(new(root + relative[(relative.IndexOf(Path.DirectorySeparatorChar) + 1)..], item.Content, "", Json: true));
-        }
-        documents.Commit(changes);
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: documents);
+        IPluginDatabase plugin = new PluginDatabase(application.Database, "builtin:sample");
+        await plugin.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, """
+            CREATE TABLE sample_groups (id INTEGER PRIMARY KEY, title TEXT UNIQUE);
+            CREATE TABLE sample_entries (group_id INTEGER REFERENCES sample_groups(id), amount INTEGER);
+            CREATE INDEX sample_group_index ON sample_entries(group_id);
+            CREATE VIEW sample_totals AS
+                SELECT g.title, sum(e.amount) AS total FROM sample_groups g
+                JOIN sample_entries e ON e.group_id = g.id GROUP BY g.id;
+            """, token));
+        await plugin.WriteAsync((connection, token) => ExecuteAsync(connection, """
+            INSERT INTO sample_groups VALUES (1, 'first'), (2, 'second');
+            INSERT INTO sample_entries VALUES (1, 10), (2, 20), (1, 5);
+            SAVEPOINT edit;
+            DELETE FROM sample_entries WHERE group_id = 1;
+            ROLLBACK TO edit;
+            RELEASE edit;
+            """, token));
 
-        using var registration = ProfileDocuments.Register(application.Directory, documents);
-        await using var reopened = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = database.DatabasePath });
-        var existing = await CreateCounterAsync(reopened);
-        Assert.AreEqual(23L, await ReadCounterAsync(existing));
-        CollectionAssert.AreEqual(new[] { "sample_counter" }, (await reopened.ListTablesAsync(existing.TablePrefix)).ToArray());
-        var other = new PluginDatabase(reopened, "builtin:other");
-        foreach (var sql in new[] { "DROP TABLE sample_counter;", "CREATE INDEX other_index ON sample_counter(n);" })
+        IPluginDatabase reopened = new PluginDatabase(application.Database, "builtin:sample");
+        var total = await reopened.ReadAsync(async (connection, token) =>
         {
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-                await other.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, sql, token)), sql);
-        }
-        Assert.AreEqual(23L, await ReadCounterAsync(existing));
-        Assert.AreEqual(0, await reopened.GetVersionAsync(other.Owner));
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT total FROM sample_totals WHERE title = $title;";
+            command.Parameters.AddWithValue("$title", "first");
+            return await command.ExecuteScalarAsync(token);
+        });
+        Assert.AreEqual(15L, total);
     }
 
     [TestMethod]

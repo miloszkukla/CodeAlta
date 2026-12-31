@@ -24,21 +24,20 @@ public delegate ValueTask PluginDatabaseMigration(
     CancellationToken cancellationToken);
 
 /// <summary>
-/// The tables a plugin keeps in the SQLite database of the application: the real data of a plugin, which a JSON
-/// file of <see cref="IPluginStateStore"/> would carry badly.
+/// Host-managed SQLite tables for plugin data that needs queries or transactions.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Tables belong to a plugin in one instance of CodeAlta. A host may use a separate database per plugin, so
-/// queries and transactions should reference only that plugin's tables. Every table, index, view and trigger
-/// must start with <see cref="TablePrefix"/>. The host checks this convention during migrations. Plugins run
-/// as trusted code.
+/// A host may use a separate database per plugin. Use only this plugin's tables. Create the schema in
+/// <see cref="MigrateAsync"/> so the host can track its version and remove it on uninstall. Every table,
+/// index, view and trigger must start with <see cref="TablePrefix"/>. The host checks this convention
+/// during migrations. Plugins run as trusted code.
 /// </para>
 /// <para>
-/// Commands run on the connection they are given; they need no transaction object. A write is one transaction: do
-/// not begin or end one inside it. Keep writes short, because every writer of the application waits for the one
-/// before it; the host logs a write that holds the queue too long. A plugin that reads a large history commits every
-/// few megabytes.
+/// Use the supplied connection only inside its callback. The host owns the connection, transaction and
+/// journal mode. Do not reopen the connection, attach external databases or depend on a physical path.
+/// A write is one transaction. Keep writes short because other local writers wait for it.
+/// A remote writer can invalidate a read or a write. Reload the affected data after a conflict.
 /// </para>
 /// <para>
 /// Use <see cref="IPluginStateStore"/> for settings and small documents, and this service for rows that are
@@ -100,10 +99,10 @@ public interface IPluginDatabase
     ValueTask<T> ReadAsync<T>(Func<SqliteConnection, CancellationToken, ValueTask<T>> read, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Writes in one transaction, in turn with all the other writers of the application. The transaction is
-    /// committed when <paramref name="write"/> returns and rolled back when it throws. A write that is still queued
-    /// when <paramref name="cancellationToken"/> is canceled never runs. A write does not start another write or a
-    /// migration and wait for it: it would wait for itself, so the host refuses it.
+    /// Writes in one transaction, in turn with the other local writers. The host rolls back if
+    /// <paramref name="write"/> throws. Await the returned task to confirm the commit, which can fail
+    /// after the callback returns. Cancellation prevents a queued write from running. The host rejects
+    /// nested writes and migrations.
     /// </summary>
     /// <param name="write">The write.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>

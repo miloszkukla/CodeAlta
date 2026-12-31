@@ -70,7 +70,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
 
     private readonly ApplicationDatabaseOptions _options;
     private readonly IProfileDocuments? _documents;
-    private readonly Lazy<bool> _sharedPluginSql;
     private readonly Logger _logger = LogManager.GetLogger("CodeAlta.Database");
     private readonly AsyncFifoLock _writeQueue = new();
 
@@ -103,10 +102,13 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         _options = options;
         DatabasePath = Path.GetFullPath(options.DatabasePath);
         _documents = options.InMemory ? new EphemeralProfileDocuments() : ProfileDocuments.For(DatabasePath);
-        _sharedPluginSql = new(() => _documents is not null && PluginPageFile.HasSharedDatabase(_documents, DatabasePath),
-            LazyThreadSafetyMode.PublicationOnly);
-        if (_documents?.Stat(Path.Combine(DatabasePath, "schema.json")) is not null)
-            throw new InvalidDataException("This database contains earlier SQL projection data. Migrate it or choose a separate profile before using native documents.");
+        // A single lookup also catches partially cleared profiles before we can write to them.
+        if (_documents is not null && _documents.GetMany([
+                Path.Combine(DatabasePath, "schema.json"),
+                Path.Combine(DatabasePath, "plugin-sql", "head.json"),
+                Path.Combine(DatabasePath, "plugin-sql", "pages", "0000000000.json"),
+            ]).Any(item => item is not null))
+            throw new InvalidDataException("This profile uses an earlier SQL layout. Choose an empty profile to start with the current layout.");
         _backupDirectory = string.IsNullOrWhiteSpace(options.BackupDirectory)
             ? Path.Combine(Path.GetDirectoryName(DatabasePath)!, "backups")
             : Path.GetFullPath(options.BackupDirectory);
@@ -380,7 +382,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             return;
         }
 
-        List<ProfileChange>? registrations = UsesPluginSql(owner) && tablePrefix is not null && !_sharedPluginSql.Value ? [] : null;
+        List<ProfileChange>? registrations = UsesPluginSql(owner) && tablePrefix is not null ? [] : null;
         await WriteCoreAsync<object?>(
                 owner,
                 async (connection, token) =>
@@ -436,7 +438,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         if (_documents is not null)
         {
             native = PluginCollections(tablePrefix, deletes: null, cancellationToken);
-            owner = _sharedPluginSql.Value ? "plugin:catalog" : PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix);
+            owner = PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix);
             if (owner is null) return native;
         }
         return await ReadAsync(
@@ -486,10 +488,10 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             ThrowIfInsideWrite($"Dropping tables of '{owner}'");
             deletes = [];
             native = PluginCollections(tablePrefix, deletes, cancellationToken);
-            if (UsesPluginSql(owner) && !_sharedPluginSql.Value &&
+            if (UsesPluginSql(owner) &&
                 PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix, deletes) is { } registered && registered != owner)
                 throw new InvalidOperationException($"Another plugin owns the SQL prefix '{tablePrefix}'.");
-            if (!UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(PluginSqlRoot(owner))) is null)
+            if (!UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(PluginPageFile.Root(DatabasePath, owner))) is null)
             {
                 if (deletes.Count > 0) _documents.Commit(deletes);
                 return native;
@@ -789,17 +791,13 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     // Other application owners must keep using their native document stores and indexes.
     private bool UsesPluginSql(string owner) => _documents is not null && owner.StartsWith("plugin:", StringComparison.Ordinal);
 
-    private string PluginSqlRoot(string owner) => _sharedPluginSql.Value
-        ? Path.Combine(DatabasePath, "plugin-sql")
-        : PluginPageFile.Root(DatabasePath, owner);
-
     private async ValueTask<T> RunPluginSqlAsync<T>(
         string owner,
         Func<SqliteConnection, CancellationToken, ValueTask<T>> callback, bool readOnly, CancellationToken cancellationToken,
         IReadOnlyList<ProfileChange>? pluginChanges = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var pages = new PluginPageFile(_documents!, PluginSqlRoot(owner));
+        var pages = new PluginPageFile(_documents!, PluginPageFile.Root(DatabasePath, owner));
         try
         {
             T result;
