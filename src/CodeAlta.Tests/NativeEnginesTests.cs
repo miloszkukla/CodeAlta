@@ -34,7 +34,7 @@ public sealed class NativeEnginesTests
         await Install(other);
         CollectionAssert.AreEqual(content, File.ReadAllBytes(Path.Combine(other, file.Name)));
 
-        var part = records.Single(x => x.Content.Length == 7);
+        var part = records.Single(x => Path.GetFileName(x.Path) == "00000001.bin");
         packages.Commit([new(part.Path, [.. part.Content.Select(b => (byte)~b)])]);
         var destination = Path.Combine(root, "corrupt");
         var error = await Assert.ThrowsAsync<PinnedDownloadException>(() => Install(destination));
