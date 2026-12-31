@@ -1,0 +1,37 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CodeAlta.Desktop.Native.NativeBrowserWindow" x:ClassModifier="internal"
+        Title="Browser · CodeAlta" Width="1080" Height="740" MinWidth="720" MinHeight="460"
+        WindowStartupLocation="CenterOwner">
+  <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Grid x:Name="Navigation" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto" Margin="12,10" ColumnSpacing="5" IsEnabled="False">
+      <Button Content="←" Click="Back" ToolTip.Tip="Back" AutomationProperties.Name="Back" />
+      <Button Grid.Column="1" Content="→" Click="Forward" ToolTip.Tip="Forward" AutomationProperties.Name="Forward" />
+      <Button Grid.Column="2" Content="↻" Click="Reload" ToolTip.Tip="Reload (F5)" AutomationProperties.Name="Reload" />
+      <TextBox Grid.Column="3" x:Name="Location" PlaceholderText="Enter a web address" MaxLength="4096" KeyDown="LocationKey" AutomationProperties.Name="Address" />
+      <Button Grid.Column="4" Content="Go" Focusable="False" Classes="accent" Click="Go" />
+      <ComboBox Grid.Column="5" x:Name="Pages" Width="164" SelectionChanged="ChoosePage" AutomationProperties.Name="Open pages" />
+      <Button Grid.Column="6" Content="+" Click="NewPage" ToolTip.Tip="New tab" AutomationProperties.Name="New tab" />
+      <Button Grid.Column="7" Content="×" Click="ClosePage" ToolTip.Tip="Close tab" AutomationProperties.Name="Close tab" />
+    </Grid>
+    <StackPanel Grid.Row="1" x:Name="Question" Margin="14,0,14,12" Spacing="6" IsVisible="False">
+      <TextBlock Text="Message from the page" FontWeight="SemiBold" />
+      <SelectableTextBlock x:Name="Message" TextWrapping="Wrap" MaxHeight="90" />
+      <TextBox x:Name="Answer" />
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button Content="OK" Click="Accept" />
+        <Button Content="Cancel" Click="Dismiss" />
+      </StackPanel>
+    </StackPanel>
+    <Grid x:Name="PageSurface" Grid.Row="2" Background="{StaticResource SurfaceBrush}" ClipToBounds="True">
+      <Image x:Name="Viewport" Stretch="Fill" Focusable="True" AutomationProperties.Name="Web page"
+             PointerPressed="Press" PointerReleased="Release" PointerMoved="MovePointer" PointerWheelChanged="Wheel"
+             KeyDown="PageKey" TextInput="TypeText" />
+      <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center" Text="Starting browser…" />
+    </Grid>
+    <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="14,8" ColumnSpacing="12">
+      <SelectableTextBlock x:Name="Status" TextWrapping="Wrap" MaxHeight="62" FontSize="12" VerticalAlignment="Center" />
+      <TextBlock Grid.Column="1" Text="Private window  ·  Temporary profile" FontSize="12" Opacity=".7" VerticalAlignment="Center" />
+    </Grid>
+  </Grid>
+</Window>

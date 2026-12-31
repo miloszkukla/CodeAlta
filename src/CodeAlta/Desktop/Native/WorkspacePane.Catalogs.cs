@@ -50,10 +50,16 @@ internal sealed partial class WorkspacePane
 
     private void ArtifactsClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        if (_current?.ScopedProject is not { } scope) return;
-        await new ArtifactWindow(_host, scope, _epoch, Services.Commands).ShowDialog(_window);
-        await ReloadAsync();
+        if (_current?.ScopedProject is { } scope) await OpenArtifactsAsync(_window, scope);
     });
+
+    private async Task OpenArtifactsAsync(Window owner, NativeProject scope)
+    {
+        ArtifactWindow? dialog = null;
+        dialog = new ArtifactWindow(_host, scope, _epoch, Services.Commands, url => BrowseAsync(dialog!, url));
+        await dialog.ShowDialog(owner);
+        await ReloadAsync();
+    }
 
     private void BookmarksClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {

@@ -81,14 +81,18 @@ internal sealed partial class WorkspacePane : UserControl
         {
             await ReloadAsync();
             _lifetime.Token.ThrowIfCancellationRequested();
-            if (_window.SpaceId is { } initial)
-                Profile.Text = (await _host.SpaceCatalog.LoadAsync(_lifetime.Token)).FirstOrDefault(s => s.Id == initial)?.Name ?? initial;
+            var spaces = (await _host.SpaceCatalog.LoadAsync(_lifetime.Token)).ToDictionary(s => s.Id, s => s.Name);
             var folder = _options.Projects.FirstOrDefault();
             var project = folder is null ? null : await _sessions.OpenProjectAsync(folder, _lifetime.Token);
             if (project is not null && !_workspace.Projects.Any(p => p.Id == project.Id)) await ReloadAsync();
+            _lifetime.Token.ThrowIfCancellationRequested();
             Shell.IsVisible = true;
             Splash.IsVisible = false;
-            Open(project, null);
+            _window.RestoreLayout(spaces);
+            if (_window.SpaceId is { } initial) Profile.Text = spaces.GetValueOrDefault(initial) ?? initial;
+            if (_current is null || _options.Prompt is not null || _window.Services?.InitialSpaceId is not null ||
+                project is not null && _window.Active._current?.Project?.Id != project.Id)
+                Open(project, null);
             if (_options.Prompt is { } prompt) Prompt.Text = prompt;
             if (_options.DeepLinkUrl is { } url) OpenLink(url);
         });
@@ -114,6 +118,7 @@ internal sealed partial class WorkspacePane : UserControl
         foreach (var tab in _tabs) tab.Cancel();
 
         if (_remoteWindow is { } remote) await remote.ShutDownAsync();
+        if (_browser is { } browser) await browser.ShutDownAsync();
         await Tools.ShutDownAsync();
         Splash.IsVisible = true;
         Shell.IsVisible = false;

@@ -222,7 +222,7 @@ internal static class DesktopPlugins
     internal static BuiltInPluginDefinition StatisticsDefinition(ISessionJournalCatalog journals)
         => StatisticsDefinition(journals, null);
 
-    private static BuiltInPluginDefinition StatisticsDefinition(ISessionJournalCatalog journals, CodeAlta.Catalog.StatisticsArchiveStore? archives)
+    internal static BuiltInPluginDefinition StatisticsDefinition(ISessionJournalCatalog journals, CodeAlta.Catalog.StatisticsArchiveStore? archives)
     {
         ArgumentNullException.ThrowIfNull(journals);
         return new()

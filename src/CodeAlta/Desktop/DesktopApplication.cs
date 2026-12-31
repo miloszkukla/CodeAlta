@@ -17,6 +17,21 @@ namespace CodeAlta.Desktop;
 
 internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLogCapture? logCapture, DesktopIntegration.DesktopEntryChange? preAppliedEntry)
 {
+    internal static void AttachMeaning(Search.DesktopSearch search, CodeAltaHost host, Speech.SherpaRuntime runtime)
+    {
+        var searchLog = static (string line) => LogManager.GetLogger("CodeAlta.Search").Info(line);
+        var embeddingInstaller = new Search.Embedding.EmbeddingInstaller(host.CatalogOptions.SearchCacheRoot, runtime, handler: null);
+        var workerFolder = Directory.CreateDirectory(host.CatalogOptions.SearchCacheRoot).FullName;
+        search.AttachMeaning(new Search.DesktopSearchMeaning(search.Host, search.Indexer, embeddingInstaller, new Search.StoreMeaningVectors(search.Store, searchLog),
+            load => new Search.Embedding.EmbeddingClient(() =>
+            {
+                var worker = CodeAlta.NativeEngines.WorkerProcess.Start(Search.Embedding.EmbeddingWorker.Option, workerFolder, line => searchLog($"embedding worker: {line}"));
+                // The indexing is background work: the window, the sessions and a dictation go first.
+                worker.LowerPriority();
+                return worker;
+            }, load), searchLog));
+    }
+
     private CodeAltaSingleInstanceGuard? _lease;
     private Task<CodeAltaHost>? _hostCreation;
     // The line of the start-up screen: a start that fails after the window is shown says it there.
@@ -1543,17 +1558,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // instance on explicit roots is automation and stays off the network: it has keyword search alone.
         if (roots.Home is null)
         {
-            var searchLog = static (string line) => LogManager.GetLogger("CodeAlta.Search").Info(line);
-            var embeddingInstaller = new Search.Embedding.EmbeddingInstaller(host.CatalogOptions.SearchCacheRoot, state.SherpaRuntime, handler: null);
-            var workerFolder = Directory.CreateDirectory(host.CatalogOptions.SearchCacheRoot).FullName;
-            search.AttachMeaning(new Search.DesktopSearchMeaning(search.Host, search.Indexer, embeddingInstaller, new Search.StoreMeaningVectors(search.Store, searchLog),
-                load => new Search.Embedding.EmbeddingClient(() =>
-                {
-                    var worker = CodeAlta.NativeEngines.WorkerProcess.Start(Search.Embedding.EmbeddingWorker.Option, workerFolder, line => searchLog($"embedding worker: {line}"));
-                    // The indexing is background work: the window, the sessions and a dictation go first.
-                    worker.LowerPriority();
-                    return worker;
-                }, load), searchLog));
+            AttachMeaning(search, host, state.SherpaRuntime);
         }
         // The runs of scripts are kept with the results of their steps: one CodeAlta ended during is resumed from its card.
         _ = host.KeepCodeModeRunsAsync();

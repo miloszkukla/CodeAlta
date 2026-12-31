@@ -49,6 +49,7 @@ internal sealed partial class WorkspacePane
         Task SelectSpace(LibraryWindow view, SpaceDescriptor? space)
         {
             _window.SpaceId = space?.Id;
+            Services.Canvases.Focus(space?.Id);
             Profile.Text = space?.Name ?? (_options.Developer ? "Developer" : _options.Profile is null ? "Local" : "Profile");
             _window.Active.Open(null, null, newDraft: true, space: space?.Id);
             view.Finish();
@@ -120,6 +121,9 @@ internal sealed partial class WorkspacePane
                         if (!settings.Save(_options.DataRoot)) throw new IOException("Unable to save desktop preferences.");
                         return Task.CompletedTask;
                     })),
+                new("Search index and models", "Local search", _ => Task.FromResult(
+                    "Manage indexing, exclude projects and choose a local model for search by meaning."),
+                    new LibraryAction("Manage search", SearchSettingsAsync)),
                 new("Profile", _options.Profile ?? (_options.Developer ? "Developer" : "Local"),
                     _ => Task.FromResult($"Catalog\n{_options.CatalogRoot}\n\nDesktop data\n{_options.DataRoot}")),
             ]);

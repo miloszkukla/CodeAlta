@@ -54,11 +54,19 @@ internal static class NativeDesktopHost
         var pluginAlta = new PluginAltaServiceBridge();
         var retention = new SessionRetentionProtection();
         using var pluginUi = new DesktopPluginUi(retention);
+        using var broker = new DesktopCanvases(pluginUi);
+        pluginUi.Modules = broker.Modules;
         var projects = new ProjectCatalog(catalog);
         var settings = new PluginSettingsStore(catalog.ConfigPath,
             id => projects.GetByIdAsync(id).GetAwaiter().GetResult() is { Archived: false } project ? project.ProjectPath : null);
         var ports = new McpPortRecord(isolated ? Path.Combine(launch.DataRoot, "mcp-ports") : McpPortRecord.DefaultFolder());
         DesktopMcpServer? listening = null;
+        var relay = new Search.DesktopSearchRelay();
+        var journals = DesktopPlugins.CreateJournalCatalog(catalog);
+        var builtIns = DesktopPlugins.BuiltInsFor(launch.Profile).Select(definition => definition.Id == "statistics"
+            ? DesktopPlugins.StatisticsDefinition(journals, new StatisticsArchiveStore(catalog.StateRoot)) : definition)
+            .Append(Search.DesktopSearchPlugin.Definition(relay)).ToArray();
+        var browser = new NativeBrowser(() => DesktopBrowser.ReservedPorts(DesktopMcpEndpoint.For(launch).Port, listening?.ListeningPort, ports.Current()));
         await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
         {
             GlobalRoot = profile.GlobalRoot, StateRoot = profile.StateRoot, CurrentProjectPath = roots.Project,
@@ -75,12 +83,12 @@ internal static class NativeDesktopHost
             UserPresenceVerifier = isolated ? null : Credentials.SystemUserPresence.ForThisSystem(() => owner),
             WaitForVaultProviders = true,
             McpPorts = ports,
-            ReservedLocalPorts = () => listening?.ListeningPort is { } port ? [port] : [],
+            ReservedLocalPorts = browser.ReservedPorts,
             StartPlugins = !isolated, PluginSafeMode = DesktopPlugins.SafeMode,
             PluginEnvironment = FrozenDictionary<string, string?>.Empty,
             PluginFrontend = PluginFrontends.Desktop, PluginAuthoringProfile = PluginAuthoringProfile.Terminal,
-            PluginBuiltIns = DesktopPlugins.BuiltInsFor(launch.Profile),
-            PluginServices = isolated ? null : new DesktopPluginServices(pluginAlta, pluginUi, settings: settings),
+            PluginBuiltIns = builtIns,
+            PluginServices = isolated ? null : new DesktopPluginServices(pluginAlta, pluginUi, broker, settings: settings),
             ConfigureModelProviders = registry => ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(
                 registry, store, profile.GlobalRoot, models, types),
             ConfigurePluginModelProviders = (registry, runtime) =>
@@ -95,6 +103,8 @@ internal static class NativeDesktopHost
         }, token).ConfigureAwait(false);
 
         var epoch = Guid.NewGuid().ToString("D");
+        var canvases = new NativeCanvases(broker, epoch);
+        broker.Attach(host.PluginRuntime, () => canvases.Space);
         store = new CodeAltaConfigStore(host.CatalogOptions);
         var reviews = new ReviewService(profile.StateRoot);
         host.RuntimeService.Reviews = reviews;
@@ -110,9 +120,11 @@ internal static class NativeDesktopHost
         var servers = remote?.Startup.Servers;
         await using var placement = NativeServices.Place(scheduler, host, remote, launch.Developer);
         var documentation = new ShippedDocumentation(new FileSystemPromptContentLocator().GetRoots(new()).ShippedUserGuideRoot);
-        await using var search = Search.DesktopSearch.Start(host, new Search.DesktopSearchRelay(),
-            DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation, launch.OtherToolsHome,
-            DesktopPlugins.BuiltInsFor(launch.Profile), null, line => LogManager.GetLogger("CodeAlta.Search").Info(line), mcpHome: launch.McpHome);
+        await using var speech = new NativeSpeech(host.CatalogOptions, epoch, isolated);
+        await using var search = Search.DesktopSearch.Start(host, relay, journals, documentation, launch.OtherToolsHome,
+            builtIns, null, line => LogManager.GetLogger("CodeAlta.Search").Info(line), mcpHome: launch.McpHome);
+        if (speech.Runtime is { } runtime) DesktopApplication.AttachMeaning(search, host, runtime);
+        speech.Service.DictatingChanged += active => search.Meaning?.SetDictating(active);
         var commands = DesktopAltaTools.Attach(host, reminders.Reminders, pluginAlta,
             automations: new DesktopAltaAutomations(scheduler, host.ProjectCatalog, acceptsCommands: false, placement,
                 servers is null ? null : servers.WaitingRunsAsync),
@@ -123,7 +135,7 @@ internal static class NativeDesktopHost
                 Servers = servers, Moves = fleet.Moves, Automations = scheduler, Placement = placement, Host = host,
             },
             commands: new AltaCommandReviewPolicy(AcceptsCommands: false),
-            documentation: documentation,
+            canvases: new DesktopAltaCanvases(broker), documentation: documentation,
             bookmarks: bookmarks, reviews: reviews, reviewPolicy: new RuntimeAltaReviewPolicy(host.RuntimeService),
             providers: new DesktopAltaProviderConfiguration(store, host.ModelProviderRegistry, profile.GlobalRoot, types, models, () => policies?.RefreshSoon()));
         await host.SpaceCatalog.SeedAsync(token).ConfigureAwait(false);
@@ -188,7 +200,7 @@ internal static class NativeDesktopHost
                 OpenTeamAutomation = servers is null ? null : servers.OpenTeamAutomationAsync,
             },
             new BookmarksService(bookmarks, BookmarksService.Sessions(host.WorkspaceReads), epoch, host.RetentionProtection),
-            reminders, ForSpace, mcp, ui) { InitialSpaceId = initialSpace };
+            reminders, ForSpace, mcp, ui, speech, browser, canvases) { InitialSpaceId = initialSpace };
         try
         {
             token.ThrowIfCancellationRequested();

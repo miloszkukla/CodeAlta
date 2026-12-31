@@ -1,0 +1,57 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CodeAlta.Desktop.Native.SpeechWindow" x:ClassModifier="internal"
+        Title="Dictation · CodeAlta" Icon="/Assets/alta.png"
+        Width="620" Height="685" MinWidth="490" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid Margin="22" RowDefinitions="Auto,*,Auto,Auto" RowSpacing="14">
+    <StackPanel Spacing="6">
+      <TextBlock FontSize="20" FontWeight="SemiBold" Text="Dictation" />
+      <TextBlock Classes="muted" TextWrapping="Wrap" Text="Audio is transcribed on this device. Review your text before adding it to the draft." />
+    </StackPanel>
+    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="16">
+        <Border Classes="panel" Padding="16">
+          <StackPanel Spacing="10">
+            <StackPanel x:Name="Options" Spacing="9" IsEnabled="False">
+              <Grid ColumnDefinitions="*,Auto">
+                <CheckBox x:Name="Allow" Content="Enable dictation" IsCheckedChanged="SettingChanged" />
+                <Button Grid.Column="1" x:Name="ApplySettings" Click="SaveClick" Content="Apply settings" />
+              </Grid>
+              <TextBlock Text="Speech model" Classes="label" />
+              <ComboBox x:Name="Models" HorizontalAlignment="Stretch" SelectionChanged="ModelChanged"
+                        AutomationProperties.Name="Speech model" />
+              <TextBox x:Name="CustomAddress" IsVisible="False" PlaceholderText="https://huggingface.co/owner/repository"
+                       AutomationProperties.Name="Hugging Face model address" TextChanged="SettingChanged" />
+              <TextBlock x:Name="ModelDetail" Classes="muted" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="InstallModel" Click="InstallClick" Content="Download model" />
+                <Button x:Name="RemoveModel" Click="DeleteClick" Content="Remove model" />
+              </StackPanel>
+            </StackPanel>
+            <StackPanel x:Name="Download" IsVisible="False" Spacing="6">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock x:Name="DownloadState" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <Button Grid.Column="1" Content="Cancel download" Click="CancelDownloadClick" />
+              </Grid>
+              <ProgressBar x:Name="DownloadProgress" Height="5" Minimum="0" Maximum="1" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+          <TextBlock x:Name="Microphone" Text="Microphone off" VerticalAlignment="Center" TextWrapping="Wrap" />
+          <Button x:Name="Discard" Grid.Column="1" Click="DiscardClick" Content="Discard" IsVisible="False" />
+          <Button x:Name="Record" Grid.Column="2" Click="RecordClick" Content="Start recording" IsEnabled="False" />
+        </Grid>
+        <TextBox x:Name="Transcript" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="115" MaxHeight="240"
+                 VerticalContentAlignment="Top" AutomationProperties.Name="Transcript" TextChanged="TranscriptChanged"
+                 PlaceholderText="Your transcript will appear here." />
+      </StackPanel>
+    </ScrollViewer>
+    <TextBlock Grid.Row="2" x:Name="Notice" Classes="muted" TextWrapping="Wrap" Text="Reading speech settings…" />
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button Click="CloseClick" IsCancel="True" Content="Close" />
+      <Button x:Name="Insert" Click="InsertClick" Classes="accent" IsEnabled="False" Content="Insert into draft" />
+    </StackPanel>
+  </Grid>
+</Window>

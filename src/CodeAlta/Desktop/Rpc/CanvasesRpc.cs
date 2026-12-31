@@ -40,14 +40,17 @@ internal sealed class CanvasesService
 
     /// <summary>Lists the canvases that active plugins declare.</summary>
     [NeoRpcMethod("list")]
-    public CanvasListResponse List(CanvasListRequest request)
+    public CanvasListResponse List(CanvasListRequest request) => ListInSpace(request, _canvases?.ShownSpaceId);
+
+    // A native dialog keeps the space it opened for even when another workspace has focus.
+    internal CanvasListResponse ListInSpace(CanvasListRequest request, string? spaceId)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, []);
         try
         {
             // The canvases of the plugins of the space the window shows.
-            return new("ok", [.. _canvases!.DeclarationsIn(_canvases.ShownSpaceId).Select(Item).Take(PluginUiService.MaximumContributions)]);
+            return new("ok", [.. _canvases!.DeclarationsIn(spaceId).Select(Item).Take(PluginUiService.MaximumContributions)]);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

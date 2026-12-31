@@ -9,7 +9,7 @@ using CodeAlta.Orchestration.Hosting;
 namespace CodeAlta.Desktop.Native;
 
 /// <summary>One top-level workspace. Panes share a host and a set of open sessions across all its windows.</summary>
-internal sealed class NativeWindow : Window
+internal sealed partial class NativeWindow : Window
 {
     private readonly DesktopLaunchOptions _options;
     private readonly List<NativeWindow> _windows;
@@ -40,6 +40,7 @@ internal sealed class NativeWindow : Window
         _windows = owner?._windows ?? [];
         SpaceId = owner?.SpaceId;
         _windows.Add(this);
+        Activated += (_, _) => Services?.Canvases.Focus(SpaceId);
         Title = "CodeAlta";
         using var icon = AssetLoader.Open(new Uri("avares://alta/Assets/alta.png"));
         Icon = new WindowIcon(icon);
@@ -71,6 +72,7 @@ internal sealed class NativeWindow : Window
         {
             SpaceId = services?.InitialSpaceId;
             services?.Ui.Attach(this);
+            services?.Canvases.Attach(SpaceId);
         }
         Sessions = this == MainWindow ? new(host) : MainWindow.Sessions;
         MainPane.OnReady(host, configuration, login, epoch);
@@ -181,6 +183,8 @@ internal sealed class NativeWindow : Window
 
     internal async Task OnStoppingAsync()
     {
+        if (!_shutdown && this == MainWindow && _layoutReady) SaveLayout();
+        if (Services is not null && this == MainWindow) await Services.Canvases.StopAsync();
         foreach (var child in _windows.Where(w => w != this).ToArray())
         {
             await child.StopPanesAsync();
