@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Codex;
 
@@ -23,7 +24,7 @@ public sealed record CodexProcessOptions
 
 internal sealed class CodexProcess : IAsyncDisposable
 {
-    private readonly Process _process;
+    private readonly ChildProcess _process;
     private readonly CodexLinuxProcessTree? _linuxTree;
     private readonly CancellationTokenSource _drainLifetime = new();
     private readonly Task _drain;
@@ -34,7 +35,7 @@ internal sealed class CodexProcess : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(options.ExecutablePath) || !Path.IsPathFullyQualified(options.ExecutablePath)) throw new ArgumentException("Supply the absolute path to the Codex executable.", nameof(options));
         if (Path.GetExtension(options.ExecutablePath) is ".cmd" or ".bat") throw new ArgumentException("Supply the native Codex executable rather than a command shim.", nameof(options));
-        var start = new ProcessStartInfo(options.ExecutablePath) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        var start = new ProcessStartInfo(options.ExecutablePath) { UseShellExecute = false, CreateNoWindow = true };
         if (options.DisableAgents)
         {
             start.ArgumentList.Add("-c"); start.ArgumentList.Add("agents.enabled=false");
@@ -56,18 +57,20 @@ internal sealed class CodexProcess : IAsyncDisposable
         }
         if (options.WorkingDirectory is not null) start.WorkingDirectory = options.WorkingDirectory;
         if (options.CodexHome is not null) start.Environment["CODEX_HOME"] = options.CodexHome;
-        _process = new Process { StartInfo = start };
+        ChildProcess? child = null;
         try
         {
             if (OperatingSystem.IsLinux()) CodexLinuxProcessTree.ValidateSupport();
-            if (!_process.Start()) throw new IOException("The Codex app-server could not be started.");
-            if (OperatingSystem.IsLinux()) _linuxTree = new(_process.Id);
+            child = ChildProcess.Start(start, ChildProcessStreams.All);
+            if (OperatingSystem.IsLinux()) _linuxTree = new(child.Id);
+            _process = child;
         }
         catch (Exception ex)
         {
-            try { if (_process.Id != 0 && !_process.HasExited) _process.Kill(entireProcessTree: true); }
-            catch (Exception cleanup) when (cleanup is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            _process.Dispose(); _drainLifetime.Dispose(); throw new IOException("The Codex app-server could not be started.", ex);
+            child?.Kill();
+            child?.Dispose();
+            _drainLifetime.Dispose();
+            throw new IOException("The Codex app-server could not be started.", ex);
         }
         _drain = DrainAsync();
     }
@@ -100,11 +103,15 @@ internal sealed class CodexProcess : IAsyncDisposable
                 catch (IOException ex) { failures.Add(ex); }
                 await _linuxTree.TerminateAsync().ConfigureAwait(false);
             }
-            else if (!_process.HasExited) _process.Kill(entireProcessTree: true);
+            else if (!_process.HasExited)
+            {
+                // A failed tree kill must keep the owner's lease until cleanup can be retried.
+                _process.Process.Kill(entireProcessTree: true);
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException or AggregateException or IOException) { failures.Add(ex); }
         // Join the root independently even when a descendant signal or observation failed.
-        try { await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        try { await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
         catch (Exception ex) { failures.Add(ex); }
         if (failures.Count != 0) throw new IOException("The owned Codex process cleanup did not complete successfully.", new AggregateException(failures));
         await _drainLifetime.CancelAsync().ConfigureAwait(false);
