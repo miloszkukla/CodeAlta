@@ -86,4 +86,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\ProfileStorage\*.cs" Link="Storage\%(Filename)%(Extension)" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\DocumentDatabase\*.cs" Link="Storage\%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

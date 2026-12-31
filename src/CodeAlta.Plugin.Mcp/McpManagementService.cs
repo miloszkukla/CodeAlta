@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -1819,7 +1820,7 @@ public sealed class McpManagementService
         var unavailable = servers.Count(static server => server.State is McpManagementServerState.Disabled or McpManagementServerState.InvalidConfig);
         return new McpManagementSummary
         {
-            HasConfiguration = sources.Any(static source => source.Exists) || File.Exists(globalPolicyPath) || (!string.IsNullOrWhiteSpace(projectPolicyPath) && File.Exists(projectPolicyPath)),
+            HasConfiguration = sources.Any(static source => source.Exists) || ProfileFile.Exists(globalPolicyPath) || (!string.IsNullOrWhiteSpace(projectPolicyPath) && ProfileFile.Exists(projectPolicyPath)),
             ConfiguredServerCount = configSnapshot.EffectiveServers.Count,
             ActiveServerCount = active,
             UnavailableServerCount = unavailable,

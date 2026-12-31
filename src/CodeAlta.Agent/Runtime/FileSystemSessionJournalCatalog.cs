@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -60,7 +61,7 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
         {
             // The session keeps writing (it holds the file with FileShare.Read) and may replace the file: a reader asks for
             // sharing that allows both, and takes no lock of its own. The reader has its own buffer, so the stream has none.
-            var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, ReadBufferBytes, FileOptions.SequentialScan);
+            var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, ReadBufferBytes, FileOptions.SequentialScan);
             try
             {
                 stream.Position = offset;
@@ -83,27 +84,32 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
     {
         var root = _layout.SessionsRootPath;
         var files = new List<SessionJournalFile>();
-        if (!Directory.Exists(root))
-        {
-            return files;
-        }
-
         var traces = Path.TrimEndingDirectorySeparator(_layout.SessionTracesRootPath) + Path.DirectorySeparatorChar;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
-        foreach (var path in Directory.EnumerateFiles(root, "*.jsonl", options))
+        if (ProfileFile.IsRemote(root))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (path.StartsWith(traces, comparison))
+            foreach (var item in ProfileDirectory.EnumerateMetadata(root))
             {
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!item.Path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || item.Path.StartsWith(traces, comparison)) continue;
+                var sessionId = Path.GetFileNameWithoutExtension(item.Path);
+                _paths[sessionId] = item.Path;
+                files.Add(new SessionJournalFile(sessionId, item.Path, item.Length, item.LastWriteTimeUtc));
             }
-
-            var sessionId = Path.GetFileNameWithoutExtension(path);
-            if (Describe(sessionId, path) is { } file)
+        }
+        else if (Directory.Exists(root))
+        {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
+            foreach (var path in Directory.EnumerateFiles(root, "*.jsonl", options))
             {
-                _paths[sessionId] = path;
-                files.Add(file);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (path.StartsWith(traces, comparison)) continue;
+                var sessionId = Path.GetFileNameWithoutExtension(path);
+                if (Describe(sessionId, path) is { } file)
+                {
+                    _paths[sessionId] = path;
+                    files.Add(file);
+                }
             }
         }
 
@@ -117,13 +123,13 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
 
     private string? FindPath(string sessionId)
     {
-        if (_paths.TryGetValue(sessionId, out var known) && File.Exists(known))
+        if (_paths.TryGetValue(sessionId, out var known) && ProfileFile.Exists(known))
         {
             return known;
         }
 
         var root = _layout.SessionsRootPath;
-        if (!Directory.Exists(root))
+        if (!ProfileDirectory.Exists(root))
         {
             return null;
         }
@@ -132,7 +138,7 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
         var name = sessionId.Trim();
-        foreach (var path in Directory.EnumerateFiles(root, name + ".jsonl", options))
+        foreach (var path in ProfileDirectory.EnumerateFiles(root, name + ".jsonl", options))
         {
             if (!path.StartsWith(traces, comparison))
             {
@@ -149,8 +155,8 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists ? new SessionJournalFile(sessionId, path, info.Length, new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero)) : null;
+            var info = ProfileFile.Stat(path);
+            return info is not null ? new SessionJournalFile(sessionId, path, info.Length, new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero)) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

@@ -1,8 +1,5 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using CodeAlta.Core.IO;
 using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Storage;
@@ -28,67 +25,42 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
         if (certificate is not null && address.Scheme != "https")
             throw new IOException("A RavenDB client certificate requires HTTPS.");
 
-        var work = Path.Combine(root, ".codealta-storage");
-        var sessions = new List<Session>();
+        var session = new Session();
         try
         {
-            Add((server ? "server/" : "profile/") + profile.ToLowerInvariant(), new ProfileFiles(root, server), work);
-            // Never take a path from a restored project catalog as authority to read or overwrite a repository.
+            var passwordFile = getVariable("CODEALTA_RAVENDB_CERTIFICATE_PASSWORD_FILE");
+            var password = certificate is null || passwordFile is null ? null : File.ReadAllText(passwordFile).TrimEnd('\r', '\n');
+            Add(root, (server ? "server/" : "profile/") + profile.ToLowerInvariant(), server ? ServerItem : ProfileItem);
+            // Repository metadata is opt-in. The server cannot direct a client to open an arbitrary project.
             var projects = server ? null : getVariable("CODEALTA_RAVENDB_PROJECTS");
             if (!string.IsNullOrWhiteSpace(projects))
             {
-                var visited = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase) { root };
+                var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal) { root };
                 foreach (var directory in projects.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
                 {
                     if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
-                        throw new ProfileStorageFailure("CODEALTA_RAVENDB_PROJECTS requires absolute paths to existing project directories.");
+                        throw new IOException("CODEALTA_RAVENDB_PROJECTS requires absolute paths to existing project directories.");
                     var path = Path.GetFullPath(Path.Combine(directory, ".alta"));
                     if (!visited.Add(path)) continue;
-                    var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)));
-                    Add("project/" + id, new ProfileFiles(path, server: false, project: true), Path.Combine(work, id));
+                    Add(path, "project/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path))), ProjectItem);
                 }
             }
-            return sessions.Count == 1 ? sessions[0] : new SessionGroup(sessions);
+            return session;
+
+            void Add(string path, string name, Func<string, bool> includes)
+            {
+                var documents = new RavenDbDocuments(endpoint, name, path, certificate, password, includes);
+                if (path == root) session.Documents = documents;
+                session.Own(documents);
+                documents.CheckDatabase();
+                session.Own(ProfileDocuments.Register(path, documents, includes));
+            }
         }
         catch (Exception exception)
         {
-            foreach (var session in sessions) session.Close(flush: false);
-            // The profile can hold prompts, tool data and private keys. Never forward a server response or file content.
-            if (exception is ProfileStorageFailure) throw;
-            throw new IOException("Cannot open the RavenDB profile. Check connectivity, the certificate, database and working directory.");
-        }
-
-        void Add(string id, ProfileFiles files, string scratch)
-        {
-            // Child processes inherit the environment. Keep the password itself out of it.
-            var passwordFile = getVariable("CODEALTA_RAVENDB_CERTIFICATE_PASSWORD_FILE");
-            var password = certificate is null || passwordFile is null ? null : File.ReadAllText(passwordFile).TrimEnd('\r', '\n');
-            var documents = new RavenDbDocuments(endpoint, id, certificate, password);
-            try { sessions.Add(new Session(documents, files, scratch)); }
-            catch
-            {
-                documents.Dispose();
-                throw;
-            }
-        }
-    }
-
-    private sealed class SessionGroup(List<Session> sessions) : IProfileStorageSession
-    {
-        public void Flush()
-        {
-            foreach (var session in sessions) session.Flush();
-        }
-
-        public void Dispose()
-        {
-            IOException? failure = null;
-            foreach (var session in sessions)
-            {
-                try { session.Dispose(); }
-                catch (IOException exception) { failure ??= exception; }
-            }
-            if (failure is not null) throw failure;
+            session.Dispose();
+            if (exception is IOException) throw;
+            throw new IOException("Cannot open the RavenDB profile. Check the URL, certificate and database.");
         }
     }
 
@@ -96,133 +68,86 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
         => name is { Length: > 0 and <= 128 } and not ("." or "..")
            && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
+    // Operating-system locks, native tools, browser profiles, secrets, log files and worktrees
+    // stay local. The predicates select logical namespaces without scanning a directory.
+    private static bool Local(string path)
+        => path.Equals("artifacts/origin.key", StringComparison.OrdinalIgnoreCase)
+           || (!path.Contains(".attachments/", StringComparison.Ordinal)
+               && !path.StartsWith("artifacts/", StringComparison.Ordinal)
+               && !path.StartsWith("skills/", StringComparison.Ordinal)
+               && (path.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".lease", StringComparison.OrdinalIgnoreCase)));
+
+    private static bool ServerItem(string path)
+        => !Local(path) && path.Split('/')[0] is "altaserver.sqlite3" or "backups"
+            or "devtunnel.json" or "instance-id" or ".codealta-folder";
+
+    private static bool ProjectItem(string path)
+    {
+        if (Local(path)) return false;
+        var parts = path.Split('/');
+        return parts[0] switch
+        {
+            "plugin-data" => PluginState(parts),
+            "local" => parts.Length == 1 || parts[1] is "issues.toml" or ".codealta-folder",
+            "config.toml" or "mcp.json" or "issues.toml" or "projects.toml" or "tags.yaml" or "tasks" or "plans"
+                or "skills" or "prompts" or "rules" or "scripts" or "snippets" or "artifacts" or "scenes"
+                or ".codealta-folder" => true,
+            _ => false,
+        };
+    }
+
+    private static bool PluginState(ReadOnlySpan<string> parts)
+    {
+        if (parts.Length < 2) return true;
+        var plugin = parts[1].StartsWith("builtin_", StringComparison.Ordinal) ? parts[1][8..] : parts[1];
+        if (plugin is "acp" or "codex-cli" or "artifact-drives" or "pseudonymizer") return false;
+        if (plugin == "copilot-sdk" && parts.Length > 2) return parts[^1] == ".codealta-folder" || parts[^1].StartsWith("model-options.", StringComparison.Ordinal);
+        if (plugin == "mobile" && (parts[^1] == "mobile-access.json" || parts[^1].StartsWith("alta-attach-", StringComparison.Ordinal))) return false;
+        foreach (var part in parts[1..])
+            if (part.ToLowerInvariant() is "auth" or "auth.json" or "credentials" or "credentials.json" or "secrets") return false;
+        return true;
+    }
+
+    private static bool ProfileItem(string path)
+    {
+        if (Local(path)) return false;
+        ReadOnlySpan<string> parts = path.Split('/');
+        if (path.StartsWith("AGENTS.md.", StringComparison.Ordinal) && path.EndsWith(".bak", StringComparison.Ordinal)) return true;
+        if (parts[0] is "config.toml" or "AGENTS.md" or "mcp.json" or "scene-trust.json" or "projects" or "spaces"
+            or "labels" or "scenes" or "color-schemes" or "agents" or "machines" or "prompts" or "skills"
+            or "rules" or "scripts" or "snippets" or "memory" or "artifacts") return true;
+        if (parts is ["external-plugins", "state.json"]) return true;
+        if (parts is ["dev", ..]) parts = parts[1..];
+        if (parts is ["cli", ..]) parts = parts[1..];
+        return parts switch
+        {
+            [] => true,
+            ["plugin-data", ..] => PluginState(parts),
+            ["desktop"] or ["desktop", "preferences.json" or "appearance.json" or "windows.json" or ".codealta-folder"] => true,
+            ["ui-state.yaml" or "automations.json" or "work_items.json" or "work_tag_proposals.json"
+                or "saved_statistics_after_deleted_sessions.initialized" or ".codealta-folder"] => true,
+            ["data"] or ["data", "alta.sqlite3" or "search.sqlite3" or "backups" or ".codealta-folder", ..] => true,
+            ["sessions", "traces", ..] => false,
+            ["sessions" or "saved_statistics_after_deleted_sessions" or "saved_prompts" or "scratchpad"
+                or "reviews" or "browser-tabs" or "codemode", ..] => true,
+            ["browser", "downloads" or "files", ..] or ["threads", "internal", ..] => true,
+            ["fleet"] or ["fleet", ".codealta-folder" or "moves" or "agents" or "assigned-automations.json" or "assigned-automations.toml"
+                or "placed-automations.json" or "automation-version-numbers.json" or "pending-automation-removals.json" or "pooled-automations.json"
+                or "automation-claims.json" or "automation-policy.json" or "session-defaults.json" or "session-worktrees.json"
+                or "session-principals.json" or "fleet-work-sessions.json" or "retry-receipts.json" or "held-sends.json"
+                or "scope-providers.json" or "people.json" or "labels.json" or "limits.json" or "update-campaign.json", ..] => true,
+            _ => false,
+        };
+    }
+
     private sealed class Session : IProfileStorageSession
     {
-        private readonly RavenDbDocuments _documents;
-        private readonly ProfileFiles _files;
-        private readonly string _work;
-        private readonly string _marker;
-        private readonly PeriodicTimer _timer;
-        private readonly Task _loop;
-        private Manifest? _manifest;
-        private int _disposed;
-
-        internal Session(RavenDbDocuments documents, ProfileFiles files, string work)
+        private readonly Stack<IDisposable> _owned = new();
+        internal void Own(IDisposable item) => _owned.Push(item);
+        public IProfileDocuments Documents { get; set; } = null!;
+        public void Dispose()
         {
-            _documents = documents;
-            _files = files;
-            _work = work;
-            _marker = Path.Combine(_work, "revision.json");
-            ProfileFiles.CheckLinks(_work);
-            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(_work);
-            else Directory.CreateDirectory(_work, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-
-            using (Acquire())
-            {
-                var copy = ReadMarker();
-                _manifest = _documents.Load();
-                if (copy is not null) Verify(copy);
-                if (_manifest is null) Save();
-                else if (copy is null || _manifest.Files.Count > 0 && !_files.Enumerate().Any())
-                {
-                    if (copy is null && _files.Enumerate().Any()) throw ProfileStorageFailure.Conflict();
-                    // A marker authorizes the next checkpoint to publish deletions. Until every file has
-                    // been moved into place, a partial restore must look like an unrecognized working copy.
-                    if (copy is not null) File.Delete(_marker);
-                    new ProfileCheckpoint(_files, _documents, _work).Restore(_manifest);
-                    Mark(_manifest.Revision);
-                }
-            }
-
-            _timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
-            _loop = RunAsync();
-        }
-
-        // Several hosts (including an isolated CLI or a developer instance) may share this working copy.
-        // Serialize only checkpoints, never journal writers. Another directory is guarded by the change vector.
-        private FileStream Acquire()
-        {
-            var path = Path.Combine(_work, "storage.lock");
-            ProfileFiles.CheckLinks(path);
-            return LockFile.Acquire(path, TimeSpan.FromMinutes(5));
-        }
-
-        private WorkingCopy? ReadMarker()
-        {
-            ProfileFiles.CheckLinks(_marker);
-            if (SafeFile.ReadAllBytes(_marker) is not { } bytes) return null;
-            return JsonSerializer.Deserialize(bytes, StorageJson.Default.WorkingCopy) ?? throw new InvalidDataException();
-        }
-
-        private void Mark(Guid revision, Guid? pending = null)
-            => SafeFile.WriteAllBytesWithoutGap(_marker, JsonSerializer.SerializeToUtf8Bytes(
-                new WorkingCopy(_documents.Identity, revision, pending), StorageJson.Default.WorkingCopy));
-
-        private void Verify(WorkingCopy copy)
-        {
-            var revision = _manifest?.Revision ?? Guid.Empty;
-            if (copy.Identity != _documents.Identity || (copy.Revision != revision && copy.Pending != revision))
-                throw ProfileStorageFailure.Conflict();
-            // If the process died after sending the batch, either the previous or the proposed revision can be current.
-            if (copy.Pending.HasValue) Mark(revision);
-        }
-
-        private void Save()
-        {
-            var checkpoint = new ProfileCheckpoint(_files, _documents, _work);
-            var next = checkpoint.Commit(_manifest, pending => Mark(_manifest?.Revision ?? Guid.Empty, pending));
-            if (next is null) return;
-            Mark(next.Revision);
-            _manifest = next;
-        }
-
-        public void Flush()
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            FlushCore();
-        }
-
-        private void FlushCore()
-        {
-            try
-            {
-                using var held = Acquire();
-                var copy = ReadMarker() ?? throw ProfileStorageFailure.Conflict();
-                if (copy.Revision != _manifest?.Revision || copy.Pending.HasValue) _manifest = _documents.Load();
-                Verify(copy);
-                Save();
-            }
-            catch (Exception exception) when (exception is not ProfileStorageFailure)
-            {
-                throw new IOException("Cannot save the RavenDB profile. The working files are still local. Check connectivity and file permissions.");
-            }
-        }
-
-        private async Task RunAsync()
-        {
-            while (await _timer.WaitForNextTickAsync().ConfigureAwait(false))
-            {
-                try { FlushCore(); }
-                catch (IOException failure)
-                {
-                    // A file may still be open for writing. Retry on the next pass and surface failed final saves to the host.
-                    Trace.TraceWarning(failure.Message);
-                }
-            }
-        }
-
-        public void Dispose() => Close(flush: true);
-
-        internal void Close(bool flush)
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            _timer.Dispose();
-            try
-            {
-                _loop.GetAwaiter().GetResult();
-                if (flush) FlushCore();
-            }
-            finally { _documents.Dispose(); }
+            while (_owned.TryPop(out var item)) item.Dispose();
         }
     }
 }

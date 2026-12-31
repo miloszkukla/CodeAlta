@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Memory;
 
@@ -85,7 +86,7 @@ public sealed class MemoryHygieneStore
         }
 
         var path = Path.Combine(scopeDir, ProposalsFileName);
-        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir)) return [];
+        if (!ProfileFile.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir)) return [];
 
         var all = await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false);
         return includeResolved
@@ -116,7 +117,7 @@ public sealed class MemoryHygieneStore
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
-        var existing = File.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir)
+        var existing = ProfileFile.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir)
             ? await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false)
             : [];
 
@@ -155,7 +156,7 @@ public sealed class MemoryHygieneStore
 
         var path = Path.Combine(scopeDir, ProposalsFileName);
         var lockPath = Path.Combine(scopeDir, ".hygiene.lock");
-        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
+        if (!ProfileFile.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
         {
             return (false, $"Proposal '{proposalId}' was not found.");
         }
@@ -324,7 +325,7 @@ public sealed class MemoryHygieneStore
 
         var path = Path.Combine(scopeDir, ProposalsFileName);
         var lockPath = Path.Combine(scopeDir, ".hygiene.lock");
-        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
+        if (!ProfileFile.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
         {
             return (false, $"Proposal '{proposalId}' was not found.");
         }
@@ -434,11 +435,11 @@ public sealed class MemoryHygieneStore
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var lines = new List<string>();
-        if (File.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir))
+        if (ProfileFile.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir))
         {
             try
             {
-                var existing = await File.ReadAllLinesAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+                var existing = await ProfileFile.ReadAllLinesAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false);
                 lines.AddRange(existing.Where(static l => !string.IsNullOrWhiteSpace(l)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
@@ -473,12 +474,12 @@ public sealed class MemoryHygieneStore
         }
 
         var path = Path.Combine(scopeDir, LogFileName);
-        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir)) return [];
+        if (!ProfileFile.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir)) return [];
 
         var entries = new List<MemoryHygieneLogEntry>();
         try
         {
-            var lines = await File.ReadAllLinesAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+            var lines = await ProfileFile.ReadAllLinesAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false);
             foreach (var line in lines)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -505,7 +506,7 @@ public sealed class MemoryHygieneStore
     {
         try
         {
-            var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            var bytes = await ProfileFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
             var doc = JsonSerializer.Deserialize(bytes, MemoryHygieneJsonContext.Default.HygieneProposalsDocument);
             return doc?.Proposals is null ? [] : [.. doc.Proposals.Select(FromDto)];
         }

@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CodeAlta.Catalog.StartPrompts;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using SharpYaml;
 using SharpYaml.Serialization;
 
@@ -309,16 +310,16 @@ public sealed partial class SnippetCatalog
     {
         ArgumentNullException.ThrowIfNull(knownSpaceIds);
         var spacesDir = Path.Combine(_snippetsRoot, "spaces");
-        if (!Directory.Exists(spacesDir)) return [];
+        if (!ProfileDirectory.Exists(spacesDir)) return [];
         try
         {
             LinkFreePath.Check(_profileRoot, spacesDir, "Snippet spaces folder must not be a link.");
             var orphans = new List<string>();
-            foreach (var dir in Directory.EnumerateDirectories(spacesDir))
+            foreach (var dir in ProfileDirectory.EnumerateDirectories(spacesDir))
             {
                 var name = Path.GetFileName(dir);
                 if (!IsValidSpaceId(name) || knownSpaceIds.Contains(name)) continue;
-                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0 && Directory.EnumerateFiles(dir, "*" + Extension).Any())
+                if ((ProfileFile.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0 && ProfileDirectory.EnumerateFiles(dir, "*" + Extension).Any())
                 {
                     orphans.Add(name);
                 }
@@ -356,7 +357,7 @@ public sealed partial class SnippetCatalog
         }
 
         LinkFreePath.Check(root, folder, "A snippet folder is not read or written through a link.");
-        Directory.CreateDirectory(folder);
+        ProfileDirectory.CreateDirectory(folder);
         LinkFreePath.Check(root, folder, "A snippet folder is not read or written through a link.");
 
         var lockPath = CheckedLockPath(root, folder);
@@ -387,7 +388,7 @@ public sealed partial class SnippetCatalog
                         return new(SnippetSaveStatus.Conflict, Message: "The snippet changed since it was last read.");
                     }
                 }
-                else if (existingTarget is not null || Path.Exists(Path.Combine(folder, targetId + Extension)))
+                else if (existingTarget is not null || EntryExists(Path.Combine(folder, targetId + Extension)))
                 {
                     return new(SnippetSaveStatus.Exists, Message: $"A snippet with id '{targetId}' already exists in this scope.");
                 }
@@ -459,7 +460,7 @@ public sealed partial class SnippetCatalog
         if (!IsValidId(id)) return new(SnippetDeleteStatus.NotFound);
 
         var (root, folder, normSpace, normProject) = ResolveScopeFolder(scope, spaceId, projectPath);
-        if (!Directory.Exists(folder)) return new(SnippetDeleteStatus.NotFound);
+        if (!ProfileDirectory.Exists(folder)) return new(SnippetDeleteStatus.NotFound);
 
         LinkFreePath.Check(root, folder, "A snippet folder is not read or written through a link.");
         var lockPath = CheckedLockPath(root, folder);
@@ -471,7 +472,7 @@ public sealed partial class SnippetCatalog
         {
             var normalizedId = id.Trim();
             var targetPath = Path.Combine(folder, normalizedId + Extension);
-            if (!File.Exists(targetPath))
+            if (!ProfileFile.Exists(targetPath))
             {
                 return new(SnippetDeleteStatus.NotFound);
             }
@@ -481,7 +482,7 @@ public sealed partial class SnippetCatalog
             if (snapshot is null) return new(SnippetDeleteStatus.NotFound);
             using var writes = new FileChanges();
             if (!PrepareRemoval(writes, root, snapshot, removal)) return new(SnippetDeleteStatus.Conflict);
-            File.Delete(targetPath);
+            ProfileFile.Delete(targetPath);
             writes.Commit();
             changeEvent = new(SnippetChangeKind.Deleted, scope, normSpace, normProject, normalizedId);
             result = new(SnippetDeleteStatus.Ok, snapshot);
@@ -534,14 +535,14 @@ public sealed partial class SnippetCatalog
                 : new(SnippetSaveStatus.Ok, Snippet: existing);
         }
 
-        if (!Directory.Exists(srcFolder))
+        if (!ProfileDirectory.Exists(srcFolder))
         {
             return new(SnippetSaveStatus.NotFound, Message: $"Snippet '{id}' was not found.");
         }
 
         LinkFreePath.Check(srcRoot, srcFolder, "A snippet folder is not read or written through a link.");
         LinkFreePath.Check(dstRoot, dstFolder, "A snippet folder is not read or written through a link.");
-        Directory.CreateDirectory(dstFolder);
+        ProfileDirectory.CreateDirectory(dstFolder);
         LinkFreePath.Check(dstRoot, dstFolder, "A snippet folder is not read or written through a link.");
 
         var srcLock = CheckedLockPath(srcRoot, srcFolder);
@@ -559,7 +560,7 @@ public sealed partial class SnippetCatalog
         {
             var normalizedId = id.Trim();
             var sourcePath = Path.Combine(srcFolder, normalizedId + Extension);
-            if (!File.Exists(sourcePath))
+            if (!ProfileFile.Exists(sourcePath))
             {
                 return new(SnippetSaveStatus.NotFound, Message: $"Snippet '{normalizedId}' was not found.");
             }
@@ -583,7 +584,7 @@ public sealed partial class SnippetCatalog
 
             var targetSnippets = ReadScopeFolder(targetScope, dstSpace, dstProject, dstRoot, dstFolder, forWrite: true);
             if (targetSnippets.Count >= MaximumFilesPerScope) return FullScope();
-            var targetId = Path.Exists(Path.Combine(dstFolder, normalizedId + Extension))
+            var targetId = EntryExists(Path.Combine(dstFolder, normalizedId + Extension))
                 ? AllocateUniqueSlug(destination.Title, dstFolder)
                 : normalizedId;
 
@@ -615,7 +616,7 @@ public sealed partial class SnippetCatalog
             };
             var saved = WriteAndRead(writes, dstRoot, moved, creating: true);
             if (!PrepareRemoval(writes, srcRoot, source, removal)) return Conflict();
-            File.Delete(sourcePath);
+            ProfileFile.Delete(sourcePath);
             writes.Commit();
             changeEvent = new(SnippetChangeKind.Moved, targetScope, dstSpace, dstProject, targetId);
             result = new(SnippetSaveStatus.Ok, Snippet: saved, Displaced: displacedResult);
@@ -693,10 +694,13 @@ public sealed partial class SnippetCatalog
         return null;
     }
 
+    private static bool EntryExists(string path)
+        => ProfileFile.IsRemote(path) ? ProfileFile.Exists(path) || ProfileDirectory.Exists(path) : Path.Exists(path);
+
     private static string AllocateUniqueSlug(string title, string folder)
     {
         var baseSlug = Slugify(title);
-        if (!Path.Exists(Path.Combine(folder, baseSlug + Extension))) return baseSlug;
+        if (!EntryExists(Path.Combine(folder, baseSlug + Extension))) return baseSlug;
 
         for (var suffix = 2; suffix < 10_000; suffix++)
         {
@@ -706,7 +710,7 @@ public sealed partial class SnippetCatalog
                 : baseSlug[..(MaximumIdLength - suffixText.Length)].TrimEnd('-');
             if (trimmedBase.Length == 0) trimmedBase = "s";
             var candidate = trimmedBase + suffixText;
-            if (!Path.Exists(Path.Combine(folder, candidate + Extension))) return candidate;
+            if (!EntryExists(Path.Combine(folder, candidate + Extension))) return candidate;
         }
 
         return "s-" + Guid.NewGuid().ToString("N")[..12];
@@ -721,12 +725,12 @@ public sealed partial class SnippetCatalog
         bool forWrite = false)
     {
         var results = new List<Snippet>();
-        if (!Directory.Exists(folder)) return results;
+        if (!ProfileDirectory.Exists(folder)) return results;
 
         try
         {
             LinkFreePath.Check(root, folder, "A snippet folder is not read through a link.");
-            foreach (var filePath in Directory.EnumerateFiles(folder, "*" + Extension).Order(StringComparer.OrdinalIgnoreCase))
+            foreach (var filePath in ProfileDirectory.EnumerateFiles(folder, "*" + Extension).Order(StringComparer.OrdinalIgnoreCase))
             {
                 if (results.Count >= MaximumFilesPerScope) break;
                 var stem = Path.GetFileNameWithoutExtension(filePath);
@@ -766,7 +770,7 @@ public sealed partial class SnippetCatalog
             var bytes = new byte[(int)length];
             stream.ReadExactly(bytes);
             var revision = Convert.ToHexString(SHA256.HashData(bytes));
-            var modified = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+            var modified = stream is FileStream file ? File.GetLastWriteTimeUtc(file.SafeFileHandle) : ProfileFile.GetLastWriteTimeUtc(filePath);
             using var reader = new StreamReader(new MemoryStream(bytes), Utf8WithoutBom, detectEncodingFromByteOrderMarks: true);
             var raw = reader.ReadToEnd();
             var id = Path.GetFileNameWithoutExtension(filePath);
@@ -839,6 +843,14 @@ public sealed partial class SnippetCatalog
             LinkFreePath.Check(root, path, "A snippet file is not written through a link.");
             if (creating)
             {
+                if (ProfileFile.IsRemote(path))
+                {
+                    if (!ProfileFile.TryCreate(path, Utf8WithoutBom.GetBytes(content)))
+                        throw new IOException("A snippet already exists at the target path.");
+                    _undo.Push(() => { LinkFreePath.Check(root, path); ProfileFile.Delete(path); });
+                    return;
+                }
+
                 var staged = StagedFileReplacement.StagedPathOf(path);
                 try
                 {
@@ -852,7 +864,7 @@ public sealed partial class SnippetCatalog
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
 
-                _undo.Push(() => { LinkFreePath.Check(root, path); File.Delete(path); });
+                _undo.Push(() => { LinkFreePath.Check(root, path); ProfileFile.Delete(path); });
                 return;
             }
 

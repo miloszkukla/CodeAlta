@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -104,8 +105,8 @@ internal static class AgentPdfInputs
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists ? (info.Length, info.LastWriteTimeUtc.Ticks) : (-1, 0);
+            var info = ProfileFile.Stat(path);
+            return info is not null ? (info.Length, info.LastWriteTimeUtc.Ticks) : (-1, 0);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException)
         {
@@ -123,13 +124,13 @@ internal static class AgentPdfInputs
                 // A PDF attached to a prompt was converted to Markdown when it was sent, for the models that read no PDF; a
                 // PDF of the project named with @ is not, whatever is beside it.
                 var converted = AgentAttachedFiles.ConvertedPath(reference.Value);
-                return AgentAttachedFiles.IsAttachedCopy(reference.Value) && File.Exists(converted)
+                return AgentAttachedFiles.IsAttachedCopy(reference.Value) && ProfileFile.Exists(converted)
                     ? new AgentMessagePart.Text(AgentAttachedFiles.Inline(reference.Name ?? Path.GetFileName(reference.Value), reference.Value, converted, converted: true))
                     : new AgentMessagePart.Text(line);
             }
 
-            var info = new FileInfo(reference.Value);
-            if (!info.Exists)
+            var info = ProfileFile.Stat(reference.Value);
+            if (info is null)
             {
                 return new AgentMessagePart.Text($"{line} (the file no longer exists)");
             }
@@ -139,7 +140,7 @@ internal static class AgentPdfInputs
                 return new AgentMessagePart.Text($"{line} (a PDF of {Images.AgentImagePreparation.FormatBytes(info.Length)}, too large to attach: the limit is {Images.AgentImagePreparation.FormatBytes(MaximumBytes)})");
             }
 
-            var bytes = File.ReadAllBytes(reference.Value);
+            var bytes = ProfileFile.ReadAllBytes(reference.Value);
             return bytes.AsSpan().StartsWith("%PDF-"u8)
                 ? new AgentMessagePart.Data(Convert.ToBase64String(bytes), MediaType, reference.Name ?? Path.GetFileName(reference.Value))
                 : new AgentMessagePart.Text($"{line} (not a PDF document)");

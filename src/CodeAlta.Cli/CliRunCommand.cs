@@ -5,7 +5,6 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
-using CodeAlta.Core.Storage;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
 
@@ -73,7 +72,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
                 DisabledPromptFeatures = disabledFeatures,
             }, environment, processToken).ConfigureAwait(false);
             environment.HostCreated?.Invoke(host.Host);
-            return await RunAsync(host, profileStorage, request, new HeadlessPrompt(prompt) { Attachments = attachments }, timeout, schema, options, jsonl, fallback).ConfigureAwait(false);
+            return await RunAsync(host, request, new HeadlessPrompt(prompt) { Attachments = attachments }, timeout, schema, options, jsonl, fallback).ConfigureAwait(false);
         }
         catch (CliStartupException exception)
         {
@@ -96,7 +95,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
         }
     }
 
-    private async Task<int> RunAsync(CliHost host, IProfileStorageSession profileStorage, HeadlessSessionRequest request, HeadlessPrompt prompt,
+    private async Task<int> RunAsync(CliHost host, HeadlessSessionRequest request, HeadlessPrompt prompt,
         TimeSpan? timeout, JsonElement? schema, CliRunOptions options, CliJsonlWriter? jsonl, CliExitFallback fallback)
     {
         // The sink of the projection: the lines of JSONL, or the progress of text mode once the session is known.
@@ -277,8 +276,6 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
             }
         }
 
-        // The JSONL result closes the stream. Report a failed commit before publishing success.
-        if (report.Status == "completed") profileStorage.Flush();
         fallback.Settle(report);
         if (report.Status != "completed") output.Error($"altacli: {report.Status}: {report.FailureMessage ?? report.AbortReason ?? "the run did not complete."}");
         if (jsonl is not null) jsonl.WriteResult(report);

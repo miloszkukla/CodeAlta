@@ -6,6 +6,7 @@ using CodeAlta.Desktop.Windows;
 using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -334,7 +335,7 @@ internal sealed partial class ArtifactsService
     {
         try
         {
-            if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
+            if (!ProfileFile.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
                 return IsPlainDocument(folder) ? await ShowDocumentAsync(folder, space, cancellationToken).ConfigureAwait(false) : new("not_found", null);
             var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
             if (!place.FromOutside)
@@ -425,7 +426,7 @@ internal sealed partial class ArtifactsService
 
     // Whether a path is a plain HTML document: a file, named as one. What an artifact is has a folder and a manifest.
     private static bool IsPlainDocument(string path)
-        => Path.GetExtension(path) is { } extension && (extension.Equals(".html", StringComparison.OrdinalIgnoreCase) || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
+        => Path.GetExtension(path) is { } extension && (extension.Equals(".html", StringComparison.OrdinalIgnoreCase) || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)) && ProfileFile.Exists(path);
 
     // A plain HTML document of a project is shown as a page with no manifest: nothing is written beside it, its page
     // reaches no network, and nothing of it is trusted, commented, exported or saved. A document of no project is not shown.
@@ -436,10 +437,10 @@ internal sealed partial class ArtifactsService
         if (string.IsNullOrEmpty(folder) || !ArtifactPath.IsSafe(name)) return new("invalid", null);
         // A document of an artifact is shown by its artifact, which says what its page may load: the one at the root of
         // an artifact opens it, and one deeper in it is not a plain document.
-        if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return await ShowAsync(folder, space, cancellationToken).ConfigureAwait(false);
+        if (ProfileFile.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return await ShowAsync(folder, space, cancellationToken).ConfigureAwait(false);
         for (var above = Path.GetDirectoryName(folder); !string.IsNullOrEmpty(above); above = Path.GetDirectoryName(above))
         {
-            if (File.Exists(Path.Combine(above, ArtifactManifest.FileName))) return new("in_artifact", null);
+            if (ProfileFile.Exists(Path.Combine(above, ArtifactManifest.FileName))) return new("in_artifact", null);
         }
 
         var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
@@ -460,16 +461,16 @@ internal sealed partial class ArtifactsService
     internal static string DocumentStamp(string folder, string document)
     {
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-        Tell(document, new FileInfo(Path.Combine(folder, document)));
+        Tell(document, ArtifactEntry.File(Path.Combine(folder, document)));
         var count = 0;
-        var folders = new Queue<DirectoryInfo>();
-        folders.Enqueue(new DirectoryInfo(folder));
+        var folders = new Queue<ArtifactEntry>();
+        folders.Enqueue(ArtifactEntry.Directory(folder));
         while (folders.TryDequeue(out var directory) && count <= MaximumDocumentStampEntries)
         {
-            FileSystemInfo[] entries;
+            ArtifactEntry[] entries;
             try
             {
-                entries = [.. directory.EnumerateFileSystemInfos().Where(static entry => !entry.Name.StartsWith('.') && entry.Name is not "node_modules")
+                entries = [.. directory.Entries().Where(static entry => !entry.Name.StartsWith('.') && entry.Name is not "node_modules")
                     .Take(MaximumDocumentStampEntries + 1 - count).OrderBy(static entry => entry.Name, StringComparer.Ordinal)];
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -487,20 +488,20 @@ internal sealed partial class ArtifactsService
 
                 Tell(Path.GetRelativePath(folder, entry.FullName), entry);
                 // A link is an entry, never a folder to walk.
-                if (entry is DirectoryInfo { LinkTarget: null } inner && !inner.Attributes.HasFlag(FileAttributes.ReparsePoint)) folders.Enqueue(inner);
+                if (entry is { IsDirectory: true, LinkTarget: null } inner && !inner.Attributes.HasFlag(FileAttributes.ReparsePoint)) folders.Enqueue(inner);
             }
         }
 
         return "document:" + Convert.ToHexStringLower(hash.GetHashAndReset());
 
-        void Tell(string name, FileSystemInfo entry)
+        void Tell(string name, ArtifactEntry entry)
         {
             string line;
             try
             {
                 // Directory mtimes update lazily in NTFS parent indices and also move on ignored dotfiles; every visible child is hashed itself.
-                var size = entry is FileInfo { Exists: true } file ? file.Length : -1;
-                var ticks = entry is FileInfo { Exists: true } ? entry.LastWriteTimeUtc.Ticks : 0;
+                var size = entry is { IsDirectory: false, Exists: true } file ? file.Length : -1;
+                var ticks = entry is { IsDirectory: false, Exists: true } ? entry.LastWriteTimeUtc.Ticks : 0;
                 line = $"{name}|{size}|{ticks}|{entry.LinkTarget}\n";
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

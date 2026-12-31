@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -88,8 +89,8 @@ internal static class AgentAudioInputs
             if (!Path.IsPathFullyQualified(reference.Value)) return Note("not a local audio file");
             try
             {
-                var info = new FileInfo(reference.Value);
-                if (!info.Exists) return Note("the file no longer exists");
+                var info = ProfileFile.Stat(reference.Value);
+                if (info is null) return Note("the file no longer exists");
                 stamp = (info.Length, info.LastWriteTimeUtc.Ticks);
                 if (stamp.Length > maximumBase64 / 4 * 3) return Note(tooLarge);
                 if (cache?.TryGet(reference, stamp, out var known) == true)
@@ -100,11 +101,11 @@ internal static class AgentAudioInputs
                 }
 
                 // Bound the read even if the file grows between the stat and the open.
-                using var stream = new FileStream(reference.Value, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                using var stream = ProfileFile.Open(reference.Value, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 if (stream.Length != stamp.Length) return Note("the audio file changed while being read");
                 bytes = new byte[(int)stamp.Length];
                 stream.ReadExactly(bytes);
-                name ??= info.Name;
+                name ??= Path.GetFileName(reference.Value);
             }
             catch (Exception exception) when (IsFileError(exception))
             {

@@ -6,23 +6,43 @@ journals, the application database and the editable text files. It has no UI and
 
 ## Profile storage
 
-Hosts open an `IProfileStorage` session before reading settings and keep it through the shutdown of the stores.
-Each provider presents one working directory to all readers and writers of a profile. This keeps native file handles,
-editor access, the byte offsets of journal cursors and SQLite transactions consistent. The file system provider uses
-the existing files directly. Opening it does no I/O, including for a read-only command.
-CodeAlta Server opens a separate storage session for its own data root.
+Desktop, TUI, CLI and Node open an `IProfileStorage` session before reading settings and keep it open
+through shutdown. Server opens its own session for its data root. The default file system provider opens
+without I/O and uses the existing files, including the SQLite databases described below.
 
-The RavenDB provider materializes a working directory on first access. It stores one `CodeAltaProfiles` document
-per profile, server or explicitly selected project. The manifest maps relative paths to ordered, content-addressed
-binary attachments. Each checkpoint sends new blocks, removes unreferenced blocks and publishes the manifest
-in one REST batch guarded by the document change vector. The host needs neither a dynamic serializer nor an
-index for recovery. A per-directory lock serializes checkpoints across local processes. A local marker records
-both sides of an in-flight commit so an interrupted request can be reconciled on the next open.
+For a document provider, names in this guide are logical paths. A session registers `IProfileDocuments`
+at each root that it owns. The most specific registration selects the provider. The provider can leave
+machine-local paths such as lock files and credentials on disk. A provider failure propagates to the
+caller without falling back to a local copy. Unregister the provider only after all writers have closed.
 
-An online SQLite backup captures committed WAL changes. Restoring the application database invalidates its
-derived journal paths, which can point to the previous working directory. Machine credentials, OS locks,
-native browser profiles, worktrees, rebuildable caches and installed tools stay on the machine. Only the local
-environment can select a database or authorize project roots. See [RavenDB setup](../site/docs/workspace/settings.md#store-a-profile-in-ravendb).
+- `SafeFile`, `ProfileFile` and `ProfileDirectory` use the active store for lookups, metadata scans,
+  replacements and deletes. A stream edit reads one version and commits against that version at flush
+  or close. Journal offsets remain byte offsets. A stale conditional write raises `ProfileConflictException`.
+- `Commit` applies a whole batch atomically. An empty version requires a new item, a nonempty version
+  requires a match, and a null version allows replacement. Use a single batch for dependent updates.
+- `DocumentDatabase` keeps a schema document and structured row documents under each logical database
+  name. Existing SQL callbacks run against an in-memory SQLite projection. A write compares the rows
+  and commits the changes together with a new schema revision before returning. Reads check that revision
+  before reusing a projection. Editing rows independently would bypass the revision check. Large writes
+  can be expensive because the projection processes the full set of rows. No SQLite file is required.
+
+The RavenDB provider resolves each item by ID under `codealta/profile/<name>/`, `codealta/server/<name>/`
+or `codealta/project/<path hash>/`. The ID preserves path segments for paged prefix scans. Direct reads
+and metadata scans use the documents endpoint, so they do not wait for an index. A write sends one
+`bulk_docs` request with any required change vectors and attachment streams. There is no profile manifest,
+working copy, scheduled upload or download at startup. See [RavenDB setup](../site/docs/workspace/settings.md#store-a-profile-in-ravendb).
+
+Structured rows live in `CodeAltaDatabaseRecords` with a `Data` field, including `Data.Columns` for row
+values. The database name in the ID is a logical prefix. A journal in `CodeAltaJournals` retains its entire
+UTF-8 text so byte offsets remain stable. An append currently rewrites that journal. Binary data uses a
+`content` attachment, with its length and SHA-256 checked at read time. Other collections include
+`CodeAltaProfileItems`, `CodeAltaProjects`, `CodeAltaArtifacts` and `CodeAltaAttachments`.
+A valid change vector is required for stream edits, row transactions and conditional deletes.
+Keep deployment credentials and machine-specific paths outside the registered namespaces.
+
+Integration tests run against an existing disposable loopback database when
+`CODEALTA_TEST_RAVENDB_URL` and `CODEALTA_TEST_RAVENDB_DATABASE` are set. Each test uses isolated names
+and leaves its data in that database.
 
 ## Global root and instance state root
 

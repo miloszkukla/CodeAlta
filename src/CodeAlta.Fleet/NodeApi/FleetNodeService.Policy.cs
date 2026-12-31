@@ -6,6 +6,7 @@ using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Server;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Sandbox;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -260,7 +261,7 @@ internal sealed class FleetWorkSessions
     {
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetWorkSessionJson.Default.ListFleetWorkSession) ?? [];
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetWorkSessionJson.Default.ListFleetWorkSession) ?? [];
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException or IOException or UnauthorizedAccessException)
         {

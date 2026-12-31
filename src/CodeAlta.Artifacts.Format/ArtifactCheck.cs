@@ -44,7 +44,7 @@ public static class ArtifactCheck
         var bytes = ArtifactArchive.CheckContent(root, paths, limits, problems);
 
         // Only a manifest that is a file of the content tree is read: one that is a link is a problem already told, not a file to follow.
-        var manifestFile = new FileInfo(Path.Combine(root, ArtifactManifest.FileName));
+        var manifestFile = ArtifactEntry.File(Path.Combine(root, ArtifactManifest.FileName));
         if (!paths.Contains(ArtifactManifest.FileName, StringComparer.Ordinal)) return new(new(null, ArtifactManifestState.Invalid, []), null, problems, paths.Count, bytes);
         var read = manifestFile.Length > ArtifactManifest.MaximumBytes
             ? new ArtifactManifestReadResult(null, ArtifactManifestState.Invalid, [])

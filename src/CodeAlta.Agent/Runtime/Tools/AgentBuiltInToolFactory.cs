@@ -12,6 +12,7 @@ using CodeAlta.Core.Processes;
 using XenoAtom.Glob;
 using XenoAtom.Glob.Git;
 using XenoAtom.Glob.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime.Tools;
 
@@ -337,7 +338,7 @@ public static partial class AgentBuiltInToolFactory
     {
         var path = GetRequiredString(invocation.Arguments, "path");
         var resolvedPath = ResolvePath(options.WorkingDirectory, path);
-        if (!File.Exists(resolvedPath))
+        if (!ProfileFile.Exists(resolvedPath))
         {
             return Task.FromResult(Failure($"File '{resolvedPath}' was not found."));
         }
@@ -367,7 +368,7 @@ public static partial class AgentBuiltInToolFactory
         var lineNumber = 0;
         var more = false;
         int? stoppedAtLine = null;
-        foreach (var line in File.ReadLines(resolvedPath))
+        foreach (var line in ProfileFile.ReadLines(resolvedPath))
         {
             cancellationToken.ThrowIfCancellationRequested();
             lineNumber++;
@@ -489,12 +490,12 @@ public static partial class AgentBuiltInToolFactory
     {
         var path = GetRequiredString(invocation.Arguments, "path");
         var resolvedPath = ResolvePath(options.WorkingDirectory, path);
-        if (Directory.Exists(resolvedPath))
+        if (ProfileDirectory.Exists(resolvedPath))
         {
             return Failure($"'{resolvedPath}' is a directory. {ViewImageToolName} reads one image file.");
         }
 
-        if (!File.Exists(resolvedPath))
+        if (!ProfileFile.Exists(resolvedPath))
         {
             return Failure($"File '{resolvedPath}' was not found.");
         }
@@ -503,13 +504,13 @@ public static partial class AgentBuiltInToolFactory
         byte[] bytes;
         try
         {
-            var length = new FileInfo(resolvedPath).Length;
+            var length = ProfileFile.Length(resolvedPath);
             if (length > limits.MaximumSourceBytes)
             {
                 return Failure($"'{resolvedPath}' is too large to view ({AgentImagePreparation.FormatBytes(length)}; the limit is {AgentImagePreparation.FormatBytes(limits.MaximumSourceBytes)}).");
             }
 
-            bytes = await File.ReadAllBytesAsync(resolvedPath, cancellationToken).ConfigureAwait(false);
+            bytes = await ProfileFile.ReadAllBytesAsync(resolvedPath, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -546,7 +547,7 @@ public static partial class AgentBuiltInToolFactory
     private static int GetStartLineFromEnd(string path, int offset, CancellationToken cancellationToken)
     {
         var totalLines = 0;
-        foreach (var _ in File.ReadLines(path))
+        foreach (var _ in ProfileFile.ReadLines(path))
         {
             cancellationToken.ThrowIfCancellationRequested();
             totalLines++;
@@ -563,22 +564,22 @@ public static partial class AgentBuiltInToolFactory
     {
         var path = GetOptionalString(invocation.Arguments, "path");
         var resolvedPath = ResolvePath(options.WorkingDirectory, path);
-        if (File.Exists(resolvedPath))
+        if (ProfileFile.Exists(resolvedPath))
         {
             return Task.FromResult(Failure($"Path '{resolvedPath}' is not a directory."));
         }
 
-        if (!Directory.Exists(resolvedPath))
+        if (!ProfileDirectory.Exists(resolvedPath))
         {
             return Task.FromResult(Failure($"Directory '{resolvedPath}' was not found."));
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var entries = Directory.EnumerateFileSystemEntries(resolvedPath)
+        var entries = ProfileDirectory.EnumerateFileSystemEntries(resolvedPath)
             .Select(static entry =>
             {
                 var name = Path.GetFileName(entry);
-                return Directory.Exists(entry) ? $"[dir]  {name}" : $"[file] {name}";
+                return ProfileDirectory.Exists(entry) ? $"[dir]  {name}" : $"[file] {name}";
             })
             .OrderBy(static entry => entry, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -1125,9 +1126,9 @@ public static partial class AgentBuiltInToolFactory
             ? await resolve(cancellationToken).ConfigureAwait(false)
             : null;
         folder ??= Path.Combine(Path.GetTempPath(), "codealta", "tool-output", SafeFileName(options.SessionId));
-        Directory.CreateDirectory(folder);
+        ProfileDirectory.CreateDirectory(folder);
         var path = Path.Combine(folder, $"{toolName}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{SafeFileName(toolCallId)}.txt");
-        await File.WriteAllTextAsync(path, output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
+        await ProfileFile.WriteAllTextAsync(path, output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
         return path;
     }
 

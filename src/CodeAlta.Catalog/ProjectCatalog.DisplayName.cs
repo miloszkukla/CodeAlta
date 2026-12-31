@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 using SharpYaml;
 using SharpYaml.Model;
 using Path = System.IO.Path;
@@ -138,7 +139,7 @@ public sealed partial class ProjectCatalog
         if (sourcePath != flat && sourcePath != legacy) return null;
         // TextFileCodec follows file links; an observed catalog link is not authority to edit its target.
         foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
+            if ((ProfileFile.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (current.Id != projectId || NormalizePath(current.ProjectPath) != projectPath || current.Slug != project.Slug)

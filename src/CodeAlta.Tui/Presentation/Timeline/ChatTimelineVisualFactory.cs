@@ -2,6 +2,7 @@ using CodeAlta.Tui.Threading;
 using System.Globalization;
 using System.Text;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Orchestration.Jobs;
@@ -593,12 +594,27 @@ internal static class ChatTimelineVisualFactory
             HorizontalAlignment = Align.Stretch,
             VerticalAlignment = Align.Stretch,
         };
-        if (string.IsNullOrWhiteSpace(attachment.Path) || !File.Exists(attachment.Path))
+        if (string.IsNullOrWhiteSpace(attachment.Path)) return fallback;
+        TerminalImageSource source;
+        try
+        {
+            if (ProfileDocuments.For(attachment.Path) is { } documents)
+            {
+                if (documents.Get(attachment.Path) is not { } image) return fallback;
+                source = TerminalImageSource.FromEncodedBytes(image.Content, $"attachment:{image.Path}:{image.Version}");
+            }
+            else
+            {
+                if (!File.Exists(attachment.Path)) return fallback;
+                source = TerminalImageSource.FromFile(attachment.Path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return fallback;
         }
 
-        return new ImageControl(TerminalImageSource.FromFile(attachment.Path))
+        return new ImageControl(source)
         {
             CellWidth = cellWidth,
             CellHeight = cellHeight,

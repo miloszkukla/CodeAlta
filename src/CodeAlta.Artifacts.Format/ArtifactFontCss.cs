@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -82,7 +83,7 @@ public static class ArtifactFontCss
             if (!IsLinkFreeExistingFile(fullFolder, catalogPath, out var info) || info.Length is 0 or > MaximumCatalogBytes)
                 return [];
 
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(catalogPath));
+            using var doc = JsonDocument.Parse(ProfileFile.ReadAllBytes(catalogPath));
             if (doc.RootElement.ValueKind != JsonValueKind.Object
                 || !doc.RootElement.TryGetProperty("assets", out var assets)
                 || assets.ValueKind != JsonValueKind.Array)
@@ -172,20 +173,20 @@ public static class ArtifactFontCss
         return sb.ToString();
     }
 
-    private static bool IsLinkFreeExistingFile(string rootFolder, string candidatePath, out FileInfo info)
+    private static bool IsLinkFreeExistingFile(string rootFolder, string candidatePath, out ArtifactEntry info)
     {
-        info = new FileInfo(candidatePath);
+        info = ArtifactEntry.File(candidatePath);
         if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             return false;
 
         var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootFolder));
-        var dir = info.Directory;
+        var dir = new FileInfo(candidatePath).Directory;
         while (dir is not null)
         {
             var dirFull = Path.TrimEndingDirectorySeparator(dir.FullName);
             if (string.Equals(dirFull, normalizedRoot, StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (dir.LinkTarget is not null || (dir.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (!ProfileFile.IsRemote(dirFull) && (dir.LinkTarget is not null || (dir.Attributes & FileAttributes.ReparsePoint) != 0))
                 return false;
             dir = dir.Parent;
         }

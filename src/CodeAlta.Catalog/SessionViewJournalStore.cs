@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -264,13 +265,13 @@ public sealed partial class SessionViewJournalStore
     /// <returns>The discovered headers.</returns>
     public async Task<IReadOnlyList<SessionViewJournalHeader>> ListHeadersAsync(CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(_layout.SessionsRootPath))
+        if (!ProfileDirectory.Exists(_layout.SessionsRootPath))
         {
             return [];
         }
 
         var results = new List<SessionViewJournalHeader>();
-        foreach (var path in Directory.EnumerateFiles(_layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories))
+        foreach (var path in ProfileDirectory.EnumerateFiles(_layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var header = await ReadHeaderFromPathAsync(path, cancellationToken).ConfigureAwait(false);
@@ -757,7 +758,7 @@ public sealed partial class SessionViewJournalStore
     // The raw value of the first-line header, or null when the journal is missing or does not start with one.
     private static async Task<JsonElement?> ReadHeaderRawFromPathAsync(string path, CancellationToken cancellationToken)
     {
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             return null;
         }
@@ -856,15 +857,15 @@ public sealed partial class SessionViewJournalStore
         }
     }
 
-    private static Task<FileStream> OpenReadStreamAsync(string path, int bufferSize, CancellationToken cancellationToken)
+    private static Task<Stream> OpenReadStreamAsync(string path, int bufferSize, CancellationToken cancellationToken)
         => AgentSessionJournalFile.RetryFileOperationAsync(
-            () => Task.FromResult(new FileStream(
+            () => Task.FromResult(ProfileFile.Open(
                 path,
                 FileMode.Open,
                 FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete,
                 bufferSize,
-                useAsync: true)),
+                options: FileOptions.Asynchronous)),
             ReadRetryTime,
             cancellationToken);
 
@@ -903,8 +904,8 @@ public sealed partial class SessionViewJournalStore
 
     private static FileStamp? GetFileStamp(string path)
     {
-        var fileInfo = new FileInfo(path);
-        return fileInfo.Exists
+        var fileInfo = ProfileFile.Stat(path);
+        return fileInfo is not null
             ? new FileStamp(fileInfo.LastWriteTimeUtc, fileInfo.Length)
             : null;
     }

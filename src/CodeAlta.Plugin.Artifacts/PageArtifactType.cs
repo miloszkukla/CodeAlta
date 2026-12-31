@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Artifacts;
@@ -121,7 +122,7 @@ public sealed class PageArtifactType : IArtifactType
         builder.Append(":\n");
         foreach (var path in paths.Take(40))
         {
-            builder.Append("- `").Append(path).Append("` (").Append(new FileInfo(Path.Combine(context.Folder, path.Replace('/', Path.DirectorySeparatorChar))).Length).Append(" bytes)\n");
+            builder.Append("- `").Append(path).Append("` (").Append(ProfileFile.Length(Path.Combine(context.Folder, path.Replace('/', Path.DirectorySeparatorChar)))).Append(" bytes)\n");
         }
 
         return new(builder.ToString());
@@ -145,7 +146,7 @@ public sealed class PageArtifactType : IArtifactType
 
         if (bytes.LongLength > MaximumFileBytes) throw new ArgumentException($"A file of an artifact holds at most {MaximumFileBytes / (1024 * 1024)} MiB.", nameof(context));
         var file = ArtifactPath.Combine(context.Folder, path);
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(file)!);
         await SafeFile.WriteAllBytesAsync(file, bytes, cancellationToken).ConfigureAwait(false);
         return new() { Changed = [path] };
     }
@@ -155,8 +156,8 @@ public sealed class PageArtifactType : IArtifactType
         var path = PagePath(context);
         if (string.Equals(path, context.Manifest.Entry, StringComparison.Ordinal)) throw new ArgumentException("The page that opens is not removed: make another page the entry first.", nameof(context));
         var file = ArtifactPath.Combine(context.Folder, path);
-        if (!File.Exists(file)) throw new FileNotFoundException($"The artifact has no file '{path}'.", path);
-        File.Delete(file);
+        if (!ProfileFile.Exists(file)) throw new FileNotFoundException($"The artifact has no file '{path}'.", path);
+        ProfileFile.Delete(file);
         return new(new ArtifactOperationResult { Changed = [path] });
     }
 
@@ -165,7 +166,7 @@ public sealed class PageArtifactType : IArtifactType
         var path = PagePath(context);
         if (!path.EndsWith(".html", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The page that opens is an .html or .md file.", nameof(context));
-        if (!File.Exists(ArtifactPath.Combine(context.Folder, path))) throw new FileNotFoundException($"The artifact has no file '{path}'.", path);
+        if (!ProfileFile.Exists(ArtifactPath.Combine(context.Folder, path))) throw new FileNotFoundException($"The artifact has no file '{path}'.", path);
         return new(new ArtifactOperationResult { Manifest = context.Manifest with { Entry = path } });
     }
 
@@ -220,7 +221,7 @@ public sealed class PageArtifactType : IArtifactType
         {
             var mount = (binding.Lock?.Path ?? $"{ArtifactPath.InputsFolder}/{binding.EffectiveKey}/").TrimEnd('/');
             var cssRel = $"{mount}/tokens.css";
-            if (File.Exists(ArtifactPath.Combine(folder, cssRel))) links.Add(cssRel);
+            if (ProfileFile.Exists(ArtifactPath.Combine(folder, cssRel))) links.Add(cssRel);
         }
 
         return links;

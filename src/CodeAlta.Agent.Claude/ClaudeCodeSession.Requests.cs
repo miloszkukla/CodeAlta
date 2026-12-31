@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -734,7 +735,7 @@ internal sealed partial class ClaudeCodeSession
                     case AgentToolResultItem.LocalImage localImage:
                         try
                         {
-                            WriteMcpImage(writer, Convert.ToBase64String(File.ReadAllBytes(localImage.Path)), localImage.MediaType);
+                            WriteMcpImage(writer, Convert.ToBase64String(ProfileFile.ReadAllBytes(localImage.Path)), localImage.MediaType);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {

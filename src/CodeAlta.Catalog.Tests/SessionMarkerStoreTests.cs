@@ -1,3 +1,7 @@
+using CodeAlta.Catalog.SessionMoves;
+using CodeAlta.Core.Storage;
+using CodeAlta.Testing;
+
 namespace CodeAlta.Catalog.Tests;
 
 /// <summary>
@@ -8,6 +12,32 @@ namespace CodeAlta.Catalog.Tests;
 public sealed class SessionMarkerStoreTests
 {
     private static readonly DateTimeOffset Created = new(2026, 10, 25, 9, 30, 0, TimeSpan.Zero);
+
+    [TestMethod]
+    public void DocumentJournals_MarkersAndMoveDecisionsAreSharedWithoutLocalFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registered = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        var options = new CatalogOptions { GlobalRoot = root };
+        var marker = new SessionMarker("s-1", "2026/10/25/s-1.jsonl", Created, SessionLeaseOwner.CliKind, 4242);
+        new SessionMarkerStore(options).Write(marker);
+        var reader = new SessionMarkerStore(options);
+        Assert.AreEqual(marker, reader.List().Single());
+        Assert.IsTrue(reader.Delete(marker.SessionId));
+        Assert.IsNull(reader.TryRead(marker.SessionId));
+
+        var moves = new SessionRelinquishmentStore(options);
+        Assert.IsTrue(moves.Freeze(marker.SessionId, "m1", "target"));
+        var other = new SessionRelinquishmentStore(options);
+        Assert.IsFalse(other.Freeze(marker.SessionId, "m2", "elsewhere"));
+        Assert.IsFalse(other.Unfreeze(marker.SessionId, "m2"));
+        Assert.IsTrue(moves.Unfreeze(marker.SessionId, "m1"));
+        Assert.IsNull(other.Read(marker.SessionId));
+
+        var first = new SessionMoveTransactionStore(options).Decide("m1", SessionMoveState.Aborted, 0);
+        Assert.AreEqual(first, new SessionMoveTransactionStore(options).Decide("m1", SessionMoveState.Committed, 1));
+        Assert.IsFalse(Directory.Exists(root));
+    }
 
     [TestMethod]
     public void AMarker_IsWrittenReadListedAndDeleted()

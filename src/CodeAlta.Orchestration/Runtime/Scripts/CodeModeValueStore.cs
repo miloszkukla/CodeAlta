@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.Scripts;
 
@@ -119,10 +120,10 @@ public sealed class CodeModeValueStore
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var path = PathOf(sessionId);
-        if (!File.Exists(path)) return values;
+        if (!ProfileFile.Exists(path)) return values;
         try
         {
-            if (JsonNode.Parse(File.ReadAllBytes(path)) is JsonObject root)
+            if (JsonNode.Parse(ProfileFile.ReadAllBytes(path)) is JsonObject root)
             {
                 foreach (var (key, value) in root)
                 {
@@ -141,7 +142,7 @@ public sealed class CodeModeValueStore
     private void Write(string sessionId, Dictionary<string, string> values)
     {
         var path = PathOf(sessionId);
-        Directory.CreateDirectory(Root);
+        ProfileDirectory.CreateDirectory(Root);
         var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
         {

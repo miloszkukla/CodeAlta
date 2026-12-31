@@ -18,9 +18,4 @@
     <ProjectReference Include="..\CodeAlta.Hosting\CodeAlta.Hosting.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <!-- The profile storage tests reject links in the working directory, including /var on macOS. -->
-    <Compile Include="..\CodeAlta.Tests\LinkFreeTempDirectory.cs" Link="LinkFreeTempDirectory.cs" />
-  </ItemGroup>
-
 </Project>

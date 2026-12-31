@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Skills;
 
@@ -28,35 +29,35 @@ internal static class SkillAuthoring
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(skillsRoot);
+        ProfileDirectory.CreateDirectory(skillsRoot);
         var stagingPath = Path.Combine(skillsRoot, $".skill-staging-{Guid.NewGuid():N}");
         if (Exists(stagingPath))
         {
             throw new IOException("Skill staging path already exists.");
         }
 
-        var staging = Directory.CreateDirectory(stagingPath);
+        ProfileDirectory.CreateDirectory(stagingPath);
         var published = false;
         try
         {
             foreach (var folder in new[] { "scripts", "references", "assets" })
             {
-                Directory.CreateDirectory(Path.Combine(staging.FullName, folder));
+                ProfileDirectory.CreateDirectory(Path.Combine(stagingPath, folder));
             }
 
-            await File.WriteAllTextAsync(Path.Combine(staging.FullName, "SKILL.md"),
+            await ProfileFile.WriteAllTextAsync(Path.Combine(stagingPath, "SKILL.md"),
                 BuildTemplate(normalizedName, normalizedDescription), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             ValidateComponents(finalRoot);
             // Directory.Move never merges with or replaces an existing destination.
-            Directory.Move(staging.FullName, finalRoot);
+            ProfileDirectory.Move(stagingPath, finalRoot);
             published = true;
         }
         finally
         {
-            if (!published && Directory.Exists(staging.FullName))
+            if (!published && ProfileDirectory.Exists(stagingPath))
             {
-                Directory.Delete(staging.FullName, recursive: true);
+                ProfileDirectory.Delete(stagingPath, recursive: true);
             }
         }
 
@@ -88,7 +89,7 @@ internal static class SkillAuthoring
             }
         }
 
-        if (!Directory.Exists(fullPath))
+        if (!ProfileFile.IsRemote(fullPath) && !Directory.Exists(fullPath))
         {
             throw new DirectoryNotFoundException($"Skill root '{fullPath}' is unavailable.");
         }
@@ -98,19 +99,19 @@ internal static class SkillAuthoring
 
     private static bool Exists(string path)
         => new FileInfo(path).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null ||
-           File.Exists(path) || Directory.Exists(path);
+           ProfileFile.Exists(path) || ProfileDirectory.Exists(path);
 
     private static void ValidateComponents(string path)
     {
         for (var current = new DirectoryInfo(path); current is not null; current = current.Parent)
         {
             if (current.LinkTarget is not null || new FileInfo(current.FullName).LinkTarget is not null ||
-                (Exists(current.FullName) && (File.GetAttributes(current.FullName) & FileAttributes.ReparsePoint) != 0))
+                (Exists(current.FullName) && (ProfileFile.GetAttributes(current.FullName) & FileAttributes.ReparsePoint) != 0))
             {
                 throw new IOException($"Linked or reparse creation paths are not supported: '{current.FullName}'.");
             }
 
-            if (File.Exists(current.FullName))
+            if (ProfileFile.Exists(current.FullName))
             {
                 throw new IOException($"A file occupies the creation path: '{current.FullName}'.");
             }

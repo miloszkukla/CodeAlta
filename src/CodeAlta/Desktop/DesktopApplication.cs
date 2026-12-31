@@ -667,7 +667,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var assets = state.Assets = Path.Combine(AppContext.BaseDirectory, "assets");
         var manifest = state.Manifest = NeoAssetManifest.Load(Path.Combine(assets, "neoastra-assets.json"));
         DesktopAssetPaths.EnsureUsable(assets, manifest);
-        var appearance = state.Appearance = DesktopAppearance.Load(options.DataRoot);
+        var appearance = state.Appearance = DesktopAppearance.Load(options.SettingsRoot);
         // The tools that see and drive the window, for the sessions that ask for them and for the MCP server.
         // They are on before the view loads its first document: they then know the page from its first message.
         var ui = state.Ui = new Ui.DesktopUiAutomation(application, Path.Combine(options.DataRoot, "ui"));
@@ -689,7 +689,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         if (OperatingSystem.IsLinux()) DesktopInputMethod.Apply();
         var window = state.Window = application.CreateWindow(DesktopWindowChrome.WindowOptions(options.Developer, appearance));
         application.MainWindow = window;
-        var windows = state.DesktopWindows = new Windows.DesktopWindows(application, options.DataRoot, options.Developer);
+        var windows = state.DesktopWindows = new Windows.DesktopWindows(application, options.DataRoot, options.Developer, options.SettingsRoot);
         // The built-in browser: its views are placed over the page of the window that shows the browser of their
         // session; its own browser data, no scheme and no bridge of the application.
         var browserViews = new Browser.NeoBrowserViews(application, window, Path.Combine(options.DataRoot, "webview-browser"),
@@ -704,7 +704,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         window.Closed += (_, _) => { state.Retention?.ProtectionRpc.InvalidatePage(); state.Closed.TrySetResult(); };
         // The application's shutdown starts once, from the window being closed without a tray to stay in,
         // from Exit in the tray or in the page, or from the end of the user's session.
-        var shell = state.Shell = new DesktopShell(window, application.Dispatcher, options.DataRoot, () =>
+        var shell = state.Shell = new DesktopShell(window, application.Dispatcher, options.SettingsRoot, () =>
         {
             state.Retention?.ProtectionRpc.InvalidatePage();
             // From now on a signal ends the process as it does by default: a close that lasts can be cut short.
@@ -971,7 +971,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         _windowShown = true;
         // The page's theme: kept for the next start, and the window controls and background follow it now.
         // Two reports may cross: the window takes the one kept last, whichever posted first.
-        state.Appearances = new DesktopAppearanceKeeper(options.DataRoot, state.Appearance);
+        state.Appearances = new DesktopAppearanceKeeper(options.SettingsRoot, state.Appearance);
     }
 
     // Off the window's thread: the host reads the catalog and the configuration and starts the plugins

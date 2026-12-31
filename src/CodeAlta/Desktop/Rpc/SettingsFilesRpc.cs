@@ -5,6 +5,7 @@ using CodeAlta.Catalog.Skills;
 using CodeAlta.Catalog.Snippets;
 using CodeAlta.Catalog.StartPrompts;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -123,16 +124,16 @@ internal sealed class SettingsFilesService
         {
             if (entry.Folder)
             {
-                if (!Directory.Exists(entry.Path))
+                if (!ProfileDirectory.Exists(entry.Path))
                 {
                     if (!entry.Owned) return new("not_found");
-                    Directory.CreateDirectory(entry.Path);
+                    ProfileDirectory.CreateDirectory(entry.Path);
                 }
 
                 return Shown(_view!.OpenFolder(_folders!.Give(entry.Path, entry.ReadOnly), null, null, null));
             }
 
-            if (!File.Exists(entry.Path)) return new("not_found");
+            if (!ProfileFile.Exists(entry.Path)) return new("not_found");
             var full = Path.GetFullPath(entry.Path);
             // What ships with the application is not edited through a project that happens to hold it.
             if (!entry.ReadOnly && await DesktopFileLinks.ProjectOfAsync(_projects!, full, cancellationToken).ConfigureAwait(false) is { } project
@@ -158,7 +159,8 @@ internal sealed class SettingsFilesService
         ArgumentNullException.ThrowIfNull(request);
         var (status, found) = await FindAsync(request, cancellationToken).ConfigureAwait(false);
         if (found is not { } entry) return new(status);
-        if (!(entry.Folder ? Directory.Exists(entry.Path) : File.Exists(entry.Path))) return new("not_found");
+        if (ProfileFile.IsRemote(entry.Path)) return new("unavailable");
+        if (!(entry.Folder ? ProfileDirectory.Exists(entry.Path) : ProfileFile.Exists(entry.Path))) return new("not_found");
         return Shown(_reveal(Path.GetFullPath(entry.Path)));
     }
 
@@ -332,7 +334,7 @@ internal sealed class SettingsFilesService
 
     private static SettingsFileLocation Location(Entry entry)
     {
-        var exists = entry.Folder ? Directory.Exists(entry.Path) : File.Exists(entry.Path);
+        var exists = entry.Folder ? ProfileDirectory.Exists(entry.Path) : ProfileFile.Exists(entry.Path);
         return new(entry.Kind, entry.Scope, entry.Id, entry.Path, entry.Folder, exists, exists || (entry.Folder && entry.Owned), entry.ReadOnly);
     }
 

@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -286,7 +287,7 @@ public sealed class PromptResourceStore
         {
             try
             {
-                if ((File.GetAttributes(component) & FileAttributes.ReparsePoint) != 0) throw new UnauthorizedAccessException("Prompt management does not edit linked paths.");
+                if ((ProfileFile.GetAttributes(component) & FileAttributes.ReparsePoint) != 0) throw new UnauthorizedAccessException("Prompt management does not edit linked paths.");
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }

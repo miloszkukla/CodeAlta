@@ -2,6 +2,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Images;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -282,7 +283,7 @@ public sealed partial class SessionRuntimeService
     {
         foreach (var path in paths)
         {
-            try { File.Delete(path); }
+            try { ProfileFile.Delete(path); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
     }

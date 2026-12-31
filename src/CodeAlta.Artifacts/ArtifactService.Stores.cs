@@ -1,4 +1,5 @@
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Artifacts;
@@ -242,7 +243,7 @@ public sealed partial class ArtifactService
         var full = FullPath(request.Folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         ArtifactFolderChange.Recover(full);
-        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{request.Folder}' does not exist.");
+        if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{request.Folder}' does not exist.");
         var read = ReadManifest(full);
         // A manifest that does not read is refused by the pack, as it was; its identity is the one a record of it has.
         var manifest = read is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;

@@ -160,6 +160,8 @@ public sealed class PluginAssemblyLoader
         "CodeAlta.Plugins.Tui",
         "CodeAlta.Agent",
         "CodeAlta.Catalog",
+        // Artifact handlers and the host need the same active profile document registrations.
+        "CodeAlta.Core",
         // The types the contracts of artifacts are written with: one copy, the host's.
         "CodeAlta.Artifacts.Format",
         "CodeAlta.Artifacts.Export",

@@ -15,7 +15,7 @@ public sealed class FileSystemProfileStorage : IProfileStorage
 
     private sealed class Session : IProfileStorageSession
     {
-        public void Flush() { }
+        public IProfileDocuments? Documents => null;
         public void Dispose() { }
     }
 }

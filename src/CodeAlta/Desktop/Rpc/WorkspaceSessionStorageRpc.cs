@@ -1,5 +1,6 @@
 using System.Globalization;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -32,7 +33,13 @@ internal sealed partial class WorkspaceService
         // journal that is there, under the sessions of this instance, is told or shown.
         var sessions = Path.GetFullPath(_importCatalog.Options.SessionsRoot);
         var file = Path.GetFullPath(new AgentRuntimePathLayout(_importCatalog.Options.StateRoot).GetSessionFilePath(request.SessionId, createdAt));
-        if (!file.StartsWith(sessions + Path.DirectorySeparatorChar, StringComparison.Ordinal) || !File.Exists(file)) return Reply("session_missing");
+        if (!file.StartsWith(sessions + Path.DirectorySeparatorChar, StringComparison.Ordinal) || !ProfileFile.Exists(file)) return Reply("session_missing");
+        if (ProfileFile.IsRemote(file))
+        {
+            // Show the logical name without pointing the file manager at a local file of the same name.
+            var logical = Path.GetRelativePath(_importCatalog.Options.StateRoot, file).Replace(Path.DirectorySeparatorChar, '/');
+            return new(reveal ? "failed" : "ok", _importEpoch, request.SessionId, logical[..logical.LastIndexOf('/')], logical, false);
+        }
         var folder = Path.GetDirectoryName(file)!;
         return Reply(reveal && !RevealSessionFile(file) ? "failed" : "ok", folder, file);
     }

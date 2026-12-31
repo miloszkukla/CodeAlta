@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -199,7 +200,7 @@ internal sealed class FleetHeldSends
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(_path);
+            bytes = ProfileFile.ReadAllBytes(_path);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -249,7 +250,7 @@ internal sealed class FleetHeldSends
         catch (JsonException)
         {
             // A file that does not read is kept aside for the owner of the machine, never overwritten by the next send held.
-            try { File.Move(_path, _path + ".unreadable-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture), overwrite: false); }
+            try { ProfileFile.Move(_path, _path + ".unreadable-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture), overwrite: false); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 // Left where it is: nothing is written over it until it can be moved.

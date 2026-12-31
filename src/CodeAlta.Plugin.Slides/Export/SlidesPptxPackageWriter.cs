@@ -2,6 +2,7 @@ using System.Text;
 using CodeAlta.Artifacts;
 using CodeAlta.Artifacts.Export;
 using CodeAlta.Browser.Tools;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Markdown;
 using CodeAlta.Plugins.Abstractions;
@@ -261,10 +262,10 @@ public sealed class SlidesPptxPackageWriter
                     }
                     else if ((shaderNode.Shader?.Poster ?? shaderNode.Shader?.Image) is { Length: > 0 } relImg
                              && SlidesMarkdownParser.IsLinkFreeRelativePath(ast.ArtifactFolder, relImg, out var imgPath)
-                             && File.Exists(imgPath)
+                             && ProfileFile.Exists(imgPath)
                              && Path.GetExtension(imgPath).Equals(".png", StringComparison.OrdinalIgnoreCase))
                     {
-                        shaderImg = File.ReadAllBytes(imgPath);
+                        shaderImg = ProfileFile.ReadAllBytes(imgPath);
                     }
 
                     nodes.Insert(0, new CanvasNodeInput(

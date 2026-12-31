@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime.Compaction;
 
@@ -187,7 +188,7 @@ internal static class AgentTokenEstimator
             if (!Path.IsPathFullyQualified(uri.Value)) return maximum;
             try
             {
-                using var stream = new FileStream(uri.Value, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+                using var stream = ProfileFile.Open(uri.Value, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
                 length = stream.Length;
                 count = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
             }

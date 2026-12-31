@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.DesignSystem;
@@ -331,10 +332,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
     {
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
-        if (File.Exists(ArtifactPath.Combine(context.Folder, DesignSystemCompiler.GeneratedIndexDocument))
-            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/tokens.css"))
-            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/board.json"))
-            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/build.json")))
+        if (ProfileFile.Exists(ArtifactPath.Combine(context.Folder, DesignSystemCompiler.GeneratedIndexDocument))
+            && ProfileFile.Exists(ArtifactPath.Combine(context.Folder, "generated/tokens.css"))
+            && ProfileFile.Exists(ArtifactPath.Combine(context.Folder, "generated/board.json"))
+            && ProfileFile.Exists(ArtifactPath.Combine(context.Folder, "generated/build.json")))
         {
             return new(false);
         }
@@ -400,9 +401,9 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
         // 3. DESIGN.md agent brief (bounded inside artifact folder; never follow symlinks)
         var designMdFull = ArtifactPath.Combine(context.Folder, DesignSystemMarkdown.FileName);
-        var designMdInfo = new FileInfo(designMdFull);
+        var designMdInfo = ArtifactEntry.File(designMdFull);
         if (designMdInfo.Exists && designMdInfo.LinkTarget is null && (designMdInfo.Attributes & FileAttributes.ReparsePoint) == 0)
-            files.Add(new(DesignSystemMarkdown.FileName, File.ReadAllBytes(designMdFull)));
+            files.Add(new(DesignSystemMarkdown.FileName, ProfileFile.ReadAllBytes(designMdFull)));
 
         // 4. Deck theme extras when requested
         if (string.Equals(context.Protocol, DeckThemeProtocol, StringComparison.Ordinal))
@@ -439,14 +440,14 @@ public sealed class DesignSystemArtifactType : IArtifactType
             }
 
             var full = ArtifactPath.Combine(context.Folder, asset.Path);
-            var assetInfo = new FileInfo(full);
+            var assetInfo = ArtifactEntry.File(full);
             if (!assetInfo.Exists || assetInfo.LinkTarget is not null || (assetInfo.Attributes & FileAttributes.ReparsePoint) != 0)
             {
                 warnings.Add($"Asset `{asset.Path}` is missing or a symbolic link and was omitted from projection.");
                 continue;
             }
 
-            files.Add(new(asset.Path, File.ReadAllBytes(full)));
+            files.Add(new(asset.Path, ProfileFile.ReadAllBytes(full)));
             projectedCatalogAssets.Add(asset with { Rights = "redistributable" });
         }
 
@@ -850,11 +851,11 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 break;
             case "dtcg":
                 var basePath = Path.Combine(context.Folder, "tokens", "base.tokens.json");
-                content = File.Exists(basePath) ? File.ReadAllText(basePath, Utf8) : "{}";
+                content = ProfileFile.Exists(basePath) ? ProfileFile.ReadAllText(basePath, Utf8) : "{}";
                 break;
             case "design-md":
                 var mdPath = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
-                content = File.Exists(mdPath) ? File.ReadAllText(mdPath, Utf8) : $"# {title}\n";
+                content = ProfileFile.Exists(mdPath) ? ProfileFile.ReadAllText(mdPath, Utf8) : $"# {title}\n";
                 if (model.Modes.Count > 1) losses.Add("DESIGN.md front matter summarizes the default mode; secondary mode tokens live in tokens/modes/*.tokens.json.");
                 break;
             case "shadcn":
@@ -1012,7 +1013,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
         var mdPath = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
-        var mentionedInProse = File.Exists(mdPath) && File.ReadAllText(mdPath, Utf8).Contains(oldPath, StringComparison.Ordinal);
+        var mentionedInProse = ProfileFile.Exists(mdPath) && ProfileFile.ReadAllText(mdPath, Utf8).Contains(oldPath, StringComparison.Ordinal);
 
         return new(new ArtifactOperationResult
         {
@@ -1098,8 +1099,8 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
         var rel = $"components/{recipe.Id}.json";
         var full = ArtifactPath.Combine(context.Folder, rel);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, JsonSerializer.Serialize(recipe, DesignSystemJsonContext.Default.DesignSystemComponentRecipe) + "\n", Utf8);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
+        ProfileFile.WriteAllText(full, JsonSerializer.Serialize(recipe, DesignSystemJsonContext.Default.DesignSystemComponentRecipe) + "\n", Utf8);
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
         return new(new ArtifactOperationResult { Changed = [rel, .. compiled.WrittenFiles] });
     }
@@ -1112,8 +1113,8 @@ public sealed class DesignSystemArtifactType : IArtifactType
             ?? throw new ArgumentException("Invalid deck pattern.");
         var rel = "patterns/deck.json";
         var full = ArtifactPath.Combine(context.Folder, rel);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, JsonSerializer.Serialize(deck, DesignSystemJsonContext.Default.DesignSystemDeckPatterns) + "\n", Utf8);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
+        ProfileFile.WriteAllText(full, JsonSerializer.Serialize(deck, DesignSystemJsonContext.Default.DesignSystemDeckPatterns) + "\n", Utf8);
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
         return new(new ArtifactOperationResult { Changed = [rel, .. compiled.WrittenFiles] });
     }
@@ -1123,8 +1124,8 @@ public sealed class DesignSystemArtifactType : IArtifactType
         var markdown = RequireString(context.Input, "markdown");
         var force = GetBool(context.Input, "force");
         var full = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
-        var prev = File.Exists(full) ? DesignSystemMarkdown.StripFrontMatter(File.ReadAllText(full, Utf8)) : string.Empty;
-        File.WriteAllText(full, DesignSystemMarkdown.StripFrontMatter(markdown), Utf8);
+        var prev = ProfileFile.Exists(full) ? DesignSystemMarkdown.StripFrontMatter(ProfileFile.ReadAllText(full, Utf8)) : string.Empty;
+        ProfileFile.WriteAllText(full, DesignSystemMarkdown.StripFrontMatter(markdown), Utf8);
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
         return new(new ArtifactOperationResult
         {
@@ -1173,8 +1174,8 @@ public sealed class DesignSystemArtifactType : IArtifactType
             };
             var rel = "meta/decisions.json";
             var full = ArtifactPath.Combine(context.Folder, rel);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, JsonSerializer.Serialize(set, DesignSystemJsonContext.Default.DesignSystemReviewDecisionSet) + "\n", Utf8);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
+            ProfileFile.WriteAllText(full, JsonSerializer.Serialize(set, DesignSystemJsonContext.Default.DesignSystemReviewDecisionSet) + "\n", Utf8);
             changed.Add(rel);
         }
 
@@ -1204,9 +1205,9 @@ public sealed class DesignSystemArtifactType : IArtifactType
         {
             updatedManifest = context.Manifest with { Entry = DesignSystemCompiler.GeneratedIndexDocument };
             var legacyIndex = ArtifactPath.Combine(context.Folder, ArtifactContent.IndexDocument);
-            if (File.Exists(legacyIndex))
+            if (ProfileFile.Exists(legacyIndex))
             {
-                File.Delete(legacyIndex);
+                ProfileFile.Delete(legacyIndex);
                 changed.Add(ArtifactContent.IndexDocument);
             }
         }
@@ -1494,8 +1495,8 @@ public sealed class DesignSystemArtifactType : IArtifactType
         if (string.Equals(id, "overview", StringComparison.Ordinal))
         {
             var full = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
-            var prev = File.Exists(full) ? DesignSystemMarkdown.StripFrontMatter(File.ReadAllText(full, Utf8)) : string.Empty;
-            File.WriteAllText(full, DesignSystemMarkdown.StripFrontMatter(markdown), Utf8);
+            var prev = ProfileFile.Exists(full) ? DesignSystemMarkdown.StripFrontMatter(ProfileFile.ReadAllText(full, Utf8)) : string.Empty;
+            ProfileFile.WriteAllText(full, DesignSystemMarkdown.StripFrontMatter(markdown), Utf8);
             var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
             return new(new ArtifactOperationResult
             {
@@ -1510,13 +1511,13 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
         var rel = $"docs/{id}.md";
         var docFull = ArtifactPath.Combine(context.Folder, rel);
-        Directory.CreateDirectory(Path.GetDirectoryName(docFull)!);
-        var existed = File.Exists(docFull);
-        var previous = existed ? File.ReadAllText(docFull, Utf8) : null;
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(docFull)!);
+        var existed = ProfileFile.Exists(docFull);
+        var previous = existed ? ProfileFile.ReadAllText(docFull, Utf8) : null;
         var body = markdown.Replace("\r\n", "\n", StringComparison.Ordinal);
         if (!string.IsNullOrWhiteSpace(title) && !body.TrimStart().StartsWith("# ", StringComparison.Ordinal))
             body = $"# {title.Trim()}\n\n{body}";
-        File.WriteAllText(docFull, body.EndsWith('\n') ? body : body + "\n", Utf8);
+        ProfileFile.WriteAllText(docFull, body.EndsWith('\n') ? body : body + "\n", Utf8);
 
         var compiledDoc = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
         ArtifactUndoOperation undo = existed && previous is not null
@@ -1540,11 +1541,11 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
         var rel = $"docs/{id}.md";
         var full = ArtifactPath.Combine(context.Folder, rel);
-        if (!File.Exists(full))
+        if (!ProfileFile.Exists(full))
             throw new ArtifactOperationException("doc.notFound", $"Document `{rel}` was not found.");
 
-        var previous = File.ReadAllText(full, Utf8);
-        File.Delete(full);
+        var previous = ProfileFile.ReadAllText(full, Utf8);
+        ProfileFile.Delete(full);
 
         var changed = new List<string> { rel };
         var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
@@ -1698,13 +1699,13 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 {
                     var docRel = $"docs/{docId}.md";
                     var docFull = ArtifactPath.Combine(context.Folder, docRel);
-                    if (!File.Exists(docFull))
+                    if (!ProfileFile.Exists(docFull))
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(docFull)!);
+                        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(docFull)!);
                         var initialMd = string.IsNullOrWhiteSpace(markdown)
                             ? $"# {title}\n\nDocument guidance, usage rules, and examples for **{title}** here.\n"
                             : markdown;
-                        File.WriteAllText(docFull, initialMd, Utf8);
+                        ProfileFile.WriteAllText(docFull, initialMd, Utf8);
                         changed.Add(docRel);
                     }
                 }

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -71,7 +72,7 @@ public static class ArtifactArchive
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(problems);
         var root = Path.GetFullPath(folder);
-        if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!ProfileDirectory.Exists(root)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         var reviewFolder = ReviewFolderOf(root);
         var paths = new List<string>();
         Walk(root, string.Empty);
@@ -80,7 +81,7 @@ public static class ArtifactArchive
 
         void Walk(string directory, string prefix)
         {
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            foreach (var entry in ArtifactEntry.Directory(directory).Entries())
             {
                 var path = prefix + entry.Name;
                 // A symbolic link or a junction. Other reparse points are files: those a sync client keeps in the cloud are such.
@@ -90,7 +91,7 @@ public static class ArtifactArchive
                     continue;
                 }
 
-                if (entry is DirectoryInfo)
+                if (entry.IsDirectory)
                 {
                     if (!includeReview && prefix.Length == 0 && entry.Name.Equals(reviewFolder, StringComparison.OrdinalIgnoreCase)) continue;
                     Walk(entry.FullName, path + "/");
@@ -121,7 +122,7 @@ public static class ArtifactArchive
         Span<byte> fileHash = stackalloc byte[SHA256.HashSizeInBytes];
         foreach (var path in paths)
         {
-            using (var file = new FileStream(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var file = ProfileFile.Open(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
                 SHA256.HashData(file, fileHash);
             // The length of the path before it: no two lists of files give the same bytes.
             var name = Encoding.UTF8.GetBytes(path);
@@ -149,7 +150,7 @@ public static class ArtifactArchive
         var root = Path.GetFullPath(folder);
         CheckContent(root, paths, limits, problems);
         // What is packed is an artifact: a manifest that is refused is not sent to anyone.
-        if (problems.Count == 0) problems.AddRange(ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(root, ArtifactManifest.FileName))).Problems);
+        if (problems.Count == 0) problems.AddRange(ArtifactManifestFile.Read(ProfileFile.ReadAllBytes(Path.Combine(root, ArtifactManifest.FileName))).Problems);
         if (problems.Count > 0) return new(problems, 0, 0);
 
         long total = 0;
@@ -157,7 +158,7 @@ public static class ArtifactArchive
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         foreach (var path in paths)
         {
-            using var source = new FileStream(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var source = ProfileFile.Open(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
             entry.LastWriteTime = EntryTime;
             using var target = entry.Open();
@@ -193,7 +194,7 @@ public static class ArtifactArchive
         limits ??= ArtifactArchiveLimits.Default;
         // Without its last separator: the folder beside it is beside it, not inside it.
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetFolder));
-        if (Directory.Exists(target) || File.Exists(target)) throw new IOException($"'{targetFolder}' exists: an artifact is unpacked into a new folder.");
+        if (ProfileDirectory.Exists(target) || ProfileFile.Exists(target)) throw new IOException($"'{targetFolder}' exists: an artifact is unpacked into a new folder.");
         ZipArchive? zip = null;
         ZipArchiveEntry[] files;
         try
@@ -235,17 +236,17 @@ public static class ArtifactArchive
             var staging = target + ".unpacking-" + Guid.NewGuid().ToString("N")[..8];
             try
             {
-                Directory.CreateDirectory(staging);
+                ProfileDirectory.CreateDirectory(staging);
                 long total = 0;
                 var buffer = new byte[81920];
                 foreach (var entry in files)
                 {
                     var path = Path.Combine(staging, entry.FullName.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
                     long size = 0;
                     ArtifactProblem? refusal = null;
                     using (var source = entry.Open())
-                    using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var file = ProfileFile.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
                         int read;
                         // What a zip says of the size of an entry is not believed: the bytes are counted as they come out.
@@ -262,10 +263,10 @@ public static class ArtifactArchive
                     if (refusal is not null) return Refused(staging, refusal);
                 }
 
-                var manifest = ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(staging, ArtifactManifest.FileName)));
+                var manifest = ArtifactManifestFile.Read(ProfileFile.ReadAllBytes(Path.Combine(staging, ArtifactManifest.FileName)));
                 if (manifest.State == ArtifactManifestState.Invalid) return Refused(staging, [.. manifest.Problems]);
                 if (EntryRefusal(staging, manifest.Manifest, limits) is { } entryTooLarge) return Refused(staging, entryTooLarge);
-                Directory.Move(staging, target);
+                ProfileDirectory.Move(staging, target);
                 return new([], files.Length, total);
             }
             catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -286,7 +287,7 @@ public static class ArtifactArchive
         long total = 0;
         foreach (var path in paths)
         {
-            var size = new FileInfo(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))).Length;
+            var size = ProfileFile.Length(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)));
             total += size;
             if (SizeRefusal(path, size, limits) is { } tooLarge) problems.Add(tooLarge);
         }
@@ -299,7 +300,7 @@ public static class ArtifactArchive
     {
         try
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            if (ProfileDirectory.Exists(staging)) ProfileDirectory.Delete(staging, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -336,7 +337,7 @@ public static class ArtifactArchive
     internal static ArtifactProblem? EntryRefusal(string root, ArtifactManifest? manifest, ArtifactArchiveLimits limits)
     {
         if (manifest?.Entry is not { } entry || !ArtifactPath.IsSafe(entry)) return null;
-        var file = new FileInfo(Path.Combine(root, entry.Replace('/', Path.DirectorySeparatorChar)));
+        var file = ArtifactEntry.File(Path.Combine(root, entry.Replace('/', Path.DirectorySeparatorChar)));
         return file.Exists && file.Length > limits.MaximumEntryBytes
             ? new("archive.entrySize", $"The page that opens holds at most {limits.MaximumEntryBytes / (1024 * 1024)} MiB.", entry)
             : null;
@@ -374,7 +375,7 @@ public static class ArtifactArchive
     internal static string ReviewFolderOf(string root)
     {
         var manifestPath = Path.Combine(root, ArtifactManifest.FileName);
-        if (!File.Exists(manifestPath) || new FileInfo(manifestPath).Length > ArtifactManifest.MaximumBytes) return "review";
-        return ArtifactManifestFile.Read(File.ReadAllBytes(manifestPath)).Manifest?.Review?.Path is { } path && ArtifactPath.IsSafe(path) && !path.Contains('/') ? path : "review";
+        if (!ProfileFile.Exists(manifestPath) || ProfileFile.Length(manifestPath) > ArtifactManifest.MaximumBytes) return "review";
+        return ArtifactManifestFile.Read(ProfileFile.ReadAllBytes(manifestPath)).Manifest?.Review?.Path is { } path && ArtifactPath.IsSafe(path) && !path.Contains('/') ? path : "review";
     }
 }

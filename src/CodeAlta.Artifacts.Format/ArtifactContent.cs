@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -105,14 +106,14 @@ public static partial class ArtifactContent
             var review = plain ? null : ReviewOf(root);
             if ((!plain && review is null) || !IsServed(relative, review)) return null;
             var full = ArtifactPath.Combine(root, relative);
-            if (Directory.Exists(full))
+            if (ProfileDirectory.Exists(full))
             {
                 relative += "/" + IndexDocument;
                 if (!IsServed(relative, review)) return null;
                 full = ArtifactPath.Combine(root, relative);
             }
 
-            if (!File.Exists(full) || IsThroughLink(root, relative) || (plain && IsOfAnArtifact(full))) return null;
+            if (!ProfileFile.Exists(full) || IsThroughLink(root, relative) || (plain && IsOfAnArtifact(full))) return null;
             // A short name Windows gives a file (`SOURCE~1.JSO` for `.source.json`) is that file: what a page may
             // load is decided on the name the file has.
             if (OperatingSystem.IsWindows() && relative.Contains('~'))
@@ -150,7 +151,7 @@ public static partial class ArtifactContent
         ArgumentNullException.ThrowIfNull(file);
         try
         {
-            using var stream = new FileStream(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = ProfileFile.Open(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (stream.Length > MaximumServedBytes) return null;
             var root = System.IO.Path.GetFullPath(folder);
             // A file of the artifact is under its folder and through no link; one of the set of the host is a file of the application.
@@ -161,7 +162,7 @@ public static partial class ArtifactContent
                 if (physicalFolder is not null)
                 {
                     var expected = System.IO.Path.Combine(physicalFolder, relative);
-                    var opened = PhysicalPath.PathOf(stream.SafeFileHandle);
+                    var opened = stream is FileStream local ? PhysicalPath.PathOf(local.SafeFileHandle) : file.FullPath;
                     if (opened is null || (!string.Equals(opened, expected, StringComparison.Ordinal)
                         && !string.Equals(PhysicalPath.AsStored(opened), PhysicalPath.AsStored(expected), StringComparison.Ordinal))) return null;
                 }
@@ -184,8 +185,8 @@ public static partial class ArtifactContent
     private static string? ReviewOf(string root)
     {
         var path = System.IO.Path.Combine(root, ArtifactManifest.FileName);
-        if (!File.Exists(path) || new FileInfo(path).Length > ArtifactManifest.MaximumBytes) return null;
-        if (ArtifactManifestFile.Read(File.ReadAllBytes(path)).Manifest is not { } manifest) return null;
+        if (!ProfileFile.Exists(path) || ProfileFile.Length(path) > ArtifactManifest.MaximumBytes) return null;
+        if (ArtifactManifestFile.Read(ProfileFile.ReadAllBytes(path)).Manifest is not { } manifest) return null;
         return manifest.Review?.Path is { } named && ArtifactPath.IsSafe(named) && !named.Contains('/') ? named : "review";
     }
 
@@ -195,7 +196,7 @@ public static partial class ArtifactContent
     {
         for (var folder = System.IO.Path.GetDirectoryName(file); folder is not null; folder = System.IO.Path.GetDirectoryName(folder))
         {
-            if (File.Exists(System.IO.Path.Combine(folder, ArtifactManifest.FileName))) return true;
+            if (ProfileFile.Exists(System.IO.Path.Combine(folder, ArtifactManifest.FileName))) return true;
         }
 
         return false;
@@ -208,6 +209,7 @@ public static partial class ArtifactContent
         foreach (var name in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             current = System.IO.Path.Combine(current, name);
+            if (ProfileFile.IsRemote(current)) continue;
             FileSystemInfo entry = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
             if (entry.LinkTarget is not null || (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint))) return true;
         }
@@ -260,7 +262,7 @@ public static partial class ArtifactContent
         // The set of the host is a folder of the application: a safe path stays under it.
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(hostLibraries));
         var full = Path.GetFullPath(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)));
-        return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal) && File.Exists(full) ? new(path, full, ContentTypeOf(path), IsDocument: false) : null;
+        return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal) && ProfileFile.Exists(full) ? new(path, full, ContentTypeOf(path), IsDocument: false) : null;
     }
 
     // `<name>@<major>/<file>`: a library by its name and its major version, then a file of it.

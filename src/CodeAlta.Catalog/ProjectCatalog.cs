@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -96,7 +97,7 @@ public sealed partial class ProjectCatalog
     {
         var projectsRoot = _options.ProjectsRoot;
         var results = new List<ProjectDescriptor>();
-        if (Directory.Exists(projectsRoot))
+        if (ProfileDirectory.Exists(projectsRoot))
         {
             foreach (var markdownPath in EnumerateProjectMarkdownPaths(projectsRoot))
             {
@@ -286,10 +287,10 @@ public sealed partial class ProjectCatalog
         ThrowIfReadOnly();
         project.Validate();
 
-        Directory.CreateDirectory(_options.ProjectsRoot);
+        ProfileDirectory.CreateDirectory(_options.ProjectsRoot);
         var markdownPath = GetProjectMarkdownPath(project.Slug);
         var markdown = _serializer.SerializeProjectMarkdown(project.ForFile());
-        var added = !File.Exists(markdownPath);
+        var added = !ProfileFile.Exists(markdownPath);
         try
         {
             await SharedTextFile.WriteAllTextAsync(markdownPath, markdown, cancellationToken).ConfigureAwait(false);
@@ -320,7 +321,7 @@ public sealed partial class ProjectCatalog
         project.Validate();
         cancellationToken.ThrowIfCancellationRequested();
 
-        Directory.CreateDirectory(_options.ProjectsRoot);
+        ProfileDirectory.CreateDirectory(_options.ProjectsRoot);
         var markdownPath = GetProjectMarkdownPath(project.Slug);
         var markdown = _serializer.SerializeProjectMarkdown(project.ForFile());
         bool created;
@@ -488,7 +489,7 @@ public sealed partial class ProjectCatalog
         try
         {
             var file = new FileInfo(path);
-            if (!file.Exists || file.LinkTarget is not null) return false;
+            if (!ProfileFile.Exists(path) || file.LinkTarget is not null) return false;
             return string.Equals(_serializer.DeserializeProjectMarkdown(SharedTextFile.ReadAllText(path)).Id, projectId, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or FormatException)
@@ -525,7 +526,7 @@ public sealed partial class ProjectCatalog
         var normalizedProjectPath = NormalizePath(project.ProjectPath);
         var markdownPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var projectsRoot = _options.ProjectsRoot;
-        if (Directory.Exists(projectsRoot))
+        if (ProfileDirectory.Exists(projectsRoot))
         {
             foreach (var markdownPath in EnumerateProjectMarkdownPaths(projectsRoot))
             {
@@ -555,12 +556,12 @@ public sealed partial class ProjectCatalog
             foreach (var markdownPath in markdownPaths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!File.Exists(markdownPath))
+                if (!ProfileFile.Exists(markdownPath))
                 {
                     continue;
                 }
 
-                File.Delete(markdownPath);
+                ProfileFile.Delete(markdownPath);
                 deleted = true;
             }
         }
@@ -709,12 +710,12 @@ public sealed partial class ProjectCatalog
         }
 
         var profilePath = Path.Combine(_options.MachinesRoot, $"{machineId}.yaml");
-        if (!File.Exists(profilePath))
+        if (!ProfileFile.Exists(profilePath))
         {
             return null;
         }
 
-        var yaml = await File.ReadAllTextAsync(profilePath, cancellationToken).ConfigureAwait(false);
+        var yaml = await ProfileFile.ReadAllTextAsync(profilePath, cancellationToken).ConfigureAwait(false);
         var profile = _serializer.DeserializeMachineProfile(yaml);
         profile.Validate();
         return profile;
@@ -805,15 +806,15 @@ public sealed partial class ProjectCatalog
 
     private static IEnumerable<string> EnumerateProjectMarkdownPaths(string projectsRoot)
     {
-        foreach (var markdownPath in Directory.EnumerateFiles(projectsRoot, "*.md", SearchOption.TopDirectoryOnly))
+        foreach (var markdownPath in ProfileDirectory.EnumerateFiles(projectsRoot, "*.md", SearchOption.TopDirectoryOnly))
         {
             yield return markdownPath;
         }
 
-        foreach (var legacyDirectory in Directory.EnumerateDirectories(projectsRoot, "*", SearchOption.TopDirectoryOnly))
+        foreach (var legacyDirectory in ProfileDirectory.EnumerateDirectories(projectsRoot, "*", SearchOption.TopDirectoryOnly))
         {
             var markdownPath = Path.Combine(legacyDirectory, "readme.md");
-            if (File.Exists(markdownPath))
+            if (ProfileFile.Exists(markdownPath))
             {
                 yield return markdownPath;
             }
@@ -826,7 +827,7 @@ public sealed partial class ProjectCatalog
     private void AddFallbackProjectMarkdownPath(HashSet<string> markdownPaths, string? markdownPath)
     {
         if (string.IsNullOrWhiteSpace(markdownPath) ||
-            !File.Exists(markdownPath) ||
+            !ProfileFile.Exists(markdownPath) ||
             !IsInsideGlobalRoot(NormalizePath(markdownPath), NormalizePath(_options.ProjectsRoot)))
         {
             return;

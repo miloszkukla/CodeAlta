@@ -1,9 +1,30 @@
+using CodeAlta.Core.Storage;
+using CodeAlta.Testing;
+
 namespace CodeAlta.Catalog.Tests;
 
 /// <summary>Real temporary folders; a folder named <c>.git</c> is what makes one a work tree.</summary>
 [TestClass]
 public sealed class ProjectFileTreeTests
 {
+    [TestMethod]
+    public void DocumentFolder_ListsAndSearchesWithNestedIgnoreRulesWithoutLocalFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registered = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        ProfileFile.WriteAllText(Path.Combine(root, "docs", ".gitignore"), "*.tmp");
+        ProfileFile.WriteAllText(Path.Combine(root, "docs", "hidden.tmp"), "temporary");
+        ProfileFile.WriteAllText(Path.Combine(root, "docs", "readme.md"), "docs");
+        var tree = new ProjectFileTree();
+
+        CollectionAssert.AreEqual(new[] { "docs/" }, Names(tree.ListFolder(root, "", false, 100, default)));
+        CollectionAssert.AreEqual(new[] { ".gitignore", "readme.md" }, Names(tree.ListFolder(root, "docs", false, 100, default)));
+        var files = tree.EnumerateFiles(root, default).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "docs/.gitignore", "docs/readme.md" }, files.Select(f => f.RelativePath).ToArray());
+        Assert.AreEqual(4L, files.Single(f => f.RelativePath == "docs/readme.md").Length);
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
     [TestMethod]
     public void ListFolder_ReadsOneFolder_FoldersFirstInNaturalOrder()
     {

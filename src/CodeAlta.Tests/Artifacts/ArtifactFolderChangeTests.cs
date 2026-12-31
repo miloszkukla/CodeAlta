@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Testing;
 
 namespace CodeAlta.Tests.Artifacts;
@@ -23,6 +24,42 @@ public sealed class ArtifactFolderChangeTests
 
     [TestCleanup]
     public void DeleteRoot() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    public async Task DocumentEditsAreIsolatedAndCommitTogetherWithoutStagingOnDisk()
+    {
+        var root = Path.Combine(_root, "documents");
+        using var registered = ProfileDocuments.Register(root, new ArtifactEditBuffer());
+        var folder = Path.Combine(root, "deck");
+        var first = Path.Combine(folder, "slides", "01.json");
+        var second = Path.Combine(folder, "slides", "02.json");
+        ProfileFile.WriteAllText(first, "old");
+        var before = ArtifactArchive.ContentHash(folder, includeReview: true);
+
+        await ArtifactFolderChange.ApplyAsync(folder, (copy, _) =>
+        {
+            ProfileFile.WriteAllText(Path.Combine(copy, "slides", "01.json"), "new");
+            ProfileFile.WriteAllText(Path.Combine(copy, "slides", "02.json"), "second");
+            Assert.AreEqual("old", ProfileFile.ReadAllText(first));
+            Assert.IsFalse(ProfileFile.Exists(second));
+            return ValueTask.CompletedTask;
+        }, default);
+
+        Assert.AreNotEqual(before, ArtifactArchive.ContentHash(folder, includeReview: true));
+        Assert.AreEqual("new", ProfileFile.ReadAllText(first));
+        Assert.AreEqual("second", ProfileFile.ReadAllText(second));
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () => await ArtifactFolderChange.ApplyAsync(folder, (copy, _) =>
+        {
+            ProfileFile.Delete(Path.Combine(copy, "slides", "02.json"));
+            ProfileFile.WriteAllText(Path.Combine(copy, "slides", "01.json"), "stale");
+            ProfileFile.WriteAllText(first, "concurrent");
+            return ValueTask.CompletedTask;
+        }, default));
+
+        Assert.AreEqual("concurrent", ProfileFile.ReadAllText(first));
+        Assert.AreEqual("second", ProfileFile.ReadAllText(second));
+        Assert.IsFalse(Directory.Exists(root));
+    }
 
     [TestMethod]
     public async Task AChangeOfSeveralFiles_ReplacesTheFolderWhole()

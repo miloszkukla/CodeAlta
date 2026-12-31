@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using Tomlyn;
 using Tomlyn.Model;
 
@@ -19,8 +20,8 @@ public sealed partial class CodeAltaConfigStore
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         var sections = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(path)) return sections;
-        var text = File.ReadAllText(path);
+        if (!ProfileFile.Exists(path)) return sections;
+        var text = ProfileFile.ReadAllText(path);
         TomlTable? root;
         try
         {

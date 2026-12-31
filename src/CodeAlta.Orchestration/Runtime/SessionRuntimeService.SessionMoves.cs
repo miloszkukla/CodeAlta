@@ -7,6 +7,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.SessionMoves;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Sandbox;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -90,7 +91,7 @@ public sealed partial class SessionRuntimeService
 
     private async Task<SessionBundleExportResult> ExportBundleBodyAsync(string sessionId, SessionBundleExportRequest request, Func<string, bool> ownerBusy)
     {
-        if (Directory.Exists(request.BundleFolder) && Directory.EnumerateFileSystemEntries(request.BundleFolder).Any())
+        if (ProfileDirectory.Exists(request.BundleFolder) && ProfileDirectory.EnumerateFileSystemEntries(request.BundleFolder).Any())
             return SessionBundleExportResult.Refused("bundle_exists");
         if (Relinquishments.Read(sessionId) is { } moved) return SessionBundleExportResult.Refused(moved.IsRelinquished ? "relinquished" : "moving");
         if (await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } session)
@@ -177,7 +178,7 @@ public sealed partial class SessionRuntimeService
     {
         var sessionId = session.SessionId;
         var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
-        if (await store.GetJournalPathAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } journalPath || !File.Exists(journalPath))
+        if (await store.GetJournalPathAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } journalPath || !ProfileFile.Exists(journalPath))
             return SessionBundleExportResult.Refused("session_missing");
         // The sandbox the session runs in, whether it chose it or a setting of this machine gives it, goes with it: the target
         // holds it to at least that. One whose profile cannot be used here has no floor to give, and does not move.
@@ -185,7 +186,8 @@ public sealed partial class SessionRuntimeService
         if (sandbox.IsSandboxed && sandbox.Profile is null)
             return SessionBundleExportResult.Refused("sandbox_unusable", $"The sandbox profile '{sandbox.Choice.Profile}' of the session cannot be used ({sandbox.Problem}).");
         var permissionMode = await GetPermissionModeAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-        var bundle = Directory.CreateDirectory(request.BundleFolder).FullName;
+        var bundle = Path.GetFullPath(request.BundleFolder);
+        ProfileDirectory.CreateDirectory(bundle);
         var workFolder = ExistingWorktree(session.WorktreeDirectory) ?? session.WorkingDirectory;
 
         // The git payload first: a session whose work cannot travel is refused before its journal is copied.
@@ -244,7 +246,7 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            if (Directory.Exists(request.BundleFolder)) Directory.Delete(request.BundleFolder, recursive: true);
+            if (ProfileDirectory.Exists(request.BundleFolder)) ProfileDirectory.Delete(request.BundleFolder, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -397,9 +399,9 @@ public sealed partial class SessionRuntimeService
             var existing = await store.GetJournalPathAsync(sessionId, cancellationToken).ConfigureAwait(false);
             if (returning)
             {
-                if (existing is not null && !string.Equals(existing, journalPath, FolderComparison)) File.Delete(existing);
-                if (File.Exists(journalPath)) File.Delete(journalPath);
-                if (Directory.Exists(attachmentsFolder)) Directory.Delete(attachmentsFolder, recursive: true);
+                if (existing is not null && !string.Equals(existing, journalPath, FolderComparison)) ProfileFile.Delete(existing);
+                if (ProfileFile.Exists(journalPath)) ProfileFile.Delete(journalPath);
+                if (ProfileDirectory.Exists(attachmentsFolder)) ProfileDirectory.Delete(attachmentsFolder, recursive: true);
                 Relinquishments.Clear(sessionId);
                 existing = null;
             }
@@ -409,10 +411,10 @@ public sealed partial class SessionRuntimeService
                 cancellationToken.ThrowIfCancellationRequested();
                 await SessionBundle.CopyFolderAsync(Path.Combine(prepared.BundleFolder, SessionMoveManifest.AttachmentsFolder), attachmentsFolder, CancellationToken.None)
                     .ConfigureAwait(false);
-                Directory.CreateDirectory(Path.GetDirectoryName(journalPath)!);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(journalPath)!);
                 var temporary = journalPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                File.Copy(Path.Combine(prepared.BundleFolder, SessionMoveManifest.JournalFile), temporary);
-                File.Move(temporary, journalPath);
+                ProfileFile.Copy(Path.Combine(prepared.BundleFolder, SessionMoveManifest.JournalFile), temporary);
+                ProfileFile.Move(temporary, journalPath);
                 existing = journalPath;
             }
 
@@ -544,7 +546,7 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var length = (int)Math.Min(stream.Length, 256 * 1024);
             stream.Seek(-length, SeekOrigin.End);
             var buffer = new byte[length];

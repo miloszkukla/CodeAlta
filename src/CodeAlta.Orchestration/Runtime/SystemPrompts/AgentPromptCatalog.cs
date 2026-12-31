@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.SystemPrompts;
 
@@ -297,7 +298,7 @@ public sealed class AgentPromptCatalog
             yield return new GlobalPromptRoot(kind, precedence, folder);
         }
 
-        if (Directory.Exists(Path.Combine(roots.ShippedPromptRoot, "agents")))
+        if (ProfileDirectory.Exists(Path.Combine(roots.ShippedPromptRoot, "agents")))
         {
             yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, Path.Combine(roots.ShippedPromptRoot, "agents"));
         }
@@ -308,37 +309,37 @@ public sealed class AgentPromptCatalog
             {
                 if (string.IsNullOrWhiteSpace(pluginRoot) || !roots.PrivatePlugins.Allows(pluginRoot)) continue;
                 var agentsDir = Path.Combine(pluginRoot, "agents");
-                if (Directory.Exists(agentsDir)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, agentsDir);
-                else if (Directory.Exists(pluginRoot)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, pluginRoot);
+                if (ProfileDirectory.Exists(agentsDir)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, agentsDir);
+                else if (ProfileDirectory.Exists(pluginRoot)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, pluginRoot);
             }
         }
 
-        if (Directory.Exists(Path.Combine(roots.GlobalPromptRoot, "agents")))
+        if (ProfileDirectory.Exists(Path.Combine(roots.GlobalPromptRoot, "agents")))
         {
             yield return new GlobalPromptRoot(AgentPromptSourceKind.UserGlobal, 1, Path.Combine(roots.GlobalPromptRoot, "agents"));
         }
 
         foreach (var (precedence, root) in roots.ProjectPromptRoots(2))
         {
-            if (Directory.Exists(Path.Combine(root, "agents"))) yield return new GlobalPromptRoot(AgentPromptSourceKind.Project, precedence, Path.Combine(root, "agents"));
+            if (ProfileDirectory.Exists(Path.Combine(root, "agents"))) yield return new GlobalPromptRoot(AgentPromptSourceKind.Project, precedence, Path.Combine(root, "agents"));
         }
     }
 
     private static IEnumerable<GlobalPromptRoot> EnumerateSystemPromptRoots(SystemPromptContentRoots roots)
     {
-        if (Directory.Exists(Path.Combine(roots.ShippedPromptRoot, "system")))
+        if (ProfileDirectory.Exists(Path.Combine(roots.ShippedPromptRoot, "system")))
         {
             yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, Path.Combine(roots.ShippedPromptRoot, "system"));
         }
 
-        if (Directory.Exists(Path.Combine(roots.GlobalPromptRoot, "system")))
+        if (ProfileDirectory.Exists(Path.Combine(roots.GlobalPromptRoot, "system")))
         {
             yield return new GlobalPromptRoot(AgentPromptSourceKind.UserGlobal, 1, Path.Combine(roots.GlobalPromptRoot, "system"));
         }
 
         foreach (var (precedence, root) in roots.ProjectPromptRoots(2))
         {
-            if (Directory.Exists(Path.Combine(root, "system"))) yield return new GlobalPromptRoot(AgentPromptSourceKind.Project, precedence, Path.Combine(root, "system"));
+            if (ProfileDirectory.Exists(Path.Combine(root, "system"))) yield return new GlobalPromptRoot(AgentPromptSourceKind.Project, precedence, Path.Combine(root, "system"));
         }
     }
 
@@ -356,7 +357,7 @@ public sealed class AgentPromptCatalog
             yield break;
         }
 
-        foreach (var path in Directory.EnumerateFiles(root.Path, "*.prompt.md", SearchOption.TopDirectoryOnly))
+        foreach (var path in ProfileDirectory.EnumerateFiles(root.Path, "*.prompt.md", SearchOption.TopDirectoryOnly))
         {
             if (paths.Allows(path) && TryLoadPrompt(root, path, out var descriptor))
             {
@@ -368,7 +369,7 @@ public sealed class AgentPromptCatalog
     private static IEnumerable<LoadedSystemPromptResource> LoadSystemPromptResources(GlobalPromptRoot root, PrivatePluginPaths paths)
     {
         if (!paths.Allows(root.Path)) yield break;
-        foreach (var path in Directory.EnumerateFiles(root.Path, "*.system-prompt.md", SearchOption.TopDirectoryOnly))
+        foreach (var path in ProfileDirectory.EnumerateFiles(root.Path, "*.system-prompt.md", SearchOption.TopDirectoryOnly))
         {
             if (paths.Allows(path) && TryLoadSystemPrompt(root, path, out var descriptor))
             {
@@ -383,7 +384,7 @@ public sealed class AgentPromptCatalog
         string text;
         try
         {
-            text = File.ReadAllText(path);
+            text = ProfileFile.ReadAllText(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -431,7 +432,7 @@ public sealed class AgentPromptCatalog
         string text;
         try
         {
-            text = File.ReadAllText(path);
+            text = ProfileFile.ReadAllText(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

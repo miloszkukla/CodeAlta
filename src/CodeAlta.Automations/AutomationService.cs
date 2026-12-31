@@ -4,6 +4,7 @@ using System.Text;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Automations;
 
@@ -461,7 +462,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
                         return (null, "The configuration file would no longer be valid: " + invalidFile.Message);
                     return (after, null);
                 }, cancellationToken);
-                if (problem is null && previous is not null && File.Exists(previous.FilePath))
+                if (problem is null && previous is not null && ProfileFile.Exists(previous.FilePath))
                     Edit(previous, other => (AutomationConfig.Remove(other, definition.Id), null), CancellationToken.None);
                 return problem;
             }, cancellationToken).ConfigureAwait(false);
@@ -1236,8 +1237,8 @@ internal sealed partial class AutomationService : IAsyncDisposable
     {
         try
         {
-            var file = new FileInfo(source.FilePath);
-            if (!file.Exists)
+            var file = ProfileFile.Stat(source.FilePath);
+            if (file is null)
             {
                 lock (_gate) _files.Remove(source.FilePath);
                 return FileRead.None;
@@ -1275,7 +1276,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
     // Refresh can overlap a save after its writer gate is released. Keep the opened version readable
     // without preventing the next atomic replacement; in-place writes remain excluded.
     internal static StreamReader OpenConfigurationSnapshot(string path)
-        => new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096,
+        => new(ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096,
             FileOptions.Asynchronous | FileOptions.SequentialScan));
 
     private async Task<AutomationSource?> SourceAsync(string? projectId, CancellationToken cancellationToken)
@@ -1290,7 +1291,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
     // repository gives that link, and it may name any file of the user.
     private static string? LinkProblem(AutomationSource source)
     {
-        if (source.IsGlobal) return null;
+        if (source.IsGlobal || ProfileFile.IsRemote(source.FilePath)) return null;
         var file = new FileInfo(source.FilePath);
         return file.LinkTarget is not null || file.Directory is { Exists: true, LinkTarget: not null }
             ? "The configuration file of the project is a link: its automations are not read, and it is not written."
@@ -1304,30 +1305,40 @@ internal sealed partial class AutomationService : IAsyncDisposable
     private static string? Edit(AutomationSource source, Func<string, (string? Text, string? Problem)> change, CancellationToken cancellationToken)
     {
         using var writing = CodeAltaConfigStore.LockConfigFile(source.FilePath);
-        var (before, mark) = ReadText(source);
+        var (before, mark, version) = ReadText(source);
         var (after, problem) = change(before);
         if (problem is not null || after is null || string.Equals(after, before, StringComparison.Ordinal)) return problem;
         cancellationToken.ThrowIfCancellationRequested();
-        WriteText(source, after, mark);
+        WriteText(source, after, mark, version);
         return null;
     }
 
     // The text of a file and whether it starts with the mark of UTF-8, which is written back with it.
-    private static (string Text, bool Mark) ReadText(AutomationSource source)
+    private static (string Text, bool Mark, string? Version) ReadText(AutomationSource source)
     {
         if (LinkProblem(source) is { } link) throw new InvalidDataException(link);
-        if (!File.Exists(source.FilePath)) return (string.Empty, false);
-        var bytes = File.ReadAllBytes(source.FilePath);
+        var documents = ProfileDocuments.For(source.FilePath);
+        var current = documents?.Get(source.FilePath);
+        if (documents is not null && current is null) return (string.Empty, false, "");
+        if (documents is null && !File.Exists(source.FilePath)) return (string.Empty, false, null);
+        var bytes = current?.Content ?? File.ReadAllBytes(source.FilePath);
         var mark = bytes.AsSpan().StartsWith(Utf8Mark);
-        return (new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetString(bytes, mark ? Utf8Mark.Length : 0, bytes.Length - (mark ? Utf8Mark.Length : 0)), mark);
+        return (new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetString(bytes, mark ? Utf8Mark.Length : 0, bytes.Length - (mark ? Utf8Mark.Length : 0)), mark, current?.Version);
     }
 
     // Staged beside the file under a name nothing else has, then moved over it: a reader sees the old text or the
     // new one, and nothing that was put there under a name known in advance is written through.
-    private static void WriteText(AutomationSource source, string content, bool mark)
+    private static void WriteText(AutomationSource source, string content, bool mark, string? version)
     {
         if (LinkProblem(source) is { } link) throw new InvalidDataException(link);
         var path = source.FilePath;
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            // The profile can be open on another machine, outside this process's configuration lock.
+            var bytes = Encoding.UTF8.GetBytes(content);
+            documents.Commit([new(path, mark ? [.. Utf8Mark, .. bytes] : bytes, version)]);
+            return;
+        }
         // The user's own file may be a link to where they keep their settings: the file it names is the one replaced.
         if (new FileInfo(path) is { Exists: true, LinkTarget: not null } linked && linked.ResolveLinkTarget(returnFinalTarget: true) is { } final) path = final.FullName;
         var directory = Path.GetDirectoryName(path)!;

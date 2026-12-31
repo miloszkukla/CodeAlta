@@ -1,4 +1,5 @@
 using System.Buffers;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime.Tools;
 
@@ -13,7 +14,7 @@ internal static class AgentFileTypeDetector
         var buffer = ArrayPool<byte>.Shared.Rent(BinaryProbeByteCount);
         try
         {
-            using var stream = new FileStream(
+            using var stream = ProfileFile.Open(
                 path,
                 FileMode.Open,
                 FileAccess.Read,

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -61,7 +62,7 @@ internal sealed class AgentSessionJournalFile
 
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(path)) Directory.CreateDirectory(directory);
 
         await WithPathLockAsync(
                 path,
@@ -97,7 +98,7 @@ internal sealed class AgentSessionJournalFile
 
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(path)) Directory.CreateDirectory(directory);
 
         await WithPathLockAsync(
                 path,
@@ -130,7 +131,7 @@ internal sealed class AgentSessionJournalFile
 
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(path)) Directory.CreateDirectory(directory);
 
         await WithPathLockAsync(
                 path,
@@ -159,7 +160,7 @@ internal sealed class AgentSessionJournalFile
 
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(path)) Directory.CreateDirectory(directory);
 
         await WithPathLockAsync(
                 path,
@@ -202,7 +203,7 @@ internal sealed class AgentSessionJournalFile
 
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(path)) Directory.CreateDirectory(directory);
 
         return await WithPathLockAsync(
                 path,
@@ -249,7 +250,7 @@ internal sealed class AgentSessionJournalFile
         Func<Task> committed, CancellationToken cancellationToken)
         => AppendNotesLineAsync(
             path, line, encoding, open,
-            static file => new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 4096, useAsync: true),
+            static file => ProfileFile.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 4096, options: FileOptions.Asynchronous),
             committed, cancellationToken);
 
     // Opening the append handle is a parameter only for tests that record what is read through it.
@@ -275,7 +276,7 @@ internal sealed class AgentSessionJournalFile
                     // Validate through the canonical parser on this same handle, before
                     // changing any bytes, with read-only file sharing requested.
                     var validated = await AgentJournalNotesReader.ScanAsync(
-                        stream, state.Prefix, stream.Length, new FileInfo(fullPath).LastWriteTimeUtc.Ticks,
+                        stream, state.Prefix, stream.Length, ProfileFile.GetLastWriteTimeUtc(fullPath).Ticks,
                         tolerateIncompleteTail: false, cancellationToken).ConfigureAwait(false);
                     if (!validated.Supported)
                     {
@@ -328,7 +329,7 @@ internal sealed class AgentSessionJournalFile
                 () => Task.FromResult(openAppend(path)), cancellationToken).ConfigureAwait(false))
             {
                 var validated = await AgentJournalNotesReader.ScanAsync(
-                    stream, prefix, stream.Length, new FileInfo(fullPath).LastWriteTimeUtc.Ticks,
+                    stream, prefix, stream.Length, ProfileFile.GetLastWriteTimeUtc(fullPath).Ticks,
                     tolerateIncompleteTail: false, cancellationToken).ConfigureAwait(false);
                 if (!validated.Supported)
                 {
@@ -365,8 +366,8 @@ internal sealed class AgentSessionJournalFile
             // the length captured here, so a long first scan delays neither history pages nor appends.
             var (length, lastWriteUtcTicks) = await WithPathLockAsync(path, () =>
             {
-                var info = new FileInfo(fullPath);
-                return info.Exists
+                var info = ProfileFile.Stat(fullPath);
+                return info is not null
                     ? Task.FromResult((info.Length, info.LastWriteTimeUtc.Ticks))
                     : throw new FileNotFoundException("The session journal does not exist.", fullPath);
             }, cancellationToken).ConfigureAwait(false);
@@ -403,13 +404,15 @@ internal sealed class AgentSessionJournalFile
         {
             var temporary = path + ".selection-" + Guid.NewGuid().ToString("N");
             var notesKey = Path.GetFullPath(path);
+            var documents = ProfileDocuments.For(path);
+            using var replacement = documents is null ? null : new MemoryStream();
             try
             {
-                await using var original = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                var info = new FileInfo(path);
-                if (original.Length != expected.Length || info.LastWriteTimeUtc.Ticks != expected.LastWriteUtcTicks)
+                var info = ProfileFile.Stat(path);
+                await using var original = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (info is null || original.Length != expected.Length || info.LastWriteTimeUtc.Ticks != expected.LastWriteUtcTicks)
                     throw new InvalidOperationException("The session changed before provider selection could commit.");
-                await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await using (var output = replacement ?? ProfileFile.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     await using var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true);
                     if (header is not null)
@@ -425,21 +428,28 @@ internal sealed class AgentSessionJournalFile
                     await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, token).ConfigureAwait(false);
                     foreach (var line in snapshots) await writer.WriteLineAsync(line.AsMemory(), token).ConfigureAwait(false);
                     await writer.FlushAsync(token).ConfigureAwait(false);
-                    output.Flush(flushToDisk: true);
+                    ProfileFile.FlushToDisk(output);
                 }
                 token.ThrowIfCancellationRequested();
                 // Windows replacement needs the read handle closed. The shared journal gate
                 // remains held; reject an externally changed path immediately before rename.
                 await original.DisposeAsync().ConfigureAwait(false);
-                info.Refresh();
-                if (info.Length != expected.Length || info.LastWriteTimeUtc.Ticks != expected.LastWriteUtcTicks)
-                    throw new InvalidOperationException("The session changed before journal replacement.");
-                await StagedFileReplacement.MoveOverAsync(temporary, path).ConfigureAwait(false);
+                if (documents is not null)
+                {
+                    documents.Commit([new(path, replacement!.ToArray(), info.Version)]);
+                }
+                else
+                {
+                    info = ProfileFile.Stat(path);
+                    if (info is null || info.Length != expected.Length || info.LastWriteTimeUtc.Ticks != expected.LastWriteUtcTicks)
+                        throw new InvalidOperationException("The session changed before journal replacement.");
+                    await StagedFileReplacement.MoveOverAsync(temporary, path).ConfigureAwait(false);
+                }
                 // Nothing fallible follows the durable decision; caches reproject from the changed stamp.
                 // A replaced header moves every later record, so the notes prefix is dropped rather than left to its guard.
                 _notesScans.TryRemove(notesKey, out _);
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally { if (documents is null && File.Exists(temporary)) File.Delete(temporary); }
         }, token);
 
     // Before a write, under the journal gate: makes the journal end with a whole record, and returns its stamp. A
@@ -453,14 +463,15 @@ internal sealed class AgentSessionJournalFile
     // (SeparateJoinedRecordsAsync).
     internal async Task<JournalStamp?> EndWithWholeRecordAsync(string path, CancellationToken cancellationToken)
     {
-        var info = new FileInfo(path);
-        if (!info.Exists)
+        var fullPath = Path.GetFullPath(path);
+        var info = ProfileFile.Stat(fullPath);
+        if (info is null)
         {
             return null;
         }
 
         var stamp = new JournalStamp(info.LastWriteTimeUtc, info.Length);
-        if (info.Length == 0 || (_wholeEnds.TryGetValue(info.FullName, out var known) && known == stamp))
+        if (info.Length == 0 || (_wholeEnds.TryGetValue(fullPath, out var known) && known == stamp))
         {
             return stamp;
         }
@@ -468,7 +479,7 @@ internal sealed class AgentSessionJournalFile
         // A few looks: an end another writer changed meanwhile, and an end that was just repaired, are looked at again.
         for (var look = 1; look <= MaximumEndLooks; look++)
         {
-            if (JournalStamp.Read(info.FullName) is not { } before)
+            if (JournalStamp.Read(fullPath) is not { } before)
             {
                 return null;
             }
@@ -477,7 +488,7 @@ internal sealed class AgentSessionJournalFile
             var lineFeedAt = await RetryFileOperationAsync(
                     async () =>
                     {
-                        await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, useAsync: true);
+                        await using var stream = ProfileFile.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, options: FileOptions.Asynchronous);
                         var length = stream.Length;
                         if (length == 0)
                         {
@@ -492,12 +503,12 @@ internal sealed class AgentSessionJournalFile
                 .ConfigureAwait(false);
             if (lineFeedAt >= 0)
             {
-                EndLooked?.Invoke(info.FullName);
+                EndLooked?.Invoke(fullPath);
                 // Only the end that was looked at is remembered: the stamp the journal had before the look and still
                 // has after it, with the length whose last byte was read.
-                if (before.Length == lineFeedAt && JournalStamp.Read(info.FullName) == before)
+                if (before.Length == lineFeedAt && JournalStamp.Read(fullPath) == before)
                 {
-                    _wholeEnds[info.FullName] = before;
+                    _wholeEnds[fullPath] = before;
                     return before;
                 }
 
@@ -508,7 +519,7 @@ internal sealed class AgentSessionJournalFile
                     async () =>
                     {
                         // Opened as an append is: no other writer meanwhile, and readers go on.
-                        await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, useAsync: true);
+                        await using var stream = ProfileFile.Open(fullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, options: FileOptions.Asynchronous);
                         return await EndWithWholeRecordAsync(stream, cancellationToken).ConfigureAwait(false);
                     },
                     cancellationToken)
@@ -516,9 +527,9 @@ internal sealed class AgentSessionJournalFile
             if (repair.LeftAsItIs)
             {
                 // Left as it is, and not looked at again while it has this stamp.
-                if (JournalStamp.Read(info.FullName) == before)
+                if (JournalStamp.Read(fullPath) == before)
                 {
-                    _wholeEnds[info.FullName] = before;
+                    _wholeEnds[fullPath] = before;
                     return before;
                 }
 
@@ -528,7 +539,7 @@ internal sealed class AgentSessionJournalFile
             // The stamp of a journal whose length is the one the repair found is the stamp it had with the record.
             if (repair is { Settled: true, Removed: { } removed } && before.Length == removed)
             {
-                _removedEnds[info.FullName] = (before, repair.Kept);
+                _removedEnds[fullPath] = (before, repair.Kept);
             }
         }
 
@@ -539,9 +550,10 @@ internal sealed class AgentSessionJournalFile
     // Whether this instance knows that the journal, as it is now, ends with a line end: nothing is read to look at it.
     internal bool IsEndKnown(string path)
     {
-        var info = new FileInfo(path);
-        return !info.Exists || info.Length == 0
-            || (_wholeEnds.TryGetValue(info.FullName, out var known) && known == new JournalStamp(info.LastWriteTimeUtc, info.Length));
+        var fullPath = Path.GetFullPath(path);
+        var info = ProfileFile.Stat(fullPath);
+        return info is null || info.Length == 0
+            || (_wholeEnds.TryGetValue(fullPath, out var known) && known == new JournalStamp(info.LastWriteTimeUtc, info.Length));
     }
 
     // Told by a store whose index read the journal to its end when it had this stamp, and found a line end there: a
@@ -563,18 +575,19 @@ internal sealed class AgentSessionJournalFile
     // After a write that ended with a line end, or a look at the end of the journal: its stamp, remembered.
     private JournalStamp? EndsWhole(string path)
     {
-        var info = new FileInfo(path);
-        if (!info.Exists)
+        var fullPath = Path.GetFullPath(path);
+        var info = ProfileFile.Stat(fullPath);
+        if (info is null)
         {
             return null;
         }
 
         var stamp = new JournalStamp(info.LastWriteTimeUtc, info.Length);
-        _wholeEnds[info.FullName] = stamp;
+        _wholeEnds[fullPath] = stamp;
         return stamp;
     }
 
-    private static async Task<EndRepair> EndWithWholeRecordAsync(FileStream stream, CancellationToken cancellationToken)
+    private static async Task<EndRepair> EndWithWholeRecordAsync(Stream stream, CancellationToken cancellationToken)
     {
         var length = stream.Length;
         if (length == 0)
@@ -692,7 +705,7 @@ internal sealed class AgentSessionJournalFile
     }
 
     // Whether the journal holds a zero from `start` to `end`, read block by block.
-    private static async Task<bool> HoldsZeroAsync(FileStream stream, long start, long end, byte[] block, CancellationToken cancellationToken)
+    private static async Task<bool> HoldsZeroAsync(Stream stream, long start, long end, byte[] block, CancellationToken cancellationToken)
     {
         stream.Position = start;
         for (var position = start; position < end;)
@@ -754,7 +767,7 @@ internal sealed class AgentSessionJournalFile
                     async () =>
                     {
                         // Opened as an append is: no other writer meanwhile, and readers go on.
-                        await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, useAsync: true);
+                        await using var stream = ProfileFile.Open(fullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, options: FileOptions.Asynchronous);
                         return await AgentJournalJoinedRecords.SeparateAsync(stream, offset, cancellationToken).ConfigureAwait(false);
                     },
                     SeparationRetryTime,
@@ -803,13 +816,13 @@ internal sealed class AgentSessionJournalFile
         return await RetryFileOperationAsync(
                 async () =>
                 {
-                    await using var stream = new FileStream(
+                    await using var stream = ProfileFile.Open(
                         path,
                         FileMode.Append,
                         FileAccess.Write,
                         FileShare.Read,
                         bufferSize: 0,
-                        useAsync: true);
+                        options: FileOptions.Asynchronous);
                     // As a writer would: the preamble of the encoding only at the start of the file.
                     var preamble = stream.Length == 0 ? encoding.GetPreamble() : [];
                     var bytes = new byte[preamble.Length + encoding.GetByteCount(text)];
@@ -838,13 +851,13 @@ internal sealed class AgentSessionJournalFile
         return await RetryFileOperationAsync(
                 async () =>
                 {
-                    await using var stream = new FileStream(
+                    await using var stream = ProfileFile.Open(
                         path,
                         FileMode.OpenOrCreate,
                         FileAccess.ReadWrite,
                         FileShare.None,
                         bufferSize: 81920,
-                        useAsync: true);
+                        options: FileOptions.Asynchronous);
                     string? existingFirstLine = null;
                     if (stream.Length > 0)
                     {
@@ -874,7 +887,7 @@ internal sealed class AgentSessionJournalFile
     }
 
     private static async Task WriteFirstLineAsync(
-        FileStream stream,
+        Stream stream,
         string firstLine,
         Encoding encoding,
         CancellationToken cancellationToken)
@@ -888,7 +901,7 @@ internal sealed class AgentSessionJournalFile
     }
 
     private static async Task PrependFirstLineAsync(
-        FileStream stream,
+        Stream stream,
         string directory,
         string path,
         string firstLine,
@@ -898,13 +911,13 @@ internal sealed class AgentSessionJournalFile
         var tempPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await using (var tempStream = new FileStream(
+            await using (var tempStream = ProfileFile.IsRemote(path) ? new MemoryStream() : ProfileFile.Open(
                 tempPath,
                 FileMode.CreateNew,
                 FileAccess.ReadWrite,
                 FileShare.None,
                 bufferSize: 81920,
-                useAsync: true))
+                options: FileOptions.Asynchronous))
             {
                 await using (var writer = new StreamWriter(tempStream, encoding, bufferSize: 4096, leaveOpen: true))
                 {
@@ -916,18 +929,21 @@ internal sealed class AgentSessionJournalFile
                 await stream.CopyToAsync(tempStream, cancellationToken).ConfigureAwait(false);
                 await tempStream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
+                // Disposing a document stream publishes its bytes. Once truncated, it must receive
+                // the entire replacement even if the request is cancelled before the copy finishes.
+                cancellationToken.ThrowIfCancellationRequested();
                 tempStream.Position = 0;
                 stream.Position = 0;
                 stream.SetLength(0);
-                await tempStream.CopyToAsync(stream, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await tempStream.CopyToAsync(stream, CancellationToken.None).ConfigureAwait(false);
+                await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
         finally
         {
-            if (File.Exists(tempPath))
+            if (!ProfileFile.IsRemote(path) && File.Exists(tempPath))
             {
-                File.Delete(tempPath);
+                ProfileFile.Delete(tempPath);
             }
         }
     }
@@ -1034,8 +1050,8 @@ internal readonly record struct JournalStamp(DateTime LastWriteTimeUtc, long Len
 {
     public static JournalStamp? Read(string path)
     {
-        var info = new FileInfo(path);
-        return info.Exists ? new JournalStamp(info.LastWriteTimeUtc, info.Length) : null;
+        var info = ProfileFile.Stat(path);
+        return info is not null ? new JournalStamp(info.LastWriteTimeUtc, info.Length) : null;
     }
 }
 

@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -138,7 +139,7 @@ public static class PromptAttachmentInput
 
     private static void TryDeleteFile(string path)
     {
-        try { File.Delete(path); }
+        try { ProfileFile.Delete(path); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }

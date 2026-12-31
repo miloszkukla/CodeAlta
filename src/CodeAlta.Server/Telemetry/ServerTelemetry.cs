@@ -7,6 +7,7 @@ using CodeAlta.Server.Storage;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
 using OpenTelemetry.Trace;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Server.Telemetry;
 
@@ -175,7 +176,7 @@ internal sealed class ServerTelemetry : IDisposable
     {
         try
         {
-            var text = File.ReadAllText(paths.InstanceIdPath).Trim();
+            var text = ProfileFile.ReadAllText(paths.InstanceIdPath).Trim();
             if (text.Length is > 0 and <= 64) return text;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
@@ -185,7 +186,7 @@ internal sealed class ServerTelemetry : IDisposable
         var id = Guid.CreateVersion7().ToString("N");
         try
         {
-            File.WriteAllText(paths.InstanceIdPath, id);
+            ProfileFile.WriteAllText(paths.InstanceIdPath, id);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

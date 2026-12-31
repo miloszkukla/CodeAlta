@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using SharpYaml;
 using Path = System.IO.Path;
 
@@ -74,7 +75,7 @@ public sealed partial class ProjectCatalog
             return ProjectSpacesStatus.Unsupported;
         // As for a rename: a link observed in the catalog is not authority to edit what it points to.
         foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
+            if ((ProfileFile.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;
@@ -140,7 +141,7 @@ public sealed partial class ProjectCatalog
             && sourcePath != Path.GetFullPath(Path.Combine(projectsRoot, project.Slug, "readme.md")))
             return ProjectSpacesStatus.Unsupported;
         foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
+            if ((ProfileFile.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;
@@ -207,7 +208,7 @@ public sealed partial class ProjectCatalog
             && sourcePath != Path.GetFullPath(Path.Combine(projectsRoot, project.Slug, "readme.md")))
             return ProjectSpacesStatus.Unsupported;
         foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
+            if ((ProfileFile.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;
@@ -275,7 +276,7 @@ public sealed partial class ProjectCatalog
             && sourcePath != Path.GetFullPath(Path.Combine(projectsRoot, project.Slug, "readme.md")))
             return ProjectSpacesStatus.Unsupported;
         foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
+            if ((ProfileFile.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;
@@ -352,7 +353,7 @@ public sealed partial class ProjectCatalog
             && sourcePath != Path.GetFullPath(Path.Combine(projectsRoot, project.Slug, "readme.md")))
             return ProjectSpacesStatus.Unsupported;
         foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
+            if ((ProfileFile.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;

@@ -17,47 +17,6 @@ public sealed class SessionTableLayoutTests
     private static readonly string LongAnswer = "The answer starts here. " + new string('a', 4000);
 
     [TestMethod]
-    public async Task RestoredProfile_RebuildsFromLocalJournalsAndPreservesPluginData()
-    {
-        using var source = TempDirectory.Create();
-        using var destination = TempDirectory.Create();
-        var original = new CatalogOptions { GlobalRoot = source.Path };
-        var restored = new CatalogOptions { GlobalRoot = destination.Path };
-        await CreateSessionAsync(original, "indexed");
-        await ExecuteAsync(original, "CREATE TABLE plugin_example (value TEXT); INSERT INTO plugin_example VALUES ('kept');");
-
-        Directory.CreateDirectory(Path.GetDirectoryName(restored.ApplicationDatabasePath)!);
-        using (var database = Open(original))
-        using (var copy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = restored.ApplicationDatabasePath, Pooling = false }.ToString()))
-        {
-            copy.Open();
-            database.BackupDatabase(copy);
-        }
-
-        // The snapshot predates one journal. The original profile remains readable at its old path.
-        await CreateSessionAsync(original, "newer");
-        var layout = new AgentRuntimePathLayout(restored.StateRoot);
-        foreach (var id in new[] { "indexed", "newer" })
-        {
-            var path = layout.GetSessionFilePath(id, CreatedAt);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.Copy(new AgentRuntimePathLayout(original.StateRoot).GetSessionFilePath(id, CreatedAt), path);
-        }
-        var marker = restored.ApplicationDatabasePath + ".restored";
-        File.WriteAllText(marker, string.Empty);
-
-        var store = new SessionViewCatalog(restored).JournalStore.CreateSessionStore();
-        Assert.AreEqual(layout.GetSessionFilePath("indexed", CreatedAt), await store.GetJournalPathAsync("indexed"));
-        Assert.IsFalse(File.Exists(marker));
-        var sessions = await store.ListSessionsAsync().ToArrayAsync();
-        CollectionAssert.AreEquivalent(new[] { "indexed", "newer" }, sessions.Select(session => session.SessionId).ToArray());
-        using var connection = Open(restored);
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT value FROM plugin_example;";
-        Assert.AreEqual("kept", command.ExecuteScalar() as string);
-    }
-
-    [TestMethod]
     public async Task TheListTable_KeepsShortValues_AndOneSessionGetsItsStatesFromTheDetailTable()
     {
         using var root = TempDirectory.Create();

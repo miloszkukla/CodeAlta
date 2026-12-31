@@ -1,4 +1,5 @@
 using System.IO.Enumeration;
+using CodeAlta.Core.Storage;
 using XenoAtom.Glob.Git;
 using XenoAtom.Glob.IO;
 using XenoAtom.Glob.Ignore;
@@ -80,19 +81,25 @@ public sealed class ProjectFileTree
         }
 
         var directory = folder.Length == 0 ? root : Path.Combine(root, folder.Replace('/', Path.DirectorySeparatorChar));
+        if (ProfileDocuments.For(root) is { } owner && ProfileDocuments.For(directory) != owner)
+            throw new DirectoryNotFoundException();
         var scope = OpenScope(root, directory);
         using var evaluator = scope.Matcher.CreateEvaluator();
         var entries = new List<ProjectFolderEntry>();
-        var listed = new FileSystemEnumerable<(string Name, bool IsDirectory)>(directory,
-            static (ref FileSystemEntry entry) => (entry.FileName.ToString(), entry.IsDirectory),
-            new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false })
-        {
-            // Links are not followed, as in the file search: what they name may be outside the project.
-            ShouldIncludePredicate = static (ref FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) == 0 && !IsRepositoryEntry(entry.FileName, entry.IsDirectory),
-        };
+        IEnumerable<(string Name, bool IsDirectory)> listed = ProfileFile.IsRemote(directory)
+            ? ProfileDirectory.EnumerateDirectories(directory).Select(path => (Path.GetFileName(path), true))
+                .Concat(ProfileDirectory.EnumerateFiles(directory).Select(path => (Path.GetFileName(path), false)))
+            : new FileSystemEnumerable<(string Name, bool IsDirectory)>(directory,
+                static (ref FileSystemEntry entry) => (entry.FileName.ToString(), entry.IsDirectory),
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false })
+            {
+                // Links are not followed, as in the file search: what they name may be outside the project.
+                ShouldIncludePredicate = static (ref FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) == 0,
+            };
         foreach (var (name, isDirectory) in listed)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (IsRepositoryEntry(name, isDirectory)) continue;
             var ignored = IsIgnored(evaluator, scope.Prefix.Length == 0 ? name : $"{scope.Prefix}/{name}", isDirectory);
             if (ignored && !includeIgnored) continue;
             entries.Add(new(name, isDirectory, ignored));
@@ -112,7 +119,28 @@ public sealed class ProjectFileTree
     public IEnumerable<ProjectTreeFile> EnumerateFiles(string projectRoot, CancellationToken cancellationToken)
     {
         var root = ProjectFilePathUtilities.NormalizeProjectRoot(projectRoot);
+        if (ProfileFile.IsRemote(root)) return WalkDocuments(root, cancellationToken);
         return Walk(root, CreateWalkOptions(_walker, root, includeDirectories: false, cancellationToken, out _));
+    }
+
+    private IEnumerable<ProjectTreeFile> WalkDocuments(string root, CancellationToken cancellationToken)
+    {
+        var files = ProfileDirectory.EnumerateMetadata(root)
+            .Select(file => new ProjectTreeFile(Path.GetRelativePath(root, file.Path).Replace(Path.DirectorySeparatorChar, '/'), file.Path, file.Length))
+            .ToArray();
+        var rules = new List<IgnoreRuleSet> { FixedExclusionRules };
+        foreach (var file in files.Where(static file => Path.GetFileName(file.RelativePath) == ".gitignore")
+                     .OrderBy(static file => file.RelativePath.Count(character => character == '/')))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AddRules(rules, file.FullPath, Path.GetDirectoryName(file.RelativePath)?.Replace(Path.DirectorySeparatorChar, '/') ?? string.Empty);
+        }
+        using var evaluator = new IgnoreMatcher(rules).CreateEvaluator();
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsIgnored(evaluator, file.RelativePath, false)) yield return file;
+        }
     }
 
     private IEnumerable<ProjectTreeFile> Walk(string root, FileTreeWalkOptions options)
@@ -176,7 +204,7 @@ public sealed class ProjectFileTree
     // The rules that apply inside a folder: those of its work tree, or of the project folder outside one.
     private IgnoreScope OpenScope(string root, string directory)
     {
-        var repository = FindRepository(directory);
+        var repository = ProfileFile.IsRemote(root) ? null : FindRepository(directory);
         var scopeRoot = repository?.Root ?? root;
         var prefix = PathComparer.Equals(scopeRoot, directory) ? string.Empty
             : Path.GetRelativePath(scopeRoot, directory).Replace('\\', '/').Trim('/');
@@ -201,12 +229,11 @@ public sealed class ProjectFileTree
     // Adds the rules of an ignore file, parsed once for each content it has had.
     private void AddRules(List<IgnoreRuleSet> ruleSets, string path, string baseDirectory)
     {
-        FileInfo file;
         try
         {
-            file = new FileInfo(path);
             // Git does not read an ignore file through a link.
-            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            if (ProfileDocuments.For(Path.GetDirectoryName(path)!) is { } owner && ProfileDocuments.For(path) != owner) return;
+            if (ProfileFile.Stat(path) is not { } file || !ProfileFile.IsRemote(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
             var key = $"{baseDirectory}\n{path}";
             lock (_gate)
             {
@@ -217,7 +244,7 @@ public sealed class ProjectFileTree
                 }
             }
 
-            var rules = IgnoreRuleSet.ParseGitIgnore(File.ReadAllText(path), baseDirectory: baseDirectory, sourcePath: path);
+            var rules = IgnoreRuleSet.ParseGitIgnore(ProfileFile.ReadAllText(path), baseDirectory: baseDirectory, sourcePath: path);
             lock (_gate) _rules[key] = new(file.LastWriteTimeUtc, file.Length, rules);
             ruleSets.Add(rules);
         }

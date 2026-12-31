@@ -1,5 +1,6 @@
 using CodeAlta.Artifacts;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 
@@ -183,7 +184,7 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
         {
             var target = ArtifactPath.Combine(stage, file);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(ArtifactPath.Combine(request.Folder, file), target);
+            ProfileFile.Copy(ArtifactPath.Combine(request.Folder, file), target);
         }
 
         if (IsWhatWasJudged(request, stage)) return null;

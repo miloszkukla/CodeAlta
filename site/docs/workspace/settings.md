@@ -215,28 +215,36 @@ The switch in its header goes from **CodeAlta profile** to **Disk usage**: your 
 
 ### Store a profile in RavenDB
 
-CodeAlta uses the file system by default. To use RavenDB, create a private database and grant the client read and write access. Only people you trust to run code on your machine should have write access. A profile can include plugins, agent instructions, MCP connections, private prompts and tool output.
-
-Close the apps using the profile. Set these environment variables for every host that opens it. For example, to use a local test database with a separate Desktop profile on Linux or macOS, run
+To use RavenDB as primary storage, create a private database and grant the client read and write access.
+Set these environment variables before starting CodeAlta Desktop, TUI, CLI or Node. This example uses a
+local development server.
 
 ```sh
 export CODEALTA_STORAGE=RavenDB
 export CODEALTA_RAVENDB_URL=http://127.0.0.1:8080
 export CODEALTA_RAVENDB_DATABASE=CodeAlta
 export CODEALTA_RAVENDB_PROFILE=personal
-alta --profile "$HOME/alta-personal"
 ```
 
-- **Server connection.** Use HTTPS outside loopback. Set `CODEALTA_RAVENDB_CERTIFICATE` to the client PFX file and, if needed, `CODEALTA_RAVENDB_CERTIFICATE_PASSWORD_FILE` to a file containing its password. Protect both files and keep them outside the profile. The connection uses the system network settings before the profile proxy can load.
-- **Profile name.** Choose a distinct name per profile. Leaving it unset derives the name from the absolute profile path. Desktop, TUI, CLI and Node share the same selection. For CodeAlta Server, use `CODEALTA_SERVER_STORAGE=RavenDB` with its own database. Keep the server's local keys to recover its sealed data.
-- **Projects.** To include project settings, tasks, plans, artifacts and plugin data under a project's `.alta`, set `CODEALTA_RAVENDB_PROJECTS` to the absolute project directories separated by `:` on Linux and macOS or `;` on Windows. Each has a separate document keyed by its absolute path. Source files and worktrees stay local.
-- **Local files.** CodeAlta needs space for a working copy and temporary changes. Machine keys, provider sign-ins, the local secret store, browser profiles, process locks, logs, caches and installed tools stay local. Settings, plugin data and journals can still contain secrets.
+- **Server** uses a separate namespace and switch. Set `CODEALTA_SERVER_STORAGE=RavenDB` in its environment, with the same connection variables.
+- **Connection** accepts HTTPS or HTTP on loopback. For mutual TLS, set `CODEALTA_RAVENDB_CERTIFICATE` to a PKCS#12 client certificate file and, if needed, `CODEALTA_RAVENDB_CERTIFICATE_PASSWORD_FILE` to a protected file containing its password.
+- **Profile** identifies the same data across restarts. If omitted, it derives from the absolute profile path. Keep independent profiles and servers under separate names. The database contains sensitive prompts, settings and attachments. Use a trusted database and restrict access.
+- **Project settings** stay with the checkout by default. To store the supported `.alta` catalogs, tasks, plans and settings in RavenDB, set `CODEALTA_RAVENDB_PROJECTS` to the absolute paths of existing project directories, separated by `:` on Linux and macOS or `;` on Windows. The absolute path identifies the project. Source files and worktrees stay on disk.
 
-On first use an empty RavenDB profile takes the existing local data. To restore an existing RavenDB profile, start with an empty directory and the same profile name. Use one working directory at a time. If two copies diverge, keep both and reconcile changes in a fresh restore. CodeAlta never merges competing copies automatically.
+Each save writes directly to RavenDB. A new namespace starts empty. Existing local profiles and older
+checkpoint backups are **not imported**. Leave the switch unset or choose `FileSystem` to use local
+storage. Switching providers leaves the other provider's data in place. If RavenDB is unavailable,
+CodeAlta reports a storage error. There is no background copy or offline fallback.
 
-CodeAlta saves changes every 30 seconds and on normal shutdown. If a save fails, keep the working directory including `.codealta-storage` and retry after fixing the connection. A crash can leave recent changes only in the working directory. To switch back, close the apps and set the storage provider to `FileSystem`. The current files stay in place.
+Settings, catalogs, journals, managed attachments, artifacts and application database records live in
+RavenDB. Machine-specific state such as credentials, encryption keys, device authorizations, owner update
+and telemetry overrides, process locks, browser profiles, caches, installed tools and logs stays local.
+Keep a server's local keys with its deployment. A shared profile name does not coordinate OS locks
+between machines.
 
-For history, enable **Revisions** for the `CodeAltaProfiles` collection in RavenDB Studio. Keep a minimum revision age so a batch that updates several attachments cannot immediately displace the previous complete version. Choose the latest entry for the desired `Revision` value when restoring a version. Retained revisions can keep deleted content and attachments until their retention period expires.
+To keep history, enable **Revisions** for the relevant collections in RavenDB Studio and choose retention
+limits. Revisions can retain deleted content and attachment bytes. For the application database, restore
+the schema and rows together from a consistent database backup.
 
 ## Network proxy
 

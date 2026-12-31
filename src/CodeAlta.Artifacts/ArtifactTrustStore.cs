@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -298,7 +299,7 @@ public sealed class ArtifactTrustStore
     // Reads the records, changes them and writes them back, under the lock file: whoever else changes the file waits.
     private async ValueTask<bool> ChangeAsync(Func<List<ArtifactTrustRecord>, List<ArtifactAnalysisRecord>, bool> change, CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
         await using var held = await LockFile.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
         // A file that is there and cannot be opened is not written over: the failure goes to the caller.
         var file = Read(out var damaged, forChange: true);
@@ -308,7 +309,7 @@ public sealed class ArtifactTrustStore
         var analyses = file.Analyses.ToList();
         if (!change(records, analyses)) return false;
         // What is not a record is kept beside the new one: a person can still read what it held.
-        if (damaged) File.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
+        if (damaged) ProfileFile.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
         var content = JsonSerializer.SerializeToUtf8Bytes(file with { SchemaVersion = CurrentSchemaVersion, Trusted = records, Analyses = analyses }, ArtifactTrustJsonContext.Default.ArtifactTrustFile);
         await SafeFile.WriteAllBytesAsync(_path, content, cancellationToken).ConfigureAwait(false);
         return true;

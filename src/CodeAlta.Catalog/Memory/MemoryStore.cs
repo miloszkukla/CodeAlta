@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Security;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Memory;
 
@@ -154,7 +155,7 @@ public sealed class MemoryStore
             cancellationToken.ThrowIfCancellationRequested();
             if (!TryGetBucketDirectory(scope, scopeId, bucket, out var dir, out var physicalRoot)) continue;
             var filePath = Path.Combine(dir, normalizedId + ".md");
-            if (!File.Exists(filePath)) continue;
+            if (!ProfileFile.Exists(filePath)) continue;
             var diagnostics = new List<MemoryDiagnostic>();
             var record = TryReadTopicFile(filePath, physicalRoot, scope, scopeId, bucket, knownSecrets, diagnostics);
             if (record is not null)
@@ -266,11 +267,11 @@ public sealed class MemoryStore
 
         // If updating an existing record, enforce origin protection and optimistic revision check under the scope lock.
         MemoryRecord? existing = null;
-        var targetExistsOnDisk = File.Exists(filePath);
+        var targetExistsOnDisk = ProfileFile.Exists(filePath);
         if (targetExistsOnDisk)
         {
             var diags = new List<MemoryDiagnostic>();
-            existing = TryReadTopicFile(filePath, PhysicalPath.Resolve(scopeDir), request.Scope, scopeId, targetBucket, knownSecrets, diags);
+            existing = TryReadTopicFile(filePath, ResolveDirectory(scopeDir), request.Scope, scopeId, targetBucket, knownSecrets, diags);
             // Non-person callers must NEVER overwrite an existing file whose provenance cannot be verified (quarantined/unreadable).
             if (existing is null && !principal.IsPerson && targetBucket == MemoryBucket.Active)
             {
@@ -278,10 +279,10 @@ public sealed class MemoryStore
                     "Cannot overwrite an existing memory file whose provenance could not be verified.");
             }
         }
-        else if (targetBucket == MemoryBucket.Pending && File.Exists(activeFilePath))
+        else if (targetBucket == MemoryBucket.Pending && ProfileFile.Exists(activeFilePath))
         {
             var diags = new List<MemoryDiagnostic>();
-            existing = TryReadTopicFile(activeFilePath, PhysicalPath.Resolve(scopeDir), request.Scope, scopeId, MemoryBucket.Active, knownSecrets, diags);
+            existing = TryReadTopicFile(activeFilePath, ResolveDirectory(scopeDir), request.Scope, scopeId, MemoryBucket.Active, knownSecrets, diags);
         }
 
         if (existing is not null)
@@ -384,12 +385,12 @@ public sealed class MemoryStore
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
-        if (!File.Exists(existing.FilePath)) return (false, $"Memory '{id}' was already removed.");
+        if (!ProfileFile.Exists(existing.FilePath)) return (false, $"Memory '{id}' was already removed.");
         // Re-verify provenance under the scope lock so a concurrent promotion/edit to User origin cannot be bypassed.
         var knownSecrets = TryReadKnownSecretsForRead(out var secretProbeFailed);
         if (secretProbeFailed && !principal.IsPerson) return (false, "Secret store unavailable.");
         var lockedDiags = new List<MemoryDiagnostic>();
-        var lockedRecord = TryReadTopicFile(existing.FilePath, PhysicalPath.Resolve(scopeDir), existing.Scope, existing.ScopeIdentifier, MemoryBucket.Active, knownSecrets, lockedDiags);
+        var lockedRecord = TryReadTopicFile(existing.FilePath, ResolveDirectory(scopeDir), existing.Scope, existing.ScopeIdentifier, MemoryBucket.Active, knownSecrets, lockedDiags);
         if (lockedRecord is not null)
         {
             var (stillAllowed, lockedRefusal) = principal.AuthorizeDelete(lockedRecord);
@@ -402,7 +403,7 @@ public sealed class MemoryStore
 
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         var trashPath = AllocateTrashPath(trashDir, stamp, existing.Id);
-        File.Move(existing.FilePath, trashPath, overwrite: false);
+        ProfileFile.Move(existing.FilePath, trashPath, overwrite: false);
         _onScopeChanged?.Invoke(existing.ScopeKey);
         return (true, null);
     }
@@ -441,9 +442,9 @@ public sealed class MemoryStore
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var pendingPath = Path.Combine(scopeDir, "pending", id.Trim() + ".md");
-        if (!File.Exists(pendingPath)) return new(false, null, false, "not_found", $"Pending memory '{id}' was not found.");
+        if (!ProfileFile.Exists(pendingPath)) return new(false, null, false, "not_found", $"Pending memory '{id}' was not found.");
 
-        var physicalScopeDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(scopeDir));
+        var physicalScopeDir = Path.TrimEndingDirectorySeparator(ResolveDirectory(scopeDir));
         var diags = new List<MemoryDiagnostic>();
         var pending = TryReadTopicFile(pendingPath, physicalScopeDir, scope, scopeId, MemoryBucket.Pending, knownSecrets, diags);
         if (pending is null)
@@ -496,7 +497,7 @@ public sealed class MemoryStore
         await SafeFile.WritePrivateBytesAsync(activePath, bytes, hideOnWindows: false, cancellationToken).ConfigureAwait(false);
         try
         {
-            if (File.Exists(pendingPath)) File.Delete(pendingPath);
+            if (ProfileFile.Exists(pendingPath)) ProfileFile.Delete(pendingPath);
         }
         catch (IOException)
         {
@@ -529,13 +530,13 @@ public sealed class MemoryStore
         var scopeDir = GetScopeDirectory(scope, scopeId);
         var pendingPath = Path.Combine(scopeDir, "pending", id + ".md");
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
-        if (!Directory.Exists(scopeDir)) return (false, "Pending memory was not found.");
+        if (!ProfileDirectory.Exists(scopeDir)) return (false, "Pending memory was not found.");
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
-        if (!File.Exists(pendingPath)) return (false, $"Pending memory '{id}' was not found.");
-        File.Delete(pendingPath);
+        if (!ProfileFile.Exists(pendingPath)) return (false, $"Pending memory '{id}' was not found.");
+        ProfileFile.Delete(pendingPath);
         return (true, null);
     }
 
@@ -557,16 +558,16 @@ public sealed class MemoryStore
 
         var scopeDir = GetScopeDirectory(scope, scopeId);
         var trashPath = Path.Combine(scopeDir, ".trash", trashFileId.Trim() + ".md");
-        if (!File.Exists(trashPath)) return (false, "Trashed memory was not found.");
+        if (!ProfileFile.Exists(trashPath)) return (false, "Trashed memory was not found.");
 
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
-        if (!File.Exists(trashPath)) return (false, "Trashed memory was not found.");
+        if (!ProfileFile.Exists(trashPath)) return (false, "Trashed memory was not found.");
         var restoredId = GenerateAvailableIdFromStem(restoredBaseId, scopeDir);
         var activePath = Path.Combine(scopeDir, restoredId + ".md");
-        File.Move(trashPath, activePath, overwrite: false);
+        ProfileFile.Move(trashPath, activePath, overwrite: false);
         _onScopeChanged?.Invoke(MemoryTaxonomy.ScopeKey(scope, scopeId));
         return (true, null);
     }
@@ -717,9 +718,9 @@ public sealed class MemoryStore
                 var lockPath = Path.Combine(scopeDir, ".scope.lock");
                 using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
                 await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
-                if (File.Exists(record.FilePath))
+                if (ProfileFile.Exists(record.FilePath))
                 {
-                    File.Delete(record.FilePath);
+                    ProfileFile.Delete(record.FilePath);
                     _onScopeChanged?.Invoke(record.ScopeKey);
                     removed++;
                 }
@@ -975,7 +976,7 @@ public sealed class MemoryStore
         string[] files;
         try
         {
-            files = Directory.GetFiles(dir, "*.md", SearchOption.TopDirectoryOnly);
+            files = ProfileDirectory.GetFiles(dir, "*.md", SearchOption.TopDirectoryOnly);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
         {
@@ -1006,7 +1007,7 @@ public sealed class MemoryStore
         try
         {
             var info = new FileInfo(filePath);
-            if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            if (!ProfileFile.IsRemote(info.FullName) && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)))
             {
                 diagnostics.Add(new("symlink_rejected", $"Skipped symbolic link '{info.Name}'.", filePath));
                 return null;
@@ -1028,9 +1029,9 @@ public sealed class MemoryStore
 
             // Single-open handle-verified bounded read (no pathname TOCTOU, no unbounded read).
             byte[] bytes;
-            using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var stream = ProfileFile.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
             {
-                var openedPhysical = PhysicalPath.PathOf(stream.SafeFileHandle) ?? PhysicalPath.Resolve(info.FullName);
+                var openedPhysical = stream is FileStream local ? PhysicalPath.PathOf(local.SafeFileHandle) ?? PhysicalPath.Resolve(info.FullName) : info.FullName;
                 if (string.IsNullOrWhiteSpace(openedPhysical) || !IsPathInside(Path.TrimEndingDirectorySeparator(openedPhysical), physicalScopeRoot))
                 {
                     diagnostics.Add(new("path_escape", $"Skipped memory file escaping scope folder: '{info.Name}'.", filePath));
@@ -1081,10 +1082,10 @@ public sealed class MemoryStore
             }
 
             var origin = frontmatter.TryGetValue("origin", out var originStr) ? MemoryTaxonomy.ParseOrigin(originStr) : MemoryOrigin.Agent;
+            var modified = new DateTimeOffset(ProfileFile.GetLastWriteTimeUtc(filePath), TimeSpan.Zero);
             var created = frontmatter.TryGetValue("created", out var createdStr) && DateTimeOffset.TryParse(createdStr, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedCreated)
                 ? parsedCreated.ToUniversalTime()
-                : new DateTimeOffset(info.CreationTimeUtc, TimeSpan.Zero);
-            var modified = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
+                : ProfileFile.IsRemote(filePath) ? modified : new DateTimeOffset(info.CreationTimeUtc, TimeSpan.Zero);
             var sessions = ParseSessionList(frontmatter.TryGetValue("source_sessions", out var sessionsStr) ? sessionsStr : null);
             frontmatter.TryGetValue("promoted_to", out var promotedTo);
             var reviewTier = bucket == MemoryBucket.Pending
@@ -1135,20 +1136,20 @@ public sealed class MemoryStore
     public IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string ScopeKey, string Directory)> EnumerateExistingScopes()
     {
         var scopes = new List<(MemoryScope, string?, string, string)>();
-        if (!Directory.Exists(_memoryRoot)) return scopes;
+        if (!ProfileDirectory.Exists(_memoryRoot)) return scopes;
         try
         {
             if (new DirectoryInfo(_memoryRoot).LinkTarget is not null) return scopes;
             var userDir = Path.Combine(_memoryRoot, "user");
-            if (Directory.Exists(userDir) && new DirectoryInfo(userDir).LinkTarget is null)
+            if (ProfileDirectory.Exists(userDir) && new DirectoryInfo(userDir).LinkTarget is null)
             {
                 scopes.Add((MemoryScope.User, null, MemoryTaxonomy.ScopeKey(MemoryScope.User, null), userDir));
             }
 
             var spacesRoot = Path.Combine(_memoryRoot, "spaces");
-            if (Directory.Exists(spacesRoot) && new DirectoryInfo(spacesRoot).LinkTarget is null)
+            if (ProfileDirectory.Exists(spacesRoot) && new DirectoryInfo(spacesRoot).LinkTarget is null)
             {
-                foreach (var dir in Directory.EnumerateDirectories(spacesRoot).Order(StringComparer.Ordinal))
+                foreach (var dir in ProfileDirectory.EnumerateDirectories(spacesRoot).Order(StringComparer.Ordinal))
                 {
                     if (new DirectoryInfo(dir).LinkTarget is not null) continue;
                     var id = Path.GetFileName(dir);
@@ -1160,9 +1161,9 @@ public sealed class MemoryStore
             }
 
             var projectsRoot = Path.Combine(_memoryRoot, "projects");
-            if (Directory.Exists(projectsRoot) && new DirectoryInfo(projectsRoot).LinkTarget is null)
+            if (ProfileDirectory.Exists(projectsRoot) && new DirectoryInfo(projectsRoot).LinkTarget is null)
             {
-                foreach (var dir in Directory.EnumerateDirectories(projectsRoot).Order(StringComparer.Ordinal))
+                foreach (var dir in ProfileDirectory.EnumerateDirectories(projectsRoot).Order(StringComparer.Ordinal))
                 {
                     if (new DirectoryInfo(dir).LinkTarget is not null) continue;
                     var key = Path.GetFileName(dir);
@@ -1185,7 +1186,7 @@ public sealed class MemoryStore
         dir = string.Empty;
         physicalRoot = string.Empty;
         var scopeDir = GetScopeDirectory(scope, scopeId);
-        if (!Directory.Exists(scopeDir)) return false;
+        if (!ProfileDirectory.Exists(scopeDir)) return false;
         try
         {
             if (new DirectoryInfo(_memoryRoot).LinkTarget is not null || new DirectoryInfo(scopeDir).LinkTarget is not null)
@@ -1193,7 +1194,7 @@ public sealed class MemoryStore
                 return false;
             }
 
-            physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(scopeDir));
+            physicalRoot = Path.TrimEndingDirectorySeparator(ResolveDirectory(scopeDir));
             dir = bucket switch
             {
                 MemoryBucket.Active => scopeDir,
@@ -1202,9 +1203,9 @@ public sealed class MemoryStore
                 _ => scopeDir,
             };
 
-            if (!Directory.Exists(dir)) return false;
+            if (!ProfileDirectory.Exists(dir)) return false;
             if (new DirectoryInfo(dir).LinkTarget is not null) return false;
-            var physicalBucket = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(dir));
+            var physicalBucket = Path.TrimEndingDirectorySeparator(ResolveDirectory(dir));
             return IsPathInside(physicalBucket, physicalRoot);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
@@ -1213,15 +1214,18 @@ public sealed class MemoryStore
         }
     }
 
+    private static string ResolveDirectory(string path)
+        => ProfileFile.IsRemote(path) ? Path.GetFullPath(path) : PhysicalPath.Resolve(path);
+
     private bool EnsureSafeDirectory(string path, out string? error)
     {
         error = null;
         try
         {
-            if (Directory.Exists(_memoryRoot))
+            if (ProfileDirectory.Exists(_memoryRoot))
             {
                 var rootInfo = new DirectoryInfo(_memoryRoot);
-                if (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (!ProfileFile.IsRemote(rootInfo.FullName) && (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 {
                     error = "Memory root cannot be a symbolic link.";
                     return false;
@@ -1237,16 +1241,16 @@ public sealed class MemoryStore
                 return false;
             }
 
-            Directory.CreateDirectory(fullTarget);
+            ProfileDirectory.CreateDirectory(fullTarget);
             var targetInfo = new DirectoryInfo(fullTarget);
-            if (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            if (!ProfileFile.IsRemote(targetInfo.FullName) && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
             {
                 error = "Memory scope folder cannot be a symbolic link.";
                 return false;
             }
 
-            var physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullRoot));
-            var physicalDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullTarget));
+            var physicalRoot = Path.TrimEndingDirectorySeparator(ResolveDirectory(fullRoot));
+            var physicalDir = Path.TrimEndingDirectorySeparator(ResolveDirectory(fullTarget));
             if (!IsPathInside(physicalDir, physicalRoot))
             {
                 error = "Memory folder resolved outside the memory root.";
@@ -1281,13 +1285,13 @@ public sealed class MemoryStore
             }
             else
             {
-                if (!Directory.Exists(_memoryRoot) || !Directory.Exists(scopeDir))
+                if (!ProfileDirectory.Exists(_memoryRoot) || !ProfileDirectory.Exists(scopeDir))
                 {
                     return false;
                 }
 
                 var rootInfo = new DirectoryInfo(_memoryRoot);
-                if (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (!ProfileFile.IsRemote(rootInfo.FullName) && (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 {
                     error = "Memory root cannot be a symbolic link.";
                     return false;
@@ -1301,8 +1305,8 @@ public sealed class MemoryStore
                     return false;
                 }
 
-                var physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullRoot));
-                var physicalCandidate = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullScope));
+                var physicalRoot = Path.TrimEndingDirectorySeparator(ResolveDirectory(fullRoot));
+                var physicalCandidate = Path.TrimEndingDirectorySeparator(ResolveDirectory(fullScope));
                 if (!IsPathInside(physicalCandidate, physicalRoot))
                 {
                     error = "Memory folder resolved outside the memory root.";
@@ -1310,7 +1314,7 @@ public sealed class MemoryStore
                 }
             }
 
-            physicalScopeDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(scopeDir));
+            physicalScopeDir = Path.TrimEndingDirectorySeparator(ResolveDirectory(scopeDir));
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
@@ -1324,21 +1328,21 @@ public sealed class MemoryStore
     {
         try
         {
-            if (File.Exists(filePath))
+            if (ProfileFile.Exists(filePath))
             {
                 var info = new FileInfo(filePath);
-                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (!ProfileFile.IsRemote(info.FullName) && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 {
                     return false;
                 }
 
-                var physicalFile = PhysicalPath.Resolve(filePath);
+                var physicalFile = ProfileFile.IsRemote(filePath) ? info.FullName : PhysicalPath.Resolve(filePath);
                 return IsPathInside(physicalFile, physicalScopeDir);
             }
 
             var parent = Path.GetDirectoryName(filePath);
-            if (string.IsNullOrWhiteSpace(parent) || !Directory.Exists(parent)) return false;
-            var physicalParent = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(parent));
+            if (string.IsNullOrWhiteSpace(parent) || !ProfileDirectory.Exists(parent)) return false;
+            var physicalParent = Path.TrimEndingDirectorySeparator(ResolveDirectory(parent));
             return IsPathInside(physicalParent, physicalScopeDir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
@@ -1352,10 +1356,10 @@ public sealed class MemoryStore
         var current = fullTarget;
         while (!string.IsNullOrEmpty(current) && !string.Equals(current, fullRoot, PathComparison))
         {
-            if (Directory.Exists(current))
+            if (ProfileDirectory.Exists(current))
             {
                 var info = new DirectoryInfo(current);
-                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (!ProfileFile.IsRemote(info.FullName) && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 {
                     return true;
                 }
@@ -1626,11 +1630,11 @@ public sealed class MemoryStore
     private static string AllocateTrashPath(string trashDir, string stamp, string id)
     {
         var candidate = Path.Combine(trashDir, $"{stamp}-{id}.md");
-        if (!File.Exists(candidate)) return candidate;
+        if (!ProfileFile.Exists(candidate)) return candidate;
         for (var suffix = 1; suffix < 10_000; suffix++)
         {
             candidate = Path.Combine(trashDir, $"{stamp}_{suffix.ToString(CultureInfo.InvariantCulture)}-{id}.md");
-            if (!File.Exists(candidate)) return candidate;
+            if (!ProfileFile.Exists(candidate)) return candidate;
         }
 
         Span<byte> fallback = stackalloc byte[3];
@@ -1701,7 +1705,7 @@ public sealed class MemoryStore
     }
 
     private static bool IdExistsInScope(string id, string scopeDir, string pendingDir)
-        => File.Exists(Path.Combine(scopeDir, id + ".md")) || File.Exists(Path.Combine(pendingDir, id + ".md"));
+        => ProfileFile.Exists(Path.Combine(scopeDir, id + ".md")) || ProfileFile.Exists(Path.Combine(pendingDir, id + ".md"));
 
     private static (int Count, long TotalBytes) MeasureBucket(string dir)
     {
@@ -1709,10 +1713,10 @@ public sealed class MemoryStore
         long total = 0;
         try
         {
-            foreach (var file in Directory.EnumerateFiles(dir, "*.md", SearchOption.TopDirectoryOnly))
+            foreach (var file in ProfileDirectory.EnumerateFiles(dir, "*.md", SearchOption.TopDirectoryOnly))
             {
                 count++;
-                total += new FileInfo(file).Length;
+                total += ProfileFile.Length(file);
             }
         }
         catch (IOException)

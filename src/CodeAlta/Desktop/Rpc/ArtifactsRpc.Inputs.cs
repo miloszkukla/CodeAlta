@@ -10,6 +10,7 @@ using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -33,12 +34,12 @@ internal sealed partial class ArtifactsService
         try
         {
             var full = ArtifactPath.Combine(view.Folder, "generated/board.json");
-            var info = new FileInfo(full);
+            var info = ArtifactEntry.File(full);
             if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
                 return new("not_found");
             if (info.Length is <= 0 or > MaximumBoardJsonBytes)
                 return new("invalid");
-            var text = File.ReadAllText(full, Encoding.UTF8);
+            var text = ProfileFile.ReadAllText(full, Encoding.UTF8);
             using var doc = JsonDocument.Parse(text);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return new("invalid");
             return new("ok", text);
@@ -379,12 +380,12 @@ internal sealed partial class ArtifactsService
                 // Validate and read assets/catalog.json BEFORE writing any files so malformed JSON never leaves an orphaned binary.
                 var catalogPath = ArtifactPath.Combine(lockedFolder, "assets/catalog.json");
                 JsonObject catalogRoot;
-                if (File.Exists(catalogPath))
+                if (ProfileFile.Exists(catalogPath))
                 {
-                    var existingInfo = new FileInfo(catalogPath);
+                    var existingInfo = ArtifactEntry.File(catalogPath);
                     if (existingInfo.LinkTarget is not null || (existingInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                         throw new InvalidDataException("assets/catalog.json must not be a symbolic link.");
-                    var parsedNode = JsonNode.Parse(await File.ReadAllTextAsync(catalogPath, Encoding.UTF8, ct).ConfigureAwait(false));
+                    var parsedNode = JsonNode.Parse(await ProfileFile.ReadAllTextAsync(catalogPath, Encoding.UTF8, ct).ConfigureAwait(false));
                     if (parsedNode is not JsonObject obj)
                         throw new InvalidDataException("assets/catalog.json root must be a JSON object.");
                     catalogRoot = obj;
@@ -411,10 +412,10 @@ internal sealed partial class ArtifactsService
                         && ArtifactPath.IsSafe(existingPath))
                     {
                         var existingFull = ArtifactPath.Combine(lockedFolder, existingPath);
-                        var existingInfo = new FileInfo(existingFull);
+                        var existingInfo = ArtifactEntry.File(existingFull);
                         if (!existingInfo.Exists || existingInfo.LinkTarget is not null || (existingInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                             continue;
-                        var existingBytes = await File.ReadAllBytesAsync(existingFull, ct).ConfigureAwait(false);
+                        var existingBytes = await ProfileFile.ReadAllBytesAsync(existingFull, ct).ConfigureAwait(false);
                         if (string.Equals(Convert.ToHexStringLower(SHA256.HashData(existingBytes)), sha256, StringComparison.OrdinalIgnoreCase))
                         {
                             finalRelPath = existingPath;
@@ -439,7 +440,7 @@ internal sealed partial class ArtifactsService
                         throw new InvalidDataException($"Collision-safe asset path `{candidate}` is not allowed.");
 
                     var candidateFull = ArtifactPath.Combine(lockedFolder, candidate);
-                    var candidateInfo = new FileInfo(candidateFull);
+                    var candidateInfo = ArtifactEntry.File(candidateFull);
                     if (!candidateInfo.Exists)
                     {
                         chosenRelPath = candidate;
@@ -449,7 +450,7 @@ internal sealed partial class ArtifactsService
                     if (candidateInfo.LinkTarget is not null || (candidateInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                         continue;
 
-                    var diskBytes = await File.ReadAllBytesAsync(candidateFull, ct).ConfigureAwait(false);
+                    var diskBytes = await ProfileFile.ReadAllBytesAsync(candidateFull, ct).ConfigureAwait(false);
                     var diskHash = Convert.ToHexStringLower(SHA256.HashData(diskBytes));
                     if (string.Equals(diskHash, sha256, StringComparison.OrdinalIgnoreCase))
                     {
@@ -498,8 +499,8 @@ internal sealed partial class ArtifactsService
         try
         {
             var basePath = ArtifactPath.Combine(folder, "tokens/base.tokens.json");
-            if (!File.Exists(basePath)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(basePath));
+            if (!ProfileFile.Exists(basePath)) return null;
+            using var doc = JsonDocument.Parse(ProfileFile.ReadAllBytes(basePath));
             if (!doc.RootElement.TryGetProperty("color", out var colorObj) || colorObj.ValueKind != JsonValueKind.Object) return null;
             var swatches = new List<string>(5);
             foreach (var key in new[] { "surface", "ink", "accent", "secondary", "danger" })

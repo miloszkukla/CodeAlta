@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugins;
 
@@ -157,7 +158,9 @@ internal sealed class ExternalPluginFile<T>(string path, FilePathLocks locks, Js
     internal T? Read()
     {
         ExternalPluginPaths.Check(path);
-        using var stream = StagedFileReplacement.OpenReplacedFile(path);
+        using var stream = ProfileFile.IsRemote(path)
+            ? (ProfileFile.Exists(path) ? ProfileFile.Open(path, FileMode.Open, FileAccess.Read) : null)
+            : StagedFileReplacement.OpenReplacedFile(path);
         if (stream is null) return null;
         if (stream.Length > MaxBytes) throw Damaged();
         try

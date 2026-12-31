@@ -4,6 +4,7 @@ using System.Security.AccessControl;
 using System.Text;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -54,6 +55,12 @@ public sealed class TextFileCodec
         var path = Path.GetFullPath(fullPath); // Never follow the final link to another create target.
         var bytes = new UTF8Encoding(false, true).GetBytes(text);
         using var held = await _saveLocks.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
+        if (ProfileFile.IsRemote(path))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ProfileFile.TryCreate(path, bytes);
+        }
+
         string? stagingPath = null;
         try
         {
@@ -179,11 +186,11 @@ public sealed class TextFileCodec
     public async Task<TextFileSnapshot> LoadAsync(string fullPath, CancellationToken cancellationToken)
     {
         var path = ResolveFileLink(fullPath);
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        var bytes = await ProfileFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
         var (encoding, bomLength) = DetectEncoding(bytes);
         cancellationToken.ThrowIfCancellationRequested();
         var text = encoding.GetString(bytes, bomLength, bytes.Length - bomLength);
-        return new TextFileSnapshot(text, encoding, bomLength != 0, File.GetLastWriteTimeUtc(path), TextFileRevision.FromBytes(bytes));
+        return new TextFileSnapshot(text, encoding, bomLength != 0, ProfileFile.GetLastWriteTimeUtc(path), TextFileRevision.FromBytes(bytes));
     }
 
     /// <summary>Reads raw-byte content identity, returning missing only for an absent file or directory.</summary>
@@ -245,6 +252,14 @@ public sealed class TextFileCodec
         var revision = TextFileRevision.FromBytes(bytes);
 
         using var held = await _saveLocks.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            var conflict = Commit(documents, path, request.ExpectedRevision, bytes, cancellationToken);
+            if (conflict is not null) return new TextFileSaveResult(null, conflict);
+            var modified = ProfileFile.GetLastWriteTimeUtc(path);
+            return new TextFileSaveResult(new TextFileSnapshot(request.Text, encoding, request.HasByteOrderMark, modified, revision), revision);
+        }
+
         string? stagingPath = null;
         try
         {
@@ -332,6 +347,12 @@ public sealed class TextFileCodec
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         var path = Path.GetFullPath(fullPath);
         using var held = await _saveLocks.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            var conflict = Commit(documents, path, expectedRevision, null, cancellationToken);
+            return new TextFileDeleteResult(conflict is not null, conflict ?? TextFileRevision.Missing);
+        }
+
         var current = await ReadRevisionAsync(path, cancellationToken).ConfigureAwait(false);
         if (current != expectedRevision)
         {
@@ -413,7 +434,7 @@ public sealed class TextFileCodec
             if (!string.IsNullOrWhiteSpace(root))
             {
                 var candidate = Path.GetFullPath(Path.Combine(root, normalized));
-                if (File.Exists(candidate))
+                if (ProfileFile.Exists(candidate))
                 {
                     return candidate;
                 }
@@ -429,15 +450,32 @@ public sealed class TextFileCodec
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var fullPath = Path.GetFullPath(path);
         // Replace the linked file, not the symbolic link itself, matching ordinary file writes.
+        if (ProfileFile.IsRemote(fullPath)) return fullPath;
         var info = new FileInfo(fullPath);
         return info.LinkTarget is null ? fullPath : info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? fullPath;
+    }
+
+    // Match the editor's byte revision, then use the provider version to detect races up to publication.
+    private static TextFileRevision? Commit(IProfileDocuments documents, string path, TextFileRevision expected, byte[]? bytes, CancellationToken token)
+    {
+        static TextFileRevision Revision(ProfileDocument? item)
+            => item is null ? TextFileRevision.Missing : TextFileRevision.FromBytes(item.Content);
+
+        var item = documents.Get(path);
+        var current = Revision(item);
+        if (current != expected) return current;
+        token.ThrowIfCancellationRequested();
+        if (bytes is null && item is null) return null;
+        try { documents.Commit([new(path, bytes, item?.Version ?? "")]); }
+        catch (ProfileConflictException) { return Revision(documents.Get(path)); }
+        return null;
     }
 
     private static async Task<TextFileRevision> ReadRevisionAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
-            return TextFileRevision.FromBytes(await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
+            return TextFileRevision.FromBytes(await ProfileFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
         }
         catch (FileNotFoundException)
         {

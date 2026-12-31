@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -253,14 +254,14 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             yield break;
         }
 
-        if (!Directory.Exists(_layout.SessionsRootPath))
+        if (!ProfileDirectory.Exists(_layout.SessionsRootPath))
         {
             yield break;
         }
 
-        var sessionFiles = Directory
+        var sessionFiles = ProfileDirectory
             .EnumerateFiles(_layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories)
-            .OrderByDescending(static sessionFile => File.GetLastWriteTimeUtc(sessionFile))
+            .OrderByDescending(static sessionFile => ProfileFile.GetLastWriteTimeUtc(sessionFile))
             .ThenByDescending(static sessionFile => sessionFile, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -337,7 +338,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     public async Task<bool> ProjectJournalAsync(string sessionFile, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFile);
-        if (_projectionCache is null || !File.Exists(sessionFile)) return false;
+        if (_projectionCache is null || !ProfileFile.Exists(sessionFile)) return false;
         var projection = await ProjectSessionFileForCacheAsync(sessionFile, cancellationToken).ConfigureAwait(false);
         if (projection is null) return false;
         await _projectionCache.UpsertSessionAsync(projection, cancellationToken).ConfigureAwait(false);
@@ -364,7 +365,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFile);
-        if (_projectionCache is null || !File.Exists(sessionFile)) return null;
+        if (_projectionCache is null || !ProfileFile.Exists(sessionFile)) return null;
         var firstLine = await TryReadFirstLineAsync(sessionFile, cancellationToken).ConfigureAwait(false);
         var projection = await ProjectSessionFileForCacheAsync(sessionFile, cancellationToken).ConfigureAwait(false);
         if (projection is null) return null;
@@ -693,10 +694,10 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     }
 
     // Disable managed read-ahead so the stream requests respect the page-plus-probe byte budget.
-    private static Task<FileStream> OpenHistoryReadStreamAsync(string path, CancellationToken cancellationToken)
+    private static Task<Stream> OpenHistoryReadStreamAsync(string path, CancellationToken cancellationToken)
         => AgentSessionJournalFile.RetryFileOperationAsync(
-            () => Task.FromResult(new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, useAsync: true)),
+            () => Task.FromResult(ProfileFile.Open(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, options: FileOptions.Asynchronous)),
             ReadRetryTime, cancellationToken);
 
     /// <inheritdoc />
@@ -937,7 +938,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         CancellationToken cancellationToken = default)
     {
         var sessionFile = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (sessionFile is null || !File.Exists(sessionFile))
+        if (sessionFile is null || !ProfileFile.Exists(sessionFile))
         {
             await RemoveCacheAsync(sessionId, cancellationToken).ConfigureAwait(false);
             await RemoveIndexAsync(sessionFile ?? sessionId, cancellationToken).ConfigureAwait(false);
@@ -955,13 +956,13 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
                 sessionFile,
                 () =>
                 {
-                    if (!File.Exists(sessionFile))
+                    if (!ProfileFile.Exists(sessionFile))
                     {
                         return Task.CompletedTask;
                     }
 
                     if (!IsOwnJournalPath(sessionFile)) return Task.CompletedTask;
-                    File.Delete(sessionFile);
+                    ProfileFile.Delete(sessionFile);
                     _sessionFiles.TryRemove(sessionId, out _);
                     InvalidateMetadataProjectionCache(sessionFile);
                     _journalFile.ForgetLatestNotes(sessionFile);
@@ -988,7 +989,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
         var sessionFile = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (sessionFile is null || !File.Exists(sessionFile))
+        if (sessionFile is null || !ProfileFile.Exists(sessionFile))
         {
             await RemoveCacheAsync(sessionId, cancellationToken).ConfigureAwait(false);
             await RemoveIndexAsync(sessionFile ?? sessionId, cancellationToken).ConfigureAwait(false);
@@ -1000,13 +1001,13 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
                 sessionFile,
                 () =>
                 {
-                    if (!File.Exists(sessionFile))
+                    if (!ProfileFile.Exists(sessionFile))
                     {
                         return Task.CompletedTask;
                     }
 
                     if (!IsOwnJournalPath(sessionFile)) return Task.CompletedTask;
-                    File.Delete(sessionFile);
+                    ProfileFile.Delete(sessionFile);
                     _sessionFiles.TryRemove(sessionId, out _);
                     InvalidateMetadataProjectionCache(sessionFile);
                     _journalFile.ForgetLatestNotes(sessionFile);
@@ -1070,7 +1071,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
-        if (_sessionFiles.TryGetValue(sessionId, out var cachedPath) && File.Exists(cachedPath))
+        if (_sessionFiles.TryGetValue(sessionId, out var cachedPath) && ProfileFile.Exists(cachedPath))
         {
             return cachedPath;
         }
@@ -1080,19 +1081,19 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             var cachedProjection = await _projectionCache
                 .GetSessionAsync(sessionId, CreateCacheProjectionContext(), cancellationToken)
                 .ConfigureAwait(false);
-            if (cachedProjection is not null && File.Exists(cachedProjection.JournalPath))
+            if (cachedProjection is not null && ProfileFile.Exists(cachedProjection.JournalPath))
             {
                 _sessionFiles[sessionId] = cachedProjection.JournalPath;
                 return cachedProjection.JournalPath;
             }
         }
 
-        if (!Directory.Exists(_layout.SessionsRootPath))
+        if (!ProfileDirectory.Exists(_layout.SessionsRootPath))
         {
             return null;
         }
 
-        foreach (var sessionFile in Directory.EnumerateFiles(_layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories))
+        foreach (var sessionFile in ProfileDirectory.EnumerateFiles(_layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -1137,7 +1138,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     {
         var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (path is null) return null;
-        try { return new FileInfo(path).Length; }
+        try { return ProfileFile.Length(path); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
@@ -1255,7 +1256,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         }
 
         var sessionFile = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (sessionFile is null || !File.Exists(sessionFile))
+        if (sessionFile is null || !ProfileFile.Exists(sessionFile))
         {
             return null;
         }
@@ -1353,7 +1354,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         string sessionFile,
         CancellationToken cancellationToken)
     {
-        var length = new FileInfo(sessionFile).Length;
+        var length = ProfileFile.Length(sessionFile);
         if (length <= 0)
         {
             return [];
@@ -1775,7 +1776,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     {
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(path)) Directory.CreateDirectory(directory);
         await SeedMetadataProjectionFromCacheAsync(path, cancellationToken).ConfigureAwait(false);
         await TrustIndexedEndAsync(path, cancellationToken).ConfigureAwait(false);
 
@@ -1794,25 +1795,25 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         return result;
     }
 
-    private static Task<FileStream> OpenReadStreamAsync(string path, CancellationToken cancellationToken)
+    private static Task<Stream> OpenReadStreamAsync(string path, CancellationToken cancellationToken)
         => OpenReadStreamAsync(path, ReadRetryTime, cancellationToken);
 
-    private static Task<FileStream> OpenReadStreamAsync(string path, TimeSpan? maxRetryTime, CancellationToken cancellationToken)
+    private static Task<Stream> OpenReadStreamAsync(string path, TimeSpan? maxRetryTime, CancellationToken cancellationToken)
         => AgentSessionJournalFile.RetryFileOperationAsync(
-            () => Task.FromResult(new FileStream(
+            () => Task.FromResult(ProfileFile.Open(
                 path,
                 FileMode.Open,
                 FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete,
                 bufferSize: 4096,
-                useAsync: true)),
+                options: FileOptions.Asynchronous)),
             maxRetryTime,
             cancellationToken);
 
     private static FileStamp? GetFileStamp(string path)
     {
-        var fileInfo = new FileInfo(path);
-        return fileInfo.Exists
+        var fileInfo = ProfileFile.Stat(path);
+        return fileInfo is not null
             ? new FileStamp(fileInfo.LastWriteTimeUtc, fileInfo.Length)
             : null;
     }
@@ -1903,6 +1904,9 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         if (relative is "." or ".." || Path.IsPathRooted(relative) || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             return false;
 
+        if (ProfileDocuments.For(root) is { } documents)
+            return ProfileDocuments.For(full) == documents;
+
         // A state root can be reached through a different spelling (including macOS's /var). But no link at or
         // below the sessions root is a journal we own, even if its target happens to have the same file name.
         var expectedRoot = Path.Combine(PhysicalPath.Resolve(Path.GetDirectoryName(root)!), Path.GetFileName(root));
@@ -1912,15 +1916,16 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
 
     private void DeleteEmptySessionDirectories(string? directory)
     {
+        if (ProfileFile.IsRemote(_layout.SessionsRootPath)) return; // Directories are implicit.
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var sessionsRoot = Path.GetFullPath(_layout.SessionsRootPath) + Path.DirectorySeparatorChar;
         while (directory is not null && Path.GetFullPath(directory).StartsWith(sessionsRoot, comparison))
         {
             try
             {
-                if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
-                    || Directory.EnumerateFileSystemEntries(directory).Any()) return;
-                Directory.Delete(directory);
+                if (!ProfileDirectory.Exists(directory) || (ProfileFile.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
+                    || ProfileDirectory.EnumerateFileSystemEntries(directory).Any()) return;
+                ProfileDirectory.Delete(directory);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return; }
 

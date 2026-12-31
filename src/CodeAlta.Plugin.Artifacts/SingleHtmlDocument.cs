@@ -5,6 +5,7 @@ using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
 using CodeAlta.Artifacts.Export;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Artifacts;
 
@@ -416,7 +417,7 @@ internal static class SingleHtmlDocument
                     : ArtifactContent.Resolve(folder, path) is { } named && string.Equals(named.Path, path, StringComparison.Ordinal) ? named : null;
                 // (A folder is not the page it holds: a file is the one that was named, or none.)
                 // What cannot fit in what is left of the document is not read at all.
-                if (file is not null && counted && new FileInfo(file.FullPath) is { Exists: true, Length: var length } && length > budget - _written)
+                if (file is not null && counted && ProfileFile.Stat(file.FullPath) is { Length: var length } && length > budget - _written)
                 {
                     Problem("export.tooLarge", "A file of the page is more than a document holds: it is left out.", path);
                     return null;

@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -334,12 +335,12 @@ public sealed partial class ArtifactFontService : IDisposable
         {
             var catalogPath = ArtifactPath.Combine(lockedFolder, "assets/catalog.json");
             JsonObject catalogRoot;
-            if (File.Exists(catalogPath))
+            if (ProfileFile.Exists(catalogPath))
             {
-                var existingInfo = new FileInfo(catalogPath);
+                var existingInfo = ArtifactEntry.File(catalogPath);
                 if (existingInfo.LinkTarget is not null || (existingInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("assets/catalog.json must not be a symbolic link.");
-                var parsed = JsonNode.Parse(await File.ReadAllTextAsync(catalogPath, Utf8, ct).ConfigureAwait(false));
+                var parsed = JsonNode.Parse(await ProfileFile.ReadAllTextAsync(catalogPath, Utf8, ct).ConfigureAwait(false));
                 if (parsed is not JsonObject obj)
                     throw new InvalidDataException("assets/catalog.json root must be a JSON object.");
                 catalogRoot = obj;
@@ -660,7 +661,7 @@ public sealed partial class ArtifactFontService : IDisposable
         try
         {
             var dir = Path.GetDirectoryName(cachedPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir)) ProfileDirectory.CreateDirectory(dir);
             SafeFile.WriteAllBytes(cachedPath, bytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -721,10 +722,10 @@ public sealed partial class ArtifactFontService : IDisposable
         try
         {
             var full = ArtifactPath.Combine(lockedFolder, relPath);
-            var fi = new FileInfo(full);
+            var fi = ArtifactEntry.File(full);
             if (!fi.Exists || fi.LinkTarget is not null || (fi.Attributes & FileAttributes.ReparsePoint) != 0 || fi.Length is 0 or > MaximumFontFileBytes)
                 return false;
-            var actual = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(full)));
+            var actual = Convert.ToHexStringLower(SHA256.HashData(ProfileFile.ReadAllBytes(full)));
             return string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -765,10 +766,10 @@ public sealed partial class ArtifactFontService : IDisposable
         bytes = [];
         try
         {
-            var info = new FileInfo(path);
+            var info = ArtifactEntry.File(path);
             if (!info.Exists || info.LinkTarget is not null || info.Length is 0 or > MaximumFontFileBytes || info.Length > maxBytes)
                 return false;
-            var raw = File.ReadAllBytes(path);
+            var raw = ProfileFile.ReadAllBytes(path);
             if (!ArtifactFontCss.IsValidFontFileBytes(".woff2", raw))
                 return false;
             bytes = raw;
@@ -786,10 +787,10 @@ public sealed partial class ArtifactFontService : IDisposable
         isFresh = false;
         try
         {
-            var info = new FileInfo(path);
+            var info = ArtifactEntry.File(path);
             if (!info.Exists || info.LinkTarget is not null || info.Length is 0 or > MaximumCatalogResponseBytes)
                 return false;
-            var raw = File.ReadAllBytes(path);
+            var raw = ProfileFile.ReadAllBytes(path);
             entries = JsonSerializer.Deserialize(raw, ArtifactFontJsonContext.Default.ListArtifactFontCatalogEntry);
             if (entries is not { Count: > 0 })
                 return false;
@@ -806,7 +807,7 @@ public sealed partial class ArtifactFontService : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(_cacheRoot);
+            ProfileDirectory.CreateDirectory(_cacheRoot);
             var json = JsonSerializer.SerializeToUtf8Bytes(entries.ToList(), ArtifactFontJsonContext.Default.ListArtifactFontCatalogEntry);
             SafeFile.WriteAllBytes(path, json);
         }

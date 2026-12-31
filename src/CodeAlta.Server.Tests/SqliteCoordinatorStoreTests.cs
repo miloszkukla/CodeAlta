@@ -1,4 +1,7 @@
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Fleet.Update;
+using CodeAlta.Server.Hosting;
 using CodeAlta.Server.Storage;
 using CodeAlta.Server.Storage.Sqlite;
 using Microsoft.Data.Sqlite;
@@ -31,6 +34,43 @@ public sealed class SqliteCoordinatorStoreTests
         var entry = new DeviceListEntryRecord(organization.Id, 1, device.Id, FleetDeviceListOperations.Add, device.Id, "{}", "sig", "hash-1", Start);
         Assert.IsTrue(await store.CreateOrganizationAsync(organization, person, device, entry, Audit("server.setup")));
         return (organization, device);
+    }
+
+    [TestMethod]
+    public async Task DocumentCoordinator_RestartsAndRollsBackUsingOnlyServerDocuments()
+    {
+        using var root = new TempDirectory();
+        var paths = new ServerPaths(root.Path);
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root.Path, documents);
+        var options = new SqliteCoordinatorStoreOptions { DatabasePath = paths.DatabasePath };
+        await using (var store = new SqliteCoordinatorStore(options))
+        {
+            await store.InitializeAsync();
+            Assert.AreEqual(SqliteCoordinatorStore.GetMigrations()[^1].Version, await store.GetSchemaVersionAsync());
+        }
+
+        var backup = ServerUpdates.BackupStopped(paths, UpdateVersion.Parse("99.0.0"));
+        Assert.IsNotNull(backup);
+        Assert.AreEqual(backup, ServerBackups.List(paths).Single().Path);
+        await using (var store = new SqliteCoordinatorStore(options))
+        {
+            await store.InitializeAsync();
+            await SetUpAsync(store);
+        }
+
+        await using (var offline = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions { DatabasePath = paths.DatabasePath, ReadOnly = true }))
+        {
+            await offline.InitializeAsync();
+            Assert.AreEqual("org", (await offline.GetOrganizationAsync())?.Id);
+        }
+
+        ServerUpdates.RestoreBackup(paths, backup);
+        await using var reopened = new SqliteCoordinatorStore(options);
+        await reopened.InitializeAsync();
+        Assert.IsNull(await reopened.GetOrganizationAsync());
+        Assert.IsFalse(File.Exists(paths.DatabasePath));
+        Assert.IsFalse(Directory.Exists(paths.BackupsRoot));
     }
 
     [TestMethod]

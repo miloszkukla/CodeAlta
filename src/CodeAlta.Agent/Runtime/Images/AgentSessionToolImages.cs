@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime.Images;
 
@@ -171,9 +172,9 @@ internal sealed class AgentSessionToolImages
 
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length == 0 || info.Length > _limits.MaximumBytes) return null;
-            var base64 = Convert.ToBase64String(File.ReadAllBytes(path));
+            var info = ProfileFile.Stat(path);
+            if (info is null || info.Length == 0 || info.Length > _limits.MaximumBytes) return null;
+            var base64 = Convert.ToBase64String(ProfileFile.ReadAllBytes(path));
             lock (_gate)
             {
                 _loaded[path] = base64;
@@ -198,18 +199,25 @@ internal sealed class AgentSessionToolImages
         var stem = string.Create(CultureInfo.InvariantCulture, $"{_clock.GetUtcNow():yyyyMMddHHmmssfff}-tool-{SanitizeName(name)}");
         try
         {
-            Directory.CreateDirectory(directory);
+            if (!ProfileFile.IsRemote(directory)) Directory.CreateDirectory(directory);
             for (var attempt = 1; attempt <= 100; attempt++)
             {
                 var path = Path.Combine(directory, attempt == 1
                     ? $"{stem}.{extension}"
                     : string.Create(CultureInfo.InvariantCulture, $"{stem}-{attempt}.{extension}"));
-                FileStream stream;
+                if (ProfileFile.IsRemote(path))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (ProfileFile.TryCreate(path, image.Bytes)) return path;
+                    continue;
+                }
+
+                Stream stream;
                 try
                 {
-                    stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 64 * 1024, useAsync: true);
+                    stream = ProfileFile.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 64 * 1024, options: FileOptions.Asynchronous);
                 }
-                catch (IOException) when (File.Exists(path))
+                catch (IOException) when (ProfileFile.Exists(path))
                 {
                     continue;
                 }
@@ -242,7 +250,7 @@ internal sealed class AgentSessionToolImages
     {
         try
         {
-            File.Delete(path);
+            ProfileFile.Delete(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

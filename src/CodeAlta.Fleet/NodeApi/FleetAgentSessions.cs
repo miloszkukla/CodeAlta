@@ -5,6 +5,7 @@ using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Sandbox;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -287,7 +288,7 @@ public sealed class FleetAgentSessions : IRemoteParentNotifications
     {
         try
         {
-            return File.Exists(path) ? JsonSerializer.Deserialize(File.ReadAllBytes(path), type) : null;
+            return ProfileFile.Exists(path) ? JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), type) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {

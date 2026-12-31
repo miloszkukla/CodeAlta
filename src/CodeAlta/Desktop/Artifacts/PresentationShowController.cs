@@ -80,7 +80,7 @@ internal sealed class PresentationShowController
             if (ArtifactContent.Resolve(view.Folder, rel) is not { } served)
                 continue;
 
-            var fileInfo = new FileInfo(served.FullPath);
+            var fileInfo = ArtifactEntry.File(served.FullPath);
             if (!fileInfo.Exists) continue;
             if (capturedBytes + fileInfo.Length > DesktopArtifactViews.MaximumAudienceShowBytes)
                 throw new InvalidDataException($"Presentation media exceeds the {DesktopArtifactViews.MaximumAudienceShowBytes / (1024 * 1024)} MiB in-memory snapshot budget.");

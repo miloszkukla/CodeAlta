@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.Prompts;
 
@@ -52,7 +53,7 @@ internal sealed class BoundedPromptReferences
                 token.ThrowIfCancellationRequested();
                 if (clock.Elapsed >= _timeBudget || entries >= 4096) { omitted = true; break; }
                 if (!SafeAncestors(current.Path)) { omitted = true; continue; }
-                foreach (var path in Directory.EnumerateFileSystemEntries(current.Path, "*", SearchOption.TopDirectoryOnly))
+                foreach (var path in ProfileDirectory.EnumerateFileSystemEntries(current.Path, "*", SearchOption.TopDirectoryOnly))
                 {
                     token.ThrowIfCancellationRequested();
                     if (++entries > 4096 || clock.Elapsed >= _timeBudget || rows.Count >= 64) { omitted = true; break; }
@@ -147,7 +148,7 @@ internal sealed class BoundedPromptReferences
         {
             var full = Path.Combine(root, Path.Combine(parts));
             if (!SafeAncestors(full)) return false;
-            directory = File.GetAttributes(full).HasFlag(FileAttributes.Directory);
+            directory = ProfileFile.GetAttributes(full).HasFlag(FileAttributes.Directory);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException) { return false; }
@@ -159,7 +160,7 @@ internal sealed class BoundedPromptReferences
         var root = Path.GetPathRoot(path);
         if (OperatingSystem.IsWindows() && (root?.Length != 3 || root[1] != ':')) return false;
         for (var current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
-            if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) return false;
+            if (ProfileFile.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) return false;
         return true;
     }
 }

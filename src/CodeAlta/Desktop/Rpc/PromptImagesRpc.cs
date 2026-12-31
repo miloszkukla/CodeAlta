@@ -1,5 +1,6 @@
 using System.Globalization;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Orchestration.Runtime;
 using NeoAstra.Rpc;
@@ -113,7 +114,8 @@ internal sealed class PromptImagesService
                 attachment.ToolName is { } tool ? HistoryImageProjection.Title(tool, "tool") : null, attachment.Timestamp);
         }
 
-        return new("ok", attachments, list.Truncated, DesktopFileReveal.Available && host?.MachineId is null);
+        var storedRemotely = host is LocalSessionHost local && ProfileFile.IsRemote(local.Host.CatalogOptions.SessionsRoot);
+        return new("ok", attachments, list.Truncated, DesktopFileReveal.Available && host?.MachineId is null && !storedRemotely);
     }
 
     private static PromptAttachmentListResponse Unlisted(string status) => new(status, null, false, false);
@@ -144,6 +146,7 @@ internal sealed class PromptImagesService
         cancellationToken.ThrowIfCancellationRequested();
         return located.Status switch
         {
+            PromptImageReadStatus.Ok when located.Path is { } path && ProfileFile.IsRemote(path) => new("remote"),
             PromptImageReadStatus.Ok when located.Path is { } path => new(RevealFile(path) ? "ok" : "failed"),
             PromptImageReadStatus.MissingSession => new("missing_session"),
             PromptImageReadStatus.MissingRecord => new("missing_record"),

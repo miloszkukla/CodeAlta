@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Markdown;
 
 namespace CodeAlta.Plugin.Slides.Compile;
@@ -30,10 +31,10 @@ public static partial class SlidesHtmlBundler
 
         var fullFolder = Path.GetFullPath(artifactFolder);
         var fullHtmlPath = ArtifactPath.Combine(fullFolder, htmlRelativePath);
-        if (!File.Exists(fullHtmlPath))
+        if (!ProfileFile.Exists(fullHtmlPath))
             throw new FileNotFoundException($"Compiled slide HTML `{htmlRelativePath}` was not found.", fullHtmlPath);
 
-        var html = File.ReadAllText(fullHtmlPath, Encoding.UTF8);
+        var html = ProfileFile.ReadAllText(fullHtmlPath, Encoding.UTF8);
         return BundleHtmlText(fullFolder, htmlRelativePath, html, maxInlineBytes);
     }
 
@@ -110,28 +111,27 @@ public static partial class SlidesHtmlBundler
             if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, resolvedRel, out var diskPath))
             {
                 var candidate = ArtifactPath.Combine(fullFolder, resolvedRel);
-                if (!File.Exists(candidate))
+                if (!ProfileFile.Exists(candidate))
                     problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{resolvedRel}` was not found.", resolvedRel));
                 else
                     problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{resolvedRel}` was refused.", resolvedRel));
                 return "about:blank";
             }
 
-            if (!File.Exists(diskPath))
+            if (!ProfileFile.Exists(diskPath))
             {
                 problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{resolvedRel}` was not found.", resolvedRel));
                 return "about:blank";
             }
 
-            var info = new FileInfo(diskPath);
-            if (totalInlined + info.Length > maxInlineBytes)
+            if (totalInlined + ProfileFile.Length(diskPath) > maxInlineBytes)
             {
                 exceeded = true;
                 problems.Add(new ArtifactProblem("slides.inlineBudgetExceeded", $"Bundled media exceeds the {maxInlineBytes / (1024 * 1024)} MiB single-HTML budget; export as Offline Web Bundle (`slides-web-zip`) instead.", resolvedRel));
                 return rawUrl;
             }
 
-            var bytes = File.ReadAllBytes(diskPath);
+            var bytes = ProfileFile.ReadAllBytes(diskPath);
             totalInlined += bytes.Length;
             var mime = MimeTypeForExtension(Path.GetExtension(diskPath));
             var dataUri = $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
@@ -175,7 +175,7 @@ public static partial class SlidesHtmlBundler
             var href = linkEl.GetAttribute("href");
             if (href is null || !TryResolveHostLibraryFile(href, baseDirRel, out var hostRel, out var diskPath))
                 continue;
-            var cssText = File.ReadAllText(diskPath, Encoding.UTF8);
+            var cssText = ProfileFile.ReadAllText(diskPath, Encoding.UTF8);
             var cssDir = Path.GetDirectoryName(diskPath) ?? string.Empty;
             cssText = CssUrlRegex().Replace(cssText, m =>
             {
@@ -183,9 +183,9 @@ public static partial class SlidesHtmlBundler
                 if (rawFontUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || rawFontUrl.StartsWith('#'))
                     return m.Value;
                 var candidate = Path.GetFullPath(Path.Combine(cssDir, rawFontUrl.Replace('/', Path.DirectorySeparatorChar)));
-                if (File.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDir), StringComparison.OrdinalIgnoreCase))
+                if (ProfileFile.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDir), StringComparison.OrdinalIgnoreCase))
                 {
-                    var fontBytes = File.ReadAllBytes(candidate);
+                    var fontBytes = ProfileFile.ReadAllBytes(candidate);
                     var mime = MimeTypeForExtension(Path.GetExtension(candidate));
                     return $"url(\"data:{mime};base64,{Convert.ToBase64String(fontBytes)}\")";
                 }
@@ -204,7 +204,7 @@ public static partial class SlidesHtmlBundler
             var src = scriptEl.GetAttribute("src");
             if (src is null || !TryResolveHostLibraryFile(src, baseDirRel, out var hostRel, out var diskPath))
                 continue;
-            var jsText = File.ReadAllText(diskPath, Encoding.UTF8);
+            var jsText = ProfileFile.ReadAllText(diskPath, Encoding.UTF8);
             var inlineScript = doc.CreateElement("script");
             inlineScript.SetAttribute("data-host-lib", hostRel);
             inlineScript.TextContent = jsText.Replace("</script", "<\\/script", StringComparison.OrdinalIgnoreCase);
@@ -276,7 +276,7 @@ public static partial class SlidesHtmlBundler
             files[hostRel] = diskPath;
             if (diskPath.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
             {
-                var cssText = File.ReadAllText(diskPath, Encoding.UTF8);
+                var cssText = ProfileFile.ReadAllText(diskPath, Encoding.UTF8);
                 var cssDir = Path.GetDirectoryName(diskPath) ?? string.Empty;
                 var relDir = Path.GetDirectoryName(hostRel.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
                 foreach (Match m in CssUrlRegex().Matches(cssText))
@@ -285,7 +285,7 @@ public static partial class SlidesHtmlBundler
                     if (rawFontUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || rawFontUrl.StartsWith('#'))
                         continue;
                     var candidate = Path.GetFullPath(Path.Combine(cssDir, rawFontUrl.Replace('/', Path.DirectorySeparatorChar)));
-                    if (File.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDir), StringComparison.OrdinalIgnoreCase))
+                    if (ProfileFile.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDir), StringComparison.OrdinalIgnoreCase))
                     {
                         var fontRel = string.IsNullOrEmpty(relDir) ? rawFontUrl : $"{relDir}/{rawFontUrl}";
                         files[fontRel] = candidate;
@@ -303,15 +303,15 @@ public static partial class SlidesHtmlBundler
     private static string? ResolveShippedVendorRoot()
     {
         var shipped = Path.Combine(AppContext.BaseDirectory, "content", "artifact-vendor");
-        if (File.Exists(Path.Combine(shipped, "manifest.json"))) return shipped;
+        if (ProfileFile.Exists(Path.Combine(shipped, "manifest.json"))) return shipped;
         // Fallback for unit-test hosts running out of src/CodeAlta.Tests/bin/... where content/artifact-vendor is not copied.
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
         {
             var candidate = Path.Combine(dir.FullName, "src", "CodeAlta", "frontend", "artifact-vendor");
-            if (File.Exists(Path.Combine(candidate, "manifest.json"))) return candidate;
+            if (ProfileFile.Exists(Path.Combine(candidate, "manifest.json"))) return candidate;
             var sibling = Path.Combine(dir.FullName, "CodeAlta", "frontend", "artifact-vendor");
-            if (File.Exists(Path.Combine(sibling, "manifest.json"))) return sibling;
+            if (ProfileFile.Exists(Path.Combine(sibling, "manifest.json"))) return sibling;
         }
         return null;
     }
@@ -326,7 +326,7 @@ public static partial class SlidesHtmlBundler
         var vendorRoot = ResolveShippedVendorRoot();
         if (vendorRoot is null) return false;
         var subPath = resolved[ArtifactContent.HostLibraryPrefix.Length..];
-        if (ArtifactContent.ResolveHostLibrary(subPath, vendorRoot) is not { } served || !File.Exists(served.FullPath))
+        if (ArtifactContent.ResolveHostLibrary(subPath, vendorRoot) is not { } served || !ProfileFile.Exists(served.FullPath))
             return false;
         artifactRelPath = resolved;
         diskPath = served.FullPath;

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -176,7 +177,7 @@ public sealed partial class FileSystemAgentSessionStore
     // the append. A journal is named by its session.
     private async Task SeedMetadataProjectionFromCacheAsync(string path, CancellationToken cancellationToken)
     {
-        if (_projectionCache is null || _metadataProjectionCache.ContainsKey(Path.GetFullPath(path)) || !File.Exists(path))
+        if (_projectionCache is null || _metadataProjectionCache.ContainsKey(Path.GetFullPath(path)) || !ProfileFile.Exists(path))
         {
             return;
         }

@@ -5,6 +5,6 @@ namespace CodeAlta.Server.Hosting;
 
 internal static class ProfileStorage
 {
-    public static IProfileStorageSession Open(string root, Func<string, string?> getVariable)
-        => ProfileStorageProvider.Select(getVariable, server: true).Open(root);
+    public static IProfileStorageSession Open(string root, Func<string, string?>? getVariable = null)
+        => ProfileStorageProvider.Select(getVariable ?? Environment.GetEnvironmentVariable, server: true).Open(root);
 }

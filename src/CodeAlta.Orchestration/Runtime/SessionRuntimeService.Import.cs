@@ -3,6 +3,7 @@ using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Images;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -296,7 +297,7 @@ public sealed partial class SessionRuntimeService
 
             // The images of the turns are saved beside the journal before it is written; removed again when it is not.
             var attachments = _sessionViewCatalog.JournalStore.GetNewSessionAttachmentDirectory(target);
-            var attachmentsExisted = Directory.Exists(attachments);
+            var attachmentsExisted = ProfileDirectory.Exists(attachments);
             var images = new PromptImageAttachmentStore(_catalogOptions);
             var toolImages = new AgentSessionToolImages(new NewSessionAttachments(attachments), sessionId);
             try
@@ -349,9 +350,9 @@ public sealed partial class SessionRuntimeService
             catch
             {
                 // Nothing names what was saved: the session does not exist.
-                if (!attachmentsExisted && Directory.Exists(attachments))
+                if (!attachmentsExisted && ProfileDirectory.Exists(attachments))
                 {
-                    try { Directory.Delete(attachments, recursive: true); }
+                    try { ProfileDirectory.Delete(attachments, recursive: true); }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
                 }
 

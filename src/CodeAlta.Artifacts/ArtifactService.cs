@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Artifacts;
@@ -337,7 +338,7 @@ public sealed partial class ArtifactService
     {
         var full = FullPath(folder);
         ArtifactFolderChange.Recover(full);
-        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         var manifest = ReadManifest(full);
         var type = manifest.Manifest?.Type is { } typeId ? GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId) : null;
         return new(full, manifest, ArtifactArchive.ContentHash(full, includeReview: true), type);
@@ -370,8 +371,8 @@ public sealed partial class ArtifactService
         }
 
         using var held = await AcquireAllOrderedAsync(lockPaths, cancellationToken).ConfigureAwait(false);
-        var existed = Directory.Exists(folder);
-        if (File.Exists(folder) || (existed && Directory.EnumerateFileSystemEntries(folder).Any())) throw new IOException($"'{request.Folder}' exists and is not empty: an artifact is created in a new folder.");
+        var existed = ProfileDirectory.Exists(folder);
+        if (ProfileFile.Exists(folder) || (existed && ProfileDirectory.EnumerateFileSystemEntries(folder).Any())) throw new IOException($"'{request.Folder}' exists and is not empty: an artifact is created in a new folder.");
         var now = _options.Time.GetUtcNow();
         var manifest = new ArtifactManifest
         {
@@ -392,7 +393,7 @@ public sealed partial class ArtifactService
                 throw new ArgumentException(Reasons("The artifact inputs cannot be bound", invalidWithUses), nameof(request));
         }
 
-        Directory.CreateDirectory(folder);
+        ProfileDirectory.CreateDirectory(folder);
         try
         {
             foreach (var prepared in preparedInputs)
@@ -463,8 +464,8 @@ public sealed partial class ArtifactService
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
         // Judged under the lock, on the files that are copied: not on what they were when the caller looked.
         if (refuseWhatNeedsTrust && ArtifactTrust.Describe(source, manifest).NeedsTrust) throw new ArtifactTrustRequiredException();
-        var existed = Directory.Exists(target);
-        if (File.Exists(target) || (existed && Directory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact is created in a new folder.");
+        var existed = ProfileDirectory.Exists(target);
+        if (ProfileFile.Exists(target) || (existed && ProfileDirectory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact is created in a new folder.");
         var now = _options.Time.GetUtcNow();
         var copy = manifest with
         {
@@ -473,7 +474,7 @@ public sealed partial class ArtifactService
             Provenance = new ArtifactProvenance { CreatedAt = now, UpdatedAt = now, AppVersion = _options.ApplicationVersion, RemixedFrom = manifest.Id },
         };
         if (ArtifactManifestValidator.Validate(copy) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The artifact cannot be copied", invalid), nameof(title));
-        Directory.CreateDirectory(target);
+        ProfileDirectory.CreateDirectory(target);
         try
         {
             CopyContent(source, target, includeReview: withReview, cancellationToken);
@@ -529,27 +530,27 @@ public sealed partial class ArtifactService
             if (ArtifactCheck.Run(source) is { IsValid: false } check) throw new InvalidDataException(Reasons("The folder holds what an artifact does not", check.Problems));
         }
 
-        var existed = Directory.Exists(target);
-        if (File.Exists(target) || (existed && Directory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact moves to a new folder.");
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        if (existed) Directory.Delete(target);
+        var existed = ProfileDirectory.Exists(target);
+        if (ProfileFile.Exists(target) || (existed && ProfileDirectory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact moves to a new folder.");
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(target)!);
+        if (existed) ProfileDirectory.Delete(target);
         try
         {
             try
             {
-                Directory.Move(source, target);
+                ProfileDirectory.Move(source, target);
             }
-            catch (IOException) when (Directory.Exists(source) && !Directory.Exists(target))
+            catch (IOException) when (ProfileDirectory.Exists(source) && !ProfileDirectory.Exists(target))
             {
                 // A folder is not renamed across two volumes: it is copied whole, as a rename would have moved it. Then
                 // the original goes in two steps: put aside by a rename, which either happens or leaves it untouched, and
                 // removed. When it cannot be put aside (a file of it is open), the copy goes: there are never two.
-                Directory.CreateDirectory(target);
+                ProfileDirectory.CreateDirectory(target);
                 var aside = source + ".moved-" + Guid.NewGuid().ToString("N")[..8];
                 try
                 {
-                    CopyTree(new DirectoryInfo(source), target, cancellationToken);
-                    Directory.Move(source, aside);
+                    CopyTree(ArtifactEntry.Directory(source), target, cancellationToken);
+                    ProfileDirectory.Move(source, aside);
                 }
                 catch
                 {
@@ -559,7 +560,7 @@ public sealed partial class ArtifactService
 
                 try
                 {
-                    Remove(new DirectoryInfo(aside));
+                    Remove(ArtifactEntry.Directory(aside));
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
@@ -567,10 +568,10 @@ public sealed partial class ArtifactService
                 }
             }
         }
-        catch when (existed && !Directory.Exists(target))
+        catch when (existed && !ProfileDirectory.Exists(target))
         {
             // The empty folder that was there is there again.
-            Directory.CreateDirectory(target);
+            ProfileDirectory.CreateDirectory(target);
             throw;
         }
 
@@ -1037,10 +1038,10 @@ public sealed partial class ArtifactService
                 }
 
                 var target = ArtifactPath.Combine(reviewFolder, path);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(target)!);
                 try
                 {
-                    await using var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    await using var file = ProfileFile.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     written.Add(target);
                     await file.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
                 }
@@ -1058,7 +1059,7 @@ public sealed partial class ArtifactService
         {
             foreach (var left in written)
             {
-                try { File.Delete(left); }
+                try { ProfileFile.Delete(left); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The failure that brought here is the one that is told. */ }
             }
         }
@@ -1080,7 +1081,7 @@ public sealed partial class ArtifactService
     {
         var full = FullPath(folder);
         using var held = _options.Locks.Acquire(full);
-        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         if (ReadManifest(full).Manifest is not { } manifest) return new(ArtifactTrustState.Untrusted, null);
         var subject = ArtifactTrust.Describe(full, manifest);
         // What needs trust is read from the manifest: one that is not valid is not a ground to trust anything on.
@@ -1114,7 +1115,7 @@ public sealed partial class ArtifactService
         ArtifactManifest manifest;
         using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
         {
-            if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+            if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
             manifest = Judged(full) ?? throw new InvalidOperationException("The manifest of this artifact cannot be read, or is not valid: there is nothing to trust it on.");
             var subject = ArtifactTrust.Describe(full, manifest);
             if (!subject.NeedsTrust) throw new InvalidOperationException("Nothing of this artifact needs trust.");
@@ -1181,7 +1182,7 @@ public sealed partial class ArtifactService
         ArtifactAnalysisInput input;
         using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
         {
-            if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+            if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
             input = ArtifactAnalysis.Prepare(full, SecretsOfWhatLeaves());
         }
 
@@ -1202,7 +1203,7 @@ public sealed partial class ArtifactService
         if (_options.Trust is not { } trust) return null;
         var full = FullPath(folder);
         using var held = _options.Locks.Acquire(full);
-        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         return trust.AnalysisOf(full, ArtifactArchive.ContentHash(full, includeReview: false));
     }
 
@@ -1227,7 +1228,7 @@ public sealed partial class ArtifactService
     {
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
-        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         return Judged(full) is { } manifest ? await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false) : ArtifactCode.None;
     }
 
@@ -1265,23 +1266,23 @@ public sealed partial class ArtifactService
     {
         // The bytes that were scanned are read once more, and it is that very file, held open, that is copied: what
         // takes its name meanwhile is not what leaves.
-        await using var stream = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        await using var stream = ProfileFile.Open(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
         if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
 
         // Only now is anything asked of where the file goes, and anything put there. A file that is there and is not to
         // be replaced is found before anything is copied beside it.
-        if (Directory.Exists(output) || (!replace && File.Exists(output))) throw new IOException($"'{output}' exists: it is written to a new file.");
+        if (ProfileDirectory.Exists(output) || (!replace && ProfileFile.Exists(output))) throw new IOException($"'{output}' exists: it is written to a new file.");
         // Copied beside its place, then put there, so that the place never holds half a file, and a file that was
         // there stays until the new one is whole.
-        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(output)!);
         var arriving = output + ".arriving-" + Guid.NewGuid().ToString("N")[..8];
         // (Only a file this call made is taken away again: a name that was taken is somebody else's.)
         var made = false;
         try
         {
             stream.Position = 0;
-            await using (var copy = new FileStream(arriving, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var copy = ProfileFile.Open(arriving, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 made = true;
                 await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
@@ -1290,14 +1291,14 @@ public sealed partial class ArtifactService
             // A file that is replaced may be open elsewhere (a viewer, a folder that is synchronized): replaced as
             // every file of CodeAlta that is written over is.
             if (replace) await StagedFileReplacement.MoveOverAsync(arriving, output).ConfigureAwait(false);
-            else File.Move(arriving, output, overwrite: false);
+            else ProfileFile.Move(arriving, output, overwrite: false);
             made = false;
         }
         finally
         {
             if (made)
             {
-                try { File.Delete(arriving); }
+                try { ProfileFile.Delete(arriving); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The failure that brought here is the one that is told. */ }
             }
         }
@@ -1443,11 +1444,11 @@ public sealed partial class ArtifactService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var to = ArtifactPath.Combine(ArtifactLibraryFiles.CarriedBy(folder, id), path);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                var bytes = File.ReadAllBytes(ArtifactPath.Combine(Path.Combine(_options.Libraries.Folder, id), path));
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(to)!);
+                var bytes = ProfileFile.ReadAllBytes(ArtifactPath.Combine(Path.Combine(_options.Libraries.Folder, id), path));
                 if (Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != sha256)
                     throw new InvalidDataException($"The library `{id}` of this CodeAlta is not the one it was built with: `{path}` changed.");
-                File.WriteAllBytes(to, bytes);
+                ProfileFile.WriteAllBytes(to, bytes);
             }
         }
     }
@@ -1465,7 +1466,7 @@ public sealed partial class ArtifactService
         {
             var content = ArtifactManifestFile.Write(locked with { SchemaVersion = ArtifactManifest.CurrentSchemaVersion });
             if (ArtifactManifestFile.Read(content).State != ArtifactManifestState.Current) throw new InvalidDataException("The manifest of the artifact that leaves would not read.");
-            File.WriteAllBytes(Path.Combine(copy, ArtifactManifest.FileName), content);
+            ProfileFile.WriteAllBytes(Path.Combine(copy, ArtifactManifest.FileName), content);
         }
     }
 
@@ -1544,14 +1545,14 @@ public sealed partial class ArtifactService
         if (IsWithin(output, full)) throw new ArgumentException("The zip of an artifact is not written inside the artifact.", nameof(outputPath));
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         ArtifactFolderChange.Recover(full);
-        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!ProfileDirectory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         // A name that holds a secret is asked of nothing before a person lets it leave, not even whether a file of
         // that name is there (a folder of another computer would be told the name): the file is then refused when it
         // is written, if one is there.
         // (The secrets are read once: the name and the bytes are looked at for the same ones.)
         var known = SecretsOfWhatLeaves();
         var inName = ArtifactSecretScanner.ScanName(Path.GetFileName(output), known);
-        if (inName.Count == 0 && (Directory.Exists(output) || (!replace && File.Exists(output)))) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
+        if (inName.Count == 0 && (ProfileDirectory.Exists(output) || (!replace && ProfileFile.Exists(output)))) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
         // (Prepared under a name that says nothing: the name of the file is given to its place alone.)
         var staged = NewStage("artifact" + ArtifactArchive.FileSuffix);
         try
@@ -1594,19 +1595,19 @@ public sealed partial class ArtifactService
                 && manifest.TypeVersion == packType.Contribution.CurrentTypeVersion
                 && manifest.Entry is { } entryPath
                 && ArtifactPath.IsSafe(entryPath)
-                && !File.Exists(ArtifactPath.Combine(full, entryPath));
+                && !ProfileFile.Exists(ArtifactPath.Combine(full, entryPath));
             if (!LeavesAsItIs(full, manifest) || needsCompile)
             {
                 // Beside the staged zip, in the folder that is the user's alone: these files are not scanned yet.
                 source = withLibraries = Path.Combine(Path.GetDirectoryName(staged)!, "with-libraries");
-                Directory.CreateDirectory(source);
+                ProfileDirectory.CreateDirectory(source);
                 CopyContent(full, source, includeReview, cancellationToken);
                 CarryDeclaredLibraries(source, manifest, cancellationToken);
                 if (needsCompile)
                     await packType!.Contribution.Handler.EnsureGeneratedAsync(new ArtifactTypeContext(source, Clone(manifest!)), cancellationToken).ConfigureAwait(false);
             }
 
-            await using var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            await using var stream = ProfileFile.Open(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             var packed = ArtifactArchive.Pack(source, stream, includeReview);
             if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
             await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -1754,14 +1755,14 @@ public sealed partial class ArtifactService
         // (A name that holds a secret is asked of nothing before a person lets it leave: see the pack.)
         var known = SecretsOfWhatLeaves();
         var inName = ArtifactSecretScanner.ScanName(Path.GetFileName(output), known);
-        if (inName.Count == 0 && (Directory.Exists(output) || (!replace && File.Exists(output)))) throw new IOException($"'{outputPath}' exists: an export is written to a new file.");
+        if (inName.Count == 0 && (ProfileDirectory.Exists(output) || (!replace && ProfileFile.Exists(output)))) throw new IOException($"'{outputPath}' exists: an export is written to a new file.");
         var copy = Path.Combine(Path.GetTempPath(), "codealta-artifact-export-" + Guid.NewGuid().ToString("N"));
         // (Prepared under a name that says nothing: an exporter is not given the name the file will have.)
         var staged = NewStage("export" + exporter.FileExtension);
         try
         {
             // What the exporter is given is what the export may hold, and nothing else of the artifact.
-            Directory.CreateDirectory(copy);
+            ProfileDirectory.CreateDirectory(copy);
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
             if (artifact.Type is { } exportType && manifest.TypeVersion == exportType.Contribution.CurrentTypeVersion)
@@ -1771,7 +1772,7 @@ public sealed partial class ArtifactService
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                findings.AddRange(ArtifactSecretScanner.ScanFile(file, await File.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
+                findings.AddRange(ArtifactSecretScanner.ScanFile(file, await ProfileFile.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
             }
 
             // Nobody to ask: what holds a secret, or is to be written under a name that is one, is not even handed to the exporter.
@@ -1783,7 +1784,7 @@ public sealed partial class ArtifactService
             string digest;
             long bytes;
             onProgress?.Invoke(new ArtifactExportProgress($"Exporting {exporter.DisplayName}…"));
-            await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            await using (var stream = ProfileFile.Open(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
                 losses = await exporter.Handler.ExportAsync(new ArtifactExportContext(copy, Clone(manifest)) { Options = exportOptions, IncludeReview = includeReview, ReportProgress = onProgress }, stream, cancellationToken)
                     .ConfigureAwait(false) ?? [];
@@ -1840,19 +1841,19 @@ public sealed partial class ArtifactService
         var zip = Path.GetFullPath(zipPath);
         var target = FullPath(targetFolder);
         using var held = await _options.Locks.AcquireAsync(target, cancellationToken).ConfigureAwait(false);
-        if (Directory.Exists(target) || File.Exists(target)) throw new IOException($"'{targetFolder}' exists: an artifact is unpacked into a new folder.");
+        if (ProfileDirectory.Exists(target) || ProfileFile.Exists(target)) throw new IOException($"'{targetFolder}' exists: an artifact is unpacked into a new folder.");
         // The folders made for this installation: they go with it when it fails.
         var made = Path.GetDirectoryName(target)!;
-        while (Path.GetDirectoryName(made) is { Length: > 0 } above && !Directory.Exists(above)) made = above;
-        if (Directory.Exists(made)) made = null;
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        while (Path.GetDirectoryName(made) is { Length: > 0 } above && !ProfileDirectory.Exists(above)) made = above;
+        if (ProfileDirectory.Exists(made)) made = null;
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(target)!);
         // Unpacked, checked and given its note beside its place, and put there last: a zip that is refused, a check that
         // fails or an installation that is interrupted leaves no artifact at the place of one.
         var staging = Path.Combine(Path.GetDirectoryName(target)!, ".installing-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
             string digest;
-            await using (var stream = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await using (var stream = ProfileFile.Open(zip, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
                 stream.Position = 0;
@@ -1873,21 +1874,21 @@ public sealed partial class ArtifactService
             if (!check.IsValid) throw new InvalidDataException(Reasons("What the zip holds is not an artifact", check.Problems));
             (note with { Sha256 = digest, InstalledAt = _options.Time.GetUtcNow() }).Write(staging);
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(staging, target);
+            ProfileDirectory.Move(staging, target);
         }
         finally
         {
             RemoveCreated(staging, existed: false);
             // The folders made for this installation go when it failed, while they are empty: another installation may
             // have put its artifact in one of them meanwhile.
-            if (made is not null && !Directory.Exists(target))
+            if (made is not null && !ProfileDirectory.Exists(target))
             {
                 for (var folder = Path.GetDirectoryName(target); folder is not null && IsWithin(folder, made); folder = Path.GetDirectoryName(folder))
                 {
                     try
                     {
-                        if (!Directory.Exists(folder) || Directory.EnumerateFileSystemEntries(folder).Any()) break;
-                        Directory.Delete(folder);
+                        if (!ProfileDirectory.Exists(folder) || ProfileDirectory.EnumerateFileSystemEntries(folder).Any()) break;
+                        ProfileDirectory.Delete(folder);
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {
@@ -1922,9 +1923,9 @@ public sealed partial class ArtifactService
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         ArtifactFolderChange.Recover(full);
-        var directory = new DirectoryInfo(full);
+        var directory = ArtifactEntry.Directory(full);
         if (!directory.Exists) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
-        if (!File.Exists(Path.Combine(full, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is removed.");
+        if (!ProfileFile.Exists(Path.Combine(full, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is removed.");
         Remove(directory);
         _options.Code?.Unload(full);
         // The trust a person gave to that copy goes with it, and what an analysis said of it: another artifact in
@@ -2034,7 +2035,7 @@ public sealed partial class ArtifactService
     public static ArtifactManifestReadResult ReadManifest(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        var file = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
+        var file = ArtifactEntry.File(Path.Combine(folder, ArtifactManifest.FileName));
         // A manifest that is a link is not followed: an artifact holds files.
         if (!file.Exists || file.LinkTarget is not null) return new(null, ArtifactManifestState.Invalid, []);
         return file.Length > ArtifactManifest.MaximumBytes
@@ -2077,13 +2078,13 @@ public sealed partial class ArtifactService
         var autoBannerDir = withoutAutoBanner is null ? null : Path.GetDirectoryName(withoutAutoBanner);
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         var count = 0;
-        Walk(new DirectoryInfo(folder));
+        Walk(ArtifactEntry.Directory(folder));
         return Convert.ToHexStringLower(hash.GetHashAndReset());
 
         // A poll can fall between the write and the atomic rename, including the first time card/ is created.
-        bool IsPreview(FileSystemInfo entry)
+        bool IsPreview(ArtifactEntry entry)
         {
-            if (entry is not FileInfo file) return false;
+            if (entry is not { IsDirectory: false } file) return false;
             if (string.Equals(file.FullName, withoutAutoBanner, PathComparison)) return true;
             const string Prefix = ".banner-";
             return file.Name.Length == Prefix.Length + 32 + 4 && file.Name.StartsWith(Prefix, StringComparison.Ordinal)
@@ -2092,19 +2093,19 @@ public sealed partial class ArtifactService
                 && string.Equals(file.DirectoryName, autoBannerDir, PathComparison);
         }
 
-        void Walk(DirectoryInfo directory)
+        void Walk(ArtifactEntry directory)
         {
-            foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
+            foreach (var entry in directory.Entries().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
             {
                 if (without is not null && string.Equals(entry.FullName, without, StringComparison.Ordinal)) continue;
                 if (withoutAutoBanner is not null)
                 {
                     if (IsPreview(entry)) continue;
                     // Saving the automatic preview into a newly created card/ folder should not trigger a viewer reload.
-                    if (entry is DirectoryInfo cardDir && autoBannerDir is not null
+                    if (entry is { IsDirectory: true } cardDir && autoBannerDir is not null
                         && string.Equals(cardDir.FullName, autoBannerDir, PathComparison)
                         && cardDir.LinkTarget is null && !cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint)
-                        && cardDir.EnumerateFileSystemInfos().All(IsPreview))
+                        && cardDir.Entries().All(IsPreview))
                     {
                         continue;
                     }
@@ -2116,11 +2117,11 @@ public sealed partial class ArtifactService
                 }
 
                 // Directory mtimes update lazily in NTFS parent indices and also move when excluded entries change; every walked child is hashed itself.
-                var size = entry is FileInfo file ? file.Length : -1;
-                var ticks = entry is FileInfo ? entry.LastWriteTimeUtc.Ticks : 0;
+                var size = entry.IsDirectory ? -1 : entry.Length;
+                var ticks = !entry.IsDirectory ? entry.LastWriteTimeUtc.Ticks : 0;
                 var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{size}|{ticks}|{entry.LinkTarget}\n";
                 hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
-                if (entry is DirectoryInfo below && below.LinkTarget is null && !below.Attributes.HasFlag(FileAttributes.ReparsePoint)) Walk(below);
+                if (entry is { IsDirectory: true } below && below.LinkTarget is null && !below.Attributes.HasFlag(FileAttributes.ReparsePoint)) Walk(below);
                 if (count > MaximumEntries) return;
             }
         }
@@ -2162,21 +2163,21 @@ public sealed partial class ArtifactService
     }
 
     // Copies a folder whole: every file and every folder, the empty ones too. A link is not followed, and not copied.
-    private static void CopyTree(DirectoryInfo source, string target, CancellationToken cancellationToken)
+    private static void CopyTree(ArtifactEntry source, string target, CancellationToken cancellationToken)
     {
-        foreach (var entry in source.EnumerateFileSystemInfos())
+        foreach (var entry in source.Entries())
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (entry.LinkTarget is not null || entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException($"'{entry.Name}' is a link: an artifact holds files.");
             var to = Path.Combine(target, entry.Name);
-            if (entry is DirectoryInfo directory)
+            if (entry.IsDirectory)
             {
-                Directory.CreateDirectory(to);
-                CopyTree(directory, to, cancellationToken);
+                ProfileDirectory.CreateDirectory(to);
+                CopyTree(entry, to, cancellationToken);
             }
             else
             {
-                File.Copy(entry.FullName, to);
+                ProfileFile.Copy(entry.FullName, to);
             }
         }
     }
@@ -2196,13 +2197,13 @@ public sealed partial class ArtifactService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var from = ArtifactPath.Combine(source, file);
-            total += new FileInfo(from).Length;
+            total += ProfileFile.Length(from);
             if (total > limits.MaximumTotalBytes) throw new InvalidDataException($"An artifact holds at most {limits.MaximumTotalBytes / (1024 * 1024)} MiB.");
             var to = ArtifactPath.Combine(target, file);
-            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            File.Copy(from, to);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(to)!);
+            ProfileFile.Copy(from, to);
             // A copy that is read-only could not be removed afterwards, where the system keeps such a file.
-            File.SetAttributes(to, FileAttributes.Normal);
+            if (!ProfileFile.IsRemote(to)) File.SetAttributes(to, FileAttributes.Normal);
         }
     }
 
@@ -2212,7 +2213,7 @@ public sealed partial class ArtifactService
     {
         try
         {
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -2222,15 +2223,11 @@ public sealed partial class ArtifactService
     // Nothing is left of an artifact that was not created: the folder goes when it was made here, its content otherwise.
     private static void RemoveCreated(string folder, bool existed)
     {
-        if (existed) foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) Remove(entry);
-        else if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        if (existed) foreach (var entry in ArtifactEntry.Directory(folder).Entries()) Remove(entry);
+        else if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true);
     }
 
-    private static void Remove(FileSystemInfo entry)
-    {
-        if (entry is DirectoryInfo directory && directory.LinkTarget is null) directory.Delete(recursive: true);
-        else entry.Delete();
-    }
+    private static void Remove(ArtifactEntry entry) => entry.Delete();
 
     private static string FullPath(string folder)
     {

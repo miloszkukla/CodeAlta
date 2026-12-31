@@ -1,48 +1,38 @@
-using System.Buffers;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Storage;
 
-internal sealed record StoredFile(string Path, long Length, long ModifiedUtcTicks, bool Executable, string[] Blocks);
-internal sealed record Manifest(int Format, Guid Revision, List<StoredFile> Files)
+// One document per logical item. ID lookups and prefix scans read the database directly, without an
+// eventually consistent index. Metadata-only scans let journal readers locate a session without opening it.
+internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
 {
-    [JsonPropertyName("@metadata")]
-    public Dictionary<string, string> Metadata => new() { ["@collection"] = "CodeAltaProfiles" };
-}
-internal sealed record WorkingCopy(string Identity, Guid Revision, Guid? Pending = null);
-
-[JsonSerializable(typeof(Manifest))]
-[JsonSerializable(typeof(WorkingCopy))]
-internal sealed partial class StorageJson : JsonSerializerContext;
-
-// Use the document REST API so the host keeps its Native AOT contract. A profile is a single transaction:
-// the manifest's change vector guards every block put and delete in the same /bulk_docs batch.
-internal sealed class RavenDbDocuments : IDisposable
-{
-    internal const int BlockSize = 1024 * 1024;
+    // Carry the attachment flag in the opaque token so a conditional text replacement can
+    // remove obsolete binary content in the same transaction, without another read.
+    private const string Attached = "attachment/";
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private readonly string _root;
+    private readonly string _scope;
+    private readonly Func<string, bool> _includes;
     private readonly HttpClient _client;
     private readonly X509Certificate2? _certificate;
-    private readonly string _id;
-    private string _changeVector = string.Empty; // Empty requires a new document. Null would overwrite any revision.
 
-    internal string Identity { get; }
-
-    internal RavenDbDocuments(Uri endpoint, string profile, string? certificate, string? password)
+    internal RavenDbDocuments(Uri endpoint, string name, string root, string? certificate, string? password, Func<string, bool> includes)
     {
-        _id = "codealta/" + profile;
-        Identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri + _id)));
+        _root = root;
+        _scope = "codealta/" + name + "/";
+        _includes = includes;
         var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
         if (certificate is not null)
         {
             _certificate = X509CertificateLoader.LoadPkcs12FromFile(certificate, password, X509KeyStorageFlags.EphemeralKeySet);
             handler.ClientCertificates.Add(_certificate);
         }
-        _client = new HttpClient(handler) { BaseAddress = endpoint, Timeout = TimeSpan.FromMinutes(5) };
+        _client = new HttpClient(handler) { BaseAddress = endpoint, Timeout = TimeSpan.FromMinutes(2) };
     }
 
     public void Dispose()
@@ -51,154 +41,295 @@ internal sealed class RavenDbDocuments : IDisposable
         _certificate?.Dispose();
     }
 
-    internal Manifest? Load()
+    internal void CheckDatabase()
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "docs?id=" + _id);
-        using var response = _client.Send(request);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            _changeVector = string.Empty;
-            return null;
-        }
-        using var json = Results(response);
+        // Fail before starting a host, including when a missing database would return a 404 for every load.
+        using var request = new HttpRequestMessage(HttpMethod.Get, "docs?startsWith=" + Escape(_scope) + "&pageSize=1&metadataOnly=true");
+        using var response = Send(request);
+    }
+
+    public ProfileDocument? Get(string path) => Load(path, metadataOnly: false) is { } doc ? Materialize(doc) : null;
+
+    public ProfileFileInfo? Stat(string path) => Load(path, metadataOnly: true) is { } doc ? Describe(doc) : null;
+
+    public IReadOnlyList<ProfileDocument> List(string prefix) => Scan(prefix, metadataOnly: false, Materialize);
+
+    public IReadOnlyList<ProfileFileInfo> ListMetadata(string prefix) => Scan(prefix, metadataOnly: true, Describe);
+
+    private JsonElement? Load(string path, bool metadataOnly)
+    {
+        var relative = Relative(path);
+        if (relative.Length == 0) return null;
+        var id = Id(relative);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "docs?id=" + Escape(id) + (metadataOnly ? "&metadataOnly=true" : ""));
+        using var response = Send(request, missingAllowed: true);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        using var json = JsonDocument.Parse(response.Content.ReadAsStream());
         var document = json.RootElement.GetProperty("Results")[0];
-        _changeVector = ChangeVector(document.GetProperty("@metadata"));
-        var manifest = document.Deserialize(StorageJson.Default.Manifest);
-        if (manifest is not { Format: 1, Files: not null } || manifest.Revision == Guid.Empty)
-            throw new InvalidDataException();
-        // A revision made during an attachment batch may contain the new manifest and the old attachments.
-        // Refuse to open an incomplete revision even if the working directory still has a previous copy.
-        var metadata = document.GetProperty("@metadata");
-        var expected = manifest.Files.SelectMany(file => file.Blocks).ToHashSet(StringComparer.Ordinal);
-        if (metadata.TryGetProperty("@attachments", out var attachments))
-        {
-            foreach (var attachment in attachments.EnumerateArray())
-                if (attachment.GetProperty("Name").GetString() is not { } name || !expected.Remove(name))
-                    throw new InvalidDataException();
-        }
-        if (expected.Count != 0) throw new ProfileStorageFailure("RavenDB profile attachments are missing. Restore a complete profile revision.");
-        return manifest;
+        if (document.ValueKind == JsonValueKind.Null) return null;
+        if (!string.Equals(document.GetProperty("@metadata").GetProperty("@id").GetString(), id, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unexpected RavenDB document ID.");
+        return document.Clone();
     }
 
-    internal void ReadBlocks(StoredFile file, Stream output)
+    private List<T> Scan<T>(string prefix, bool metadataOnly, Func<JsonElement, T> read)
     {
-        foreach (var hash in file.Blocks)
+        const int pageSize = 128;
+        var folder = Relative(prefix);
+        var key = folder.Length == 0 ? _scope : Id(folder) + "/";
+        var result = new List<T>();
+        for (var start = 0; ; )
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, "attachments?id=" + _id + "&name=" + hash);
-            using var response = _client.Send(request);
-            response.EnsureSuccessStatusCode();
-            using var input = response.Content.ReadAsStream();
-            var length = (int)Math.Min(BlockSize, file.Length - output.Position);
-            var buffer = ArrayPool<byte>.Shared.Rent(length);
-            try
+            var url = $"docs?startsWith={Escape(key)}&start={start}&pageSize={pageSize}" + (metadataOnly ? "&metadataOnly=true" : "");
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var response = Send(request);
+            using var json = JsonDocument.Parse(response.Content.ReadAsStream());
+            var items = json.RootElement.GetProperty("Results");
+            foreach (var item in items.EnumerateArray())
             {
-                var bytes = buffer.AsSpan(0, length);
-                input.ReadExactly(bytes);
-                if (input.ReadByte() != -1 || Convert.ToHexString(SHA256.HashData(bytes)) != hash)
-                    throw new InvalidDataException();
-                output.Write(bytes);
+                if (!item.GetProperty("@metadata").GetProperty("@id").GetString()!.StartsWith(key, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("A profile query returned an unrelated document.");
+                result.Add(read(item));
             }
-            finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+            if (items.GetArrayLength() < pageSize) return result;
+            start += items.GetArrayLength();
         }
-        if (output.Length != file.Length) throw new InvalidDataException();
     }
 
-    // One multipart request, with binary streams in the order of the AttachmentPUT commands.
-    // RavenDB can retain the complete previous set of attachments with each document revision.
-    internal void Commit(FileStream data, List<(string Hash, int Length)> added, Manifest manifest, IEnumerable<string> removed)
+    private ProfileFileInfo Describe(JsonElement document)
     {
-        using var commands = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(commands))
+        var metadata = document.GetProperty("@metadata");
+        var name = metadata.GetProperty("CodeAlta-Path").GetString()!;
+        if (name.Length == 0 || name.Contains('\\') || name.Split('/').Any(part => part is "" or "." or "..")
+            || Path.IsPathRooted(name) || !_includes(name)
+            || !string.Equals(metadata.GetProperty("@id").GetString(), Id(name), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid RavenDB profile name.");
+        var path = Path.GetFullPath(name, _root);
+        if (Relative(path) != name) throw new InvalidDataException("Non-canonical RavenDB profile name.");
+        return new(path, metadata.GetProperty("CodeAlta-Length").GetInt64(),
+            new DateTime(metadata.GetProperty("CodeAlta-Modified").GetInt64(), DateTimeKind.Utc),
+            (metadata.TryGetProperty("@attachments", out _) ? Attached : "") + metadata.GetProperty("@change-vector").GetString()!);
+    }
+
+    private ProfileDocument Materialize(JsonElement document)
+    {
+        var info = Describe(document);
+        byte[] content;
+        if (document.TryGetProperty("Data", out var data))
+        {
+            // Structured records (including SQL rows) are editable and queryable in Studio.
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer)) data.WriteTo(writer);
+            content = buffer.ToArray();
+        }
+        else if (document.TryGetProperty("Text", out var text)) content = Utf8.GetBytes(text.GetString()!);
+        else
+        {
+            var digest = document.GetProperty("Sha256").GetString();
+            var id = document.GetProperty("@metadata").GetProperty("@id").GetString()!;
+            using var request = new HttpRequestMessage(HttpMethod.Get, "attachments?id=" + Escape(id) + "&name=content");
+            using var response = Send(request);
+            content = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            if (content.LongLength != info.Length || Convert.ToHexString(SHA256.HashData(content)) != digest)
+                throw new ProfileConflictException();
+        }
+        return new(info.Path, content, info.Version, info.LastWriteTimeUtc);
+    }
+
+    public IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes)
+    {
+        if (changes.Count == 0) return [];
+        using var body = new MemoryStream();
+        var parts = new List<byte[]>();
+        var indices = new int[changes.Count];
+        var attachments = new bool[changes.Count];
+        var index = 0;
+        using (var writer = new Utf8JsonWriter(body))
         {
             writer.WriteStartObject();
             writer.WriteStartArray("Commands");
-            writer.WriteStartObject();
-            writer.WriteString("Type", "PUT");
-            writer.WriteString("Id", _id);
-            writer.WriteString("ChangeVector", _changeVector);
-            writer.WritePropertyName("Document");
-            JsonSerializer.Serialize(writer, manifest, StorageJson.Default.Manifest);
-            writer.WriteEndObject();
+            for (var i = 0; i < changes.Count; i++)
+            {
+                var change = changes[i];
+                var path = Relative(change.Path);
+                if (path.Length == 0) throw new InvalidDataException("A document must have a name.");
+                var id = Id(path);
+                indices[i] = index++;
+                writer.WriteStartObject();
+                writer.WriteString("Type", change.Content is null ? "DELETE" : "PUT");
+                writer.WriteString("Id", id);
+                var expected = change.ExpectedVersion;
+                var attached = expected?.StartsWith(Attached, StringComparison.Ordinal) == true;
+                if (expected is not null) writer.WriteString("ChangeVector", attached ? expected[Attached.Length..] : expected);
+                var binary = change.Content is not null && WriteDocument(writer, path, change);
+                writer.WriteEndObject();
 
-            foreach (var (hash, _) in added) AttachmentCommand("AttachmentPUT", hash);
-            foreach (var hash in removed) AttachmentCommand("AttachmentDELETE", hash);
+                if (change.Content is null) continue;
+                if (!binary && expected is null)
+                    attached = Stat(change.Path)?.Version.StartsWith(Attached, StringComparison.Ordinal) == true;
+                if (binary || attached)
+                {
+                    indices[i] = index++;
+                    attachments[i] = binary;
+                    writer.WriteStartObject();
+                    writer.WriteString("Type", binary ? "AttachmentPUT" : "AttachmentDELETE");
+                    writer.WriteString("Id", id);
+                    writer.WriteString("Name", "content");
+                    if (binary)
+                    {
+                        parts.Add(change.Content);
+                        writer.WriteString("ContentType", "application/octet-stream");
+                    }
+                    writer.WriteEndObject();
+                }
+            }
             writer.WriteEndArray();
             writer.WriteEndObject();
-
-            void AttachmentCommand(string type, string hash)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("Type", type);
-                writer.WriteString("Id", _id);
-                writer.WriteString("Name", hash);
-                writer.WriteString("ContentType", "application/octet-stream");
-                writer.WriteEndObject();
-            }
         }
 
-        data.Position = 0;
-        commands.Position = 0;
+        body.Position = 0;
         using var request = new HttpRequestMessage(HttpMethod.Post, "bulk_docs");
-        var json = new StreamContent(commands);
+        var json = new StreamContent(body);
         json.Headers.ContentType = new("application/json");
-        if (added.Count == 0) request.Content = json;
+        if (parts.Count == 0) request.Content = json;
         else
         {
             var multipart = new MultipartContent("mixed") { json };
             request.Content = multipart;
-            foreach (var (_, length) in added)
+            foreach (var bytes in parts)
             {
-                var block = new BlockContent(data, length);
-                block.Headers.Add("Command-Type", "AttachmentStream");
-                multipart.Add(block);
+                var item = new ByteArrayContent(bytes);
+                item.Headers.Add("Command-Type", "AttachmentStream");
+                multipart.Add(item);
             }
         }
 
-        using var response = _client.Send(request);
-        using var result = Results(response);
+        using var response = Send(request);
+        using var result = JsonDocument.Parse(response.Content.ReadAsStream());
         var results = result.RootElement.GetProperty("Results");
-        // An attachment mutation advances the parent document beyond the vector of the PUT.
-        _changeVector = results.GetArrayLength() == 1 ? ChangeVector(results[0])
-            : results[1].GetProperty("DocumentChangeVector").GetString() ?? throw new InvalidDataException();
-    }
-
-    // MultipartContent serializes its parts in order. All parts borrow the same private spool.
-    private sealed class BlockContent(Stream data, int length) : HttpContent
-    {
-        protected override bool TryComputeLength(out long size) { size = length; return true; }
-
-        protected override void SerializeToStream(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        var versions = new string?[changes.Count];
+        for (var i = 0; i < changes.Count; i++)
         {
-            var buffer = ArrayPool<byte>.Shared.Rent(length);
-            try
-            {
-                data.ReadExactly(buffer, 0, length);
-                stream.Write(buffer, 0, length);
-            }
-            finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+            if (changes[i].Content is null) continue;
+            var command = results[indices[i]];
+            versions[i] = command.TryGetProperty("DocumentChangeVector", out var vector)
+                ? vector.GetString() : command.GetProperty("@change-vector").GetString();
+            if (string.IsNullOrEmpty(versions[i])) throw new InvalidDataException("No version returned for a RavenDB write.");
+            if (attachments[i]) versions[i] = Attached + versions[i];
         }
-
-        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
-        {
-            SerializeToStream(stream, context, CancellationToken.None);
-            return Task.CompletedTask;
-        }
+        return versions;
     }
 
-    private static string ChangeVector(JsonElement result)
-        => result.GetProperty("@change-vector").GetString() is { Length: > 0 } vector ? vector : throw new InvalidDataException();
-
-    private static JsonDocument Results(HttpResponseMessage response)
+    private static bool WriteDocument(Utf8JsonWriter writer, string path, ProfileChange change)
     {
-        if (response.StatusCode == HttpStatusCode.Conflict) throw ProfileStorageFailure.Conflict();
-        if (!response.IsSuccessStatusCode)
-            throw new ProfileStorageFailure($"RavenDB returned HTTP {(int)response.StatusCode}. Check the database and client permissions.");
-        return JsonDocument.Parse(response.Content.ReadAsStream());
+        var bytes = change.Content!;
+        var binary = false;
+        writer.WriteStartObject("Document");
+        if (change.Json || IsCompactJson(path, bytes))
+        {
+            writer.WritePropertyName("Data");
+            writer.WriteRawValue(bytes);
+        }
+        else if (TryText(path, bytes, out var text)) writer.WriteString("Text", text);
+        else
+        {
+            binary = true;
+            writer.WriteString("Sha256", Convert.ToHexString(SHA256.HashData(bytes)));
+        }
+        writer.WriteStartObject("@metadata");
+        writer.WriteString("@collection", Collection(path));
+        writer.WriteString("CodeAlta-Path", path);
+        writer.WriteNumber("CodeAlta-Length", bytes.LongLength);
+        writer.WriteNumber("CodeAlta-Modified", (change.ModifiedUtc ?? DateTime.UtcNow).Ticks);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        return binary;
     }
-}
 
-internal sealed class ProfileStorageFailure(string message) : IOException(message)
-{
-    internal static ProfileStorageFailure Conflict()
-        => new("The RavenDB profile has changed or belongs to a different working directory. Keep the local files and restore into a new, empty directory.");
+    // Only lift existing JSON into a queryable field when serialization preserves the bytes.
+    // In particular, keep indented settings and offset-addressed JSONL journals verbatim.
+    private static bool IsCompactJson(string path, byte[] bytes)
+    {
+        if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || path.Contains(".attachments/", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            using var json = JsonDocument.Parse(bytes);
+            if (json.RootElement.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)) return false;
+            using var output = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(output)) json.RootElement.WriteTo(writer);
+            return bytes.AsSpan().SequenceEqual(output.GetBuffer().AsSpan(0, (int)output.Length));
+        }
+        catch (JsonException) { return false; }
+    }
+
+    private static bool TryText(string path, byte[] bytes, out string? text)
+    {
+        text = null;
+        if (path.Contains(".attachments/", StringComparison.Ordinal) || path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
+            || bytes.AsSpan().Contains((byte)0)) return false;
+        try { text = Utf8.GetString(bytes); return true; }
+        catch (DecoderFallbackException) { return false; }
+    }
+
+    private static string Collection(string path)
+    {
+        if (path.Contains(".sqlite3/", StringComparison.Ordinal)) return "CodeAltaDatabaseRecords";
+        if (path.Contains(".attachments/", StringComparison.Ordinal)) return "CodeAltaAttachments";
+        if (path.EndsWith(".jsonl", StringComparison.Ordinal)) return "CodeAltaJournals";
+        return path.Split('/')[0] switch
+        {
+            "projects" => "CodeAltaProjects",
+            "spaces" => "CodeAltaSpaces",
+            "labels" => "CodeAltaLabels",
+            "artifacts" => "CodeAltaArtifacts",
+            "plugin-data" => "CodeAltaPluginState",
+            "memory" => "CodeAltaMemory",
+            "tasks" => "CodeAltaTasks",
+            "plans" => "CodeAltaPlans",
+            _ => "CodeAltaProfileItems",
+        };
+    }
+
+    private string Relative(string path)
+    {
+        var relative = Path.GetRelativePath(_root, Path.GetFullPath(path)).Replace(Path.DirectorySeparatorChar, '/').TrimEnd('/');
+        if (relative == ".") return "";
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../", StringComparison.Ordinal)
+            || relative.Contains('\\') || !_includes(relative))
+            throw new InvalidDataException("The item is outside the registered profile.");
+        return relative;
+    }
+
+    // RavenDB keys are case insensitive. Escape uppercase and non-ASCII bytes on case-sensitive hosts
+    // so two distinct paths cannot address the same document. Slashes preserve the directory hierarchy.
+    private string Id(string path)
+    {
+        var id = new StringBuilder(_scope);
+        foreach (var b in Utf8.GetBytes(OperatingSystem.IsWindows() ? path.ToLowerInvariant() : path))
+        {
+            var c = (char)b;
+            if (char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '/' or '-' or '_' or '.') id.Append(c);
+            else id.Append('~').Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return id.ToString();
+    }
+
+    private static string Escape(string value) => Uri.EscapeDataString(value);
+
+    // Keep unauthorized response bodies, certificate details and profile content out of logs.
+    private HttpResponseMessage Send(HttpRequestMessage request, bool missingAllowed = false)
+    {
+        HttpResponseMessage response;
+        try { response = _client.Send(request); }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
+        {
+            throw new IOException("RavenDB could not be reached. Check the URL, certificate and network.");
+        }
+        if (response.IsSuccessStatusCode || missingAllowed && response.StatusCode == HttpStatusCode.NotFound) return response;
+        var status = response.StatusCode;
+        response.Dispose();
+        if (status == HttpStatusCode.Conflict) throw new ProfileConflictException();
+        throw new IOException($"RavenDB returned HTTP {(int)status}. Check the database and client permissions.");
+    }
 }

@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -251,7 +252,7 @@ public static class ProjectManifestEditor
         // A map reached through a link could be the file of another repository: it is not written from this one.
         foreach (var item in new[] { Path.GetDirectoryName(path)!, path })
         {
-            if ((File.Exists(item) || Directory.Exists(item)) && (File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0)
+            if ((ProfileFile.Exists(item) || ProfileDirectory.Exists(item)) && (ProfileFile.GetAttributes(item) & FileAttributes.ReparsePoint) != 0)
                 return new(ProjectManifestChangeStatus.Unsupported, $"`{item}` is a link: the project map is edited only in the folder of its repository.");
         }
 
@@ -280,7 +281,7 @@ public static class ProjectManifestEditor
         var known = before.Problems.GroupBy(static problem => (problem.Key, problem.Code)).ToDictionary(static group => group.Key, static group => group.Count());
         if (after.Problems.GroupBy(static problem => (problem.Key, problem.Code)).FirstOrDefault(group => group.Count() > known.GetValueOrDefault(group.Key)) is { } added)
             return new(ProjectManifestChangeStatus.Invalid, added.First().Message, change.Key);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         SharedTextFile.WriteAllText(path, updated);
         return change;
     }

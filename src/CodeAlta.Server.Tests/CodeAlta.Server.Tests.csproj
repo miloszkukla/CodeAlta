@@ -33,4 +33,7 @@
     <None Include="..\CodeAlta.Server\Identity\SignIn\github-app-manifest.json" Link="GitHubApp\github-app-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\TestSupport\InMemoryProfileDocuments.cs" Link="TestSupport\InMemoryProfileDocuments.cs" />
+  </ItemGroup>
 </Project>

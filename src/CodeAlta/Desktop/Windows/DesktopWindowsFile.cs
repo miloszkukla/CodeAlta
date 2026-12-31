@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop.Windows;
@@ -41,9 +42,8 @@ internal sealed class DesktopWindowsFile
         var path = Path.Combine(dataRoot, FileName);
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaximumBytes) return new();
-            var file = JsonSerializer.Deserialize(File.ReadAllBytes(path), DesktopWindowsJsonContext.Default.DesktopWindowsFile) ?? new();
+            if (ProfileFile.Stat(path) is not { Length: <= MaximumBytes }) return new();
+            var file = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), DesktopWindowsJsonContext.Default.DesktopWindowsFile) ?? new();
             return file.Normalized();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -63,8 +63,14 @@ internal sealed class DesktopWindowsFile
         var temporary = path + ".tmp";
         try
         {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(this, DesktopWindowsJsonContext.Default.DesktopWindowsFile);
+            if (ProfileFile.IsRemote(path))
+            {
+                ProfileFile.WriteAllBytes(path, bytes);
+                return true;
+            }
             Directory.CreateDirectory(dataRoot);
-            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(this, DesktopWindowsJsonContext.Default.DesktopWindowsFile));
+            File.WriteAllBytes(temporary, bytes);
             // A reader of the file (an indexer, an antivirus) refuses a plain replace on Windows.
             StagedFileReplacement.MoveOver(temporary, path);
             return true;
@@ -72,7 +78,7 @@ internal sealed class DesktopWindowsFile
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             Warn($"The windows could not be written to {path}: {exception.Message}");
-            try { File.Delete(temporary); } catch (Exception) { /* Nothing more to do. */ }
+            try { if (!ProfileFile.IsRemote(path)) File.Delete(temporary); } catch (Exception) { /* Nothing more to do. */ }
             return false;
         }
     }

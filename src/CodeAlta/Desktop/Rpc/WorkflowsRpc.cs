@@ -6,6 +6,7 @@ using CodeAlta.Desktop.WorkItems;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime.Scripts;
 using NeoAstra.Rpc;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -127,7 +128,7 @@ internal sealed class WorkflowsService
         try
         {
             // The script of a plugin has no file: the library keeps its text.
-            var source = script.Scope == CodeModeScriptScope.Plugin ? script.Content : await File.ReadAllTextAsync(script.Path, cancellationToken).ConfigureAwait(false);
+            var source = script.Scope == CodeModeScriptScope.Plugin ? script.Content : await ProfileFile.ReadAllTextAsync(script.Path, cancellationToken).ConfigureAwait(false);
             return source.Length > MaximumSourceLength ? new("refused", null) : new("ok", source);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

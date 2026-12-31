@@ -9,6 +9,7 @@ using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Fleet;
 
@@ -1195,8 +1196,8 @@ internal sealed partial class DesktopAutomationPlacement : IAutomationPlacement,
     {
         try
         {
-            if (!File.Exists(path)) return new(StringComparer.Ordinal);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!ProfileFile.Exists(path)) return new(StringComparer.Ordinal);
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var read = JsonSerializer.Deserialize(stream, PlacedAutomationJsonContext.Default.DictionaryStringInt64);
             return new((read ?? []).Where(static pair => pair.Value > 0), StringComparer.Ordinal);
         }
@@ -1213,9 +1214,7 @@ internal sealed partial class DesktopAutomationPlacement : IAutomationPlacement,
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_numbersPath)!);
-            var staged = _numbersPath + ".tmp";
-            File.WriteAllText(staged, JsonSerializer.Serialize(_numbers, PlacedAutomationJsonContext.Default.DictionaryStringInt64));
-            StagedFileReplacement.MoveOver(staged, _numbersPath);
+            SafeFile.WriteAllText(_numbersPath, JsonSerializer.Serialize(_numbers, PlacedAutomationJsonContext.Default.DictionaryStringInt64));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -1229,7 +1228,7 @@ internal sealed partial class DesktopAutomationPlacement : IAutomationPlacement,
         var removals = new Dictionary<(string Id, string MachineId), PendingAutomationRemoval>();
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             foreach (var removal in JsonSerializer.Deserialize(stream, PlacedAutomationJsonContext.Default.ListPendingAutomationRemoval) ?? [])
             {
                 if (removal is { AutomationId.Length: > 0, MachineId.Length: > 0 }) removals[(removal.AutomationId, removal.MachineId)] = removal;
@@ -1255,9 +1254,7 @@ internal sealed partial class DesktopAutomationPlacement : IAutomationPlacement,
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_removalsPath)!);
-            var staged = _removalsPath + ".tmp";
-            File.WriteAllText(staged, JsonSerializer.Serialize([.. _removals.Values], PlacedAutomationJsonContext.Default.ListPendingAutomationRemoval));
-            StagedFileReplacement.MoveOver(staged, _removalsPath);
+            SafeFile.WriteAllText(_removalsPath, JsonSerializer.Serialize([.. _removals.Values], PlacedAutomationJsonContext.Default.ListPendingAutomationRemoval));
             _removalsUnwritten = null;
             return true;
         }
@@ -1273,8 +1270,8 @@ internal sealed partial class DesktopAutomationPlacement : IAutomationPlacement,
     {
         try
         {
-            if (!File.Exists(path)) return new(StringComparer.Ordinal);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!ProfileFile.Exists(path)) return new(StringComparer.Ordinal);
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var read = JsonSerializer.Deserialize(stream, PlacedAutomationJsonContext.Default.DictionaryStringPlacedAutomation);
             return new((read ?? []).Where(static pair => pair.Value is { MachineId.Length: > 0, Key.Length: > 0 }), StringComparer.Ordinal);
         }
@@ -1291,9 +1288,7 @@ internal sealed partial class DesktopAutomationPlacement : IAutomationPlacement,
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var staged = _path + ".tmp";
-            File.WriteAllText(staged, JsonSerializer.Serialize(_placed, PlacedAutomationJsonContext.Default.DictionaryStringPlacedAutomation));
-            StagedFileReplacement.MoveOver(staged, _path);
+            SafeFile.WriteAllText(_path, JsonSerializer.Serialize(_placed, PlacedAutomationJsonContext.Default.DictionaryStringPlacedAutomation));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

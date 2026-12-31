@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 using SharpYaml;
 
 namespace CodeAlta.Catalog;
@@ -239,7 +240,7 @@ public sealed class LabelCatalog
                 label.Id = suffix == 1 ? baseId : $"{(baseId.Length > 60 ? baseId[..60] : baseId)}-{suffix}";
                 if (labels.Any(value => value.Id == label.Id)) continue;
                 var path = PathOf(label.Id);
-                Directory.CreateDirectory(_options.LabelsRoot);
+                ProfileDirectory.CreateDirectory(_options.LabelsRoot);
                 if (!await _files.TryCreateAsync(path, _serializer.SerializeLabelMarkdown(label), cancellationToken).ConfigureAwait(false)) continue;
                 label.SourcePath = path;
                 return new(LabelChangeStatus.Ok, label);
@@ -371,7 +372,7 @@ public sealed class LabelCatalog
             var label = labels.FirstOrDefault(value => value.Id == id);
             if (label?.SourcePath is null) return new(LabelChangeStatus.NotFound, Message: $"No label has the id '{id}'.");
             cancellationToken.ThrowIfCancellationRequested();
-            File.Delete(label.SourcePath);
+            ProfileFile.Delete(label.SourcePath);
             // From here the label is gone whatever happens: its sub-labels move up, and a project file that still
             // names it means nothing.
             var siblings = labels.Where(value => value.Parent == label.Parent).ToList();
@@ -482,7 +483,7 @@ public sealed class LabelCatalog
             var deleted = labels.Where(label => label.Space == spaceId).ToArray();
             foreach (var label in deleted)
             {
-                if (label.SourcePath is not null) File.Delete(label.SourcePath);
+                if (label.SourcePath is not null) ProfileFile.Delete(label.SourcePath);
             }
 
             if (deleted.Length > 0) await ForgetAsync([.. deleted.Select(static label => label.Id)]).ConfigureAwait(false);
@@ -525,8 +526,8 @@ public sealed class LabelCatalog
     }
 
     private IEnumerable<string> LabelFiles()
-        => Directory.Exists(_options.LabelsRoot)
-            ? Directory.EnumerateFiles(_options.LabelsRoot, "*.md", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal)
+        => ProfileDirectory.Exists(_options.LabelsRoot)
+            ? ProfileDirectory.EnumerateFiles(_options.LabelsRoot, "*.md", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal)
             : [];
 
     private static LabelDescriptor? Find(string? id, IReadOnlyList<LabelDescriptor> labels)
@@ -632,7 +633,7 @@ public sealed class LabelCatalog
         if (!LabelDescriptor.IsValidId(id)) return null;
         try
         {
-            return Parse(id, path, await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+            return Parse(id, path, await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or YamlException or DecoderFallbackException)
         {
@@ -661,9 +662,9 @@ public sealed class LabelCatalog
     {
         var text = _serializer.SerializeLabelMarkdown(label);
         var path = PathOf(label.Id);
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
-            Directory.CreateDirectory(_options.LabelsRoot);
+            ProfileDirectory.CreateDirectory(_options.LabelsRoot);
             if (!await _files.TryCreateAsync(path, text, cancellationToken).ConfigureAwait(false)) return false;
             label.SourcePath = path;
             return true;

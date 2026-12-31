@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.Scripts;
 
@@ -137,15 +138,15 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
             : Path.Combine(Path.GetTempPath(), "codealta", "tool-output", string.Concat(run.SessionId.Select(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_')));
         try
         {
-            Directory.CreateDirectory(folder);
+            ProfileDirectory.CreateDirectory(folder);
             var path = Path.Combine(folder, $"script-{run.Id}-result{whole.FileExtension}");
             var masker = SecretMasker;
-            await File.WriteAllTextAsync(path, masker is null ? whole.Text : whole.FileExtension == ".json" ? masker.MaskJson(whole.Text) : masker.MaskText(whole.Text))
+            await ProfileFile.WriteAllTextAsync(path, masker is null ? whole.Text : whole.FileExtension == ".json" ? masker.MaskJson(whole.Text) : masker.MaskText(whole.Text))
                 .ConfigureAwait(false);
             // A long text of lines in a JSON result is on one line of its file: it is also kept alone, to read by line.
             foreach (var part in CodeModeResultFormatter.TextParts(whole))
             {
-                await File.WriteAllTextAsync(CodeModeResultFormatter.TextPartPath(path, part), masker?.MaskText(part.Text) ?? part.Text).ConfigureAwait(false);
+                await ProfileFile.WriteAllTextAsync(CodeModeResultFormatter.TextPartPath(path, part), masker?.MaskText(part.Text) ?? part.Text).ConfigureAwait(false);
             }
 
             return path;

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.WorkItems;
 
@@ -82,9 +83,9 @@ internal sealed class WorkItemLinkStore
         var links = new Dictionary<string, WorkItemLink>(StringComparer.Ordinal);
         try
         {
-            if (File.Exists(_path))
+            if (ProfileFile.Exists(_path))
             {
-                using var stream = File.OpenRead(_path);
+                using var stream = ProfileFile.Open(_path, FileMode.Open, FileAccess.Read);
                 foreach (var link in JsonSerializer.Deserialize(stream, WorkItemLinkJsonContext.Default.WorkItemLinkFile)?.Items ?? [])
                 {
                     if (!string.IsNullOrWhiteSpace(link.ProjectId) && link.Kind is WorkItemKinds.Task or WorkItemKinds.Plan && WorkItemFiles.IsValidId(link.Id))
@@ -106,7 +107,7 @@ internal sealed class WorkItemLinkStore
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
             SafeFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(new WorkItemLinkFile { Items = [.. links.Values] }, WorkItemLinkJsonContext.Default.WorkItemLinkFile));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

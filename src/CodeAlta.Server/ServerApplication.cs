@@ -7,6 +7,7 @@ using CodeAlta.Fleet.Update.Service;
 using CodeAlta.Server.Api;
 using CodeAlta.Server.Hosting;
 using CodeAlta.Server.Storage.Sqlite;
+using CodeAlta.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using XenoAtom.CommandLine;
@@ -386,6 +387,7 @@ public sealed partial class ServerApplication
         using var heldLease = lease;
         if (lease is not null && !CoordinatorServer.IsRunning(paths))
         {
+            using var storage = ProfileStorage.Open(paths.DataRoot);
             try
             {
                 // An installed entry point the owner updated past the selected version runs itself (dotnet tool update).
@@ -518,6 +520,8 @@ public sealed partial class ServerApplication
         // A launcher waits for this process and starts the newly selected version; without one, this process becomes it.
         if (UpdateLauncher.IsSupervised) return UpdateLauncher.RestartExitCode;
         logFile?.Dispose();
+        // The server released its document provider. The launcher can now own backup and rollback.
+        using var launcherStorage = ProfileStorage.Open(paths.DataRoot);
         return await RunLauncherAsync(paths, store, lease).ConfigureAwait(false);
     }
 
@@ -598,6 +602,7 @@ public sealed partial class ServerApplication
     private async ValueTask<int> UpdateAsync(UpdateOptions options)
     {
         if (!options.TryResolve(_error, out var paths)) return ServerExitCodes.InvalidUsage;
+        using var profileStorage = ProfileStorage.Open(paths!.DataRoot);
         if (options.Check && options.Now)
         {
             await _error.WriteLineAsync("altaserver: --check changes nothing: --now cannot go with it.").ConfigureAwait(false);
@@ -683,6 +688,7 @@ public sealed partial class ServerApplication
     private async ValueTask<int> StatusAsync(DataRootOptions options)
     {
         if (!options.TryResolve(_error, out var paths)) return ServerExitCodes.InvalidUsage;
+        using var profileStorage = ProfileStorage.Open(paths!.DataRoot);
         var code = await WriteStatusAsync(paths!).ConfigureAwait(false);
         await WriteServiceAsync(options, paths!).ConfigureAwait(false);
         return code;
@@ -987,7 +993,8 @@ public sealed partial class ServerApplication
     private async ValueTask<int> SetupCodeAsync(SetupCodeOptions options)
     {
         if (!options.TryResolve(_error, out var paths)) return ServerExitCodes.InvalidUsage;
-        if (File.Exists(paths!.DatabasePath))
+        using var profileStorage = ProfileStorage.Open(paths!.DataRoot);
+        if (DocumentDatabase.For(paths.DatabasePath)?.Exists ?? File.Exists(paths.DatabasePath))
         {
             await using var store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions { DatabasePath = paths.DatabasePath, ReadOnly = true });
             await store.InitializeAsync().ConfigureAwait(false);
@@ -1085,6 +1092,7 @@ public sealed partial class ServerApplication
     private async ValueTask<int> BackupsAsync(BackupsOptions options)
     {
         if (!options.TryResolve(_error, out var paths)) return ServerExitCodes.InvalidUsage;
+        using var profileStorage = ProfileStorage.Open(paths!.DataRoot);
         var list = ServerBackups.List(paths!);
         if (list.Count == 0) await _output.WriteLineAsync($"No backup in {paths!.BackupsRoot}.").ConfigureAwait(false);
         foreach (var backup in list)

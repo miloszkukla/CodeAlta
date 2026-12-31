@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Core.Storage;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
 
@@ -251,11 +252,13 @@ internal sealed partial class SkillsService
 
             string? content = null;
             var truncated = false;
-            var file = new FileInfo(path);
-            if (file.LinkTarget is not null && file.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target) file = target;
-            if (file.Exists && file.Length <= MaximumSkillFileBytes)
+            var stampPath = path;
+            if (!ProfileFile.IsRemote(path) && new FileInfo(path) is { LinkTarget: not null } local && local.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+                stampPath = target.FullName;
+            var file = ProfileFile.Stat(stampPath);
+            if (file is not null && file.Length <= MaximumSkillFileBytes)
             {
-                content = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+                content = await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
                 truncated = content.Length > MaximumContentLength;
                 if (truncated) content = content[..(char.IsHighSurrogate(content[MaximumContentLength - 1]) ? MaximumContentLength - 1 : MaximumContentLength)];
             }
@@ -264,7 +267,7 @@ internal sealed partial class SkillsService
             return new("ok", skill.Name, skill.SourceKind.ToString(), Bound(skill.SkillFilePath, MaximumPathLength), Bound(skill.SkillRootPath, MaximumPathLength),
                 Bound(skill.SourceId, MaximumNameLength), skill.ShadowedBySkillFilePath is { } shadow ? Bound(shadow, MaximumPathLength) : null, skill.IsModelVisible,
                 Optional(skill.Frontmatter.License), Optional(skill.Frontmatter.Compatibility), Optional(skill.Frontmatter.AllowedTools),
-                content, truncated || content is null && file.Exists,
+                content, truncated || content is null && file is not null,
                 [.. related.Take(MaximumRelatedFiles).Select(static item => new SkillsRelatedFile(Bound(item.Category, 64), Bound(item.RelativePath, 512)))],
                 [.. skill.Diagnostics.Take(MaximumDiagnostics).Select(static item => new SkillsDiagnostic(item.Severity.ToString(), Bound(item.Code, 64), Bound(item.Message, MaximumMessageLength)))],
                 Math.Max(0, related.Count - MaximumRelatedFiles), linked ? null : EditorFolderOf(skill, descriptors, project, context.SpaceId))
@@ -419,10 +422,12 @@ internal sealed partial class SkillsService
             // The folder of one skill, directly in the folder of its source: never that folder itself, nor one above it.
             var root = _management.GetRoots(project.Root).FirstOrDefault(candidate => candidate.Source == source)?.RootPath;
             if (root is null || !PathComparer.Equals(Path.GetDirectoryName(folder), Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)))
-                || !File.Exists(Path.Combine(folder, "SKILL.md")))
+                || !ProfileFile.Exists(Path.Combine(folder, "SKILL.md")))
             {
                 return new("read_only", 0, null);
             }
+
+            if (ProfileFile.IsRemote(folder)) return new("trash_unavailable", 0, null);
 
             // As for the details, the document lookup refuses a skill reached through a link: discovery follows links,
             // management does not act through them.

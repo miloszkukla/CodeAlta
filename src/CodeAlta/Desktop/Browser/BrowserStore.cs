@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Browser;
 
@@ -66,9 +68,9 @@ internal sealed class BrowserFileStore(string root) : IBrowserStore
         if (Folder(sessionId) is not { } folder) return null;
         try
         {
-            var file = new FileInfo(Path.Combine(folder, FileName));
-            if (!file.Exists || file.Length > MaximumFileBytes) return null;
-            return JsonSerializer.Deserialize(File.ReadAllBytes(file.FullName), BrowserStoreJsonContext.Default.BrowserSessionRecord);
+            var file = ProfileFile.Stat(Path.Combine(folder, FileName));
+            if (file is null || file.Length > MaximumFileBytes) return null;
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(file.Path), BrowserStoreJsonContext.Default.BrowserSessionRecord);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
@@ -86,16 +88,14 @@ internal sealed class BrowserFileStore(string root) : IBrowserStore
             // A session without pages keeps none; what else is kept in its folder, its annotations, stays.
             if (record.Pages.Count == 0)
             {
-                File.Delete(Path.Combine(folder, FileName));
-                if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
+                ProfileFile.Delete(Path.Combine(folder, FileName));
+                if (ProfileDirectory.Exists(folder) && !ProfileDirectory.EnumerateFileSystemEntries(folder).Any()) ProfileDirectory.Delete(folder);
                 return;
             }
 
-            Directory.CreateDirectory(folder);
+            ProfileDirectory.CreateDirectory(folder);
             var file = Path.Combine(folder, FileName);
-            var staged = file + ".tmp";
-            File.WriteAllBytes(staged, JsonSerializer.SerializeToUtf8Bytes(record, BrowserStoreJsonContext.Default.BrowserSessionRecord));
-            File.Move(staged, file, overwrite: true);
+            SafeFile.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(record, BrowserStoreJsonContext.Default.BrowserSessionRecord));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -109,7 +109,7 @@ internal sealed class BrowserFileStore(string root) : IBrowserStore
         if (Folder(sessionId) is not { } folder) return;
         try
         {
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -123,12 +123,12 @@ internal sealed class BrowserFileStore(string root) : IBrowserStore
         ArgumentNullException.ThrowIfNull(kept);
         try
         {
-            if (!Directory.Exists(_root)) return;
-            foreach (var folder in Directory.EnumerateDirectories(_root))
+            if (!ProfileDirectory.Exists(_root)) return;
+            foreach (var folder in ProfileDirectory.EnumerateDirectories(_root))
             {
                 var sessionId = Path.GetFileName(folder);
                 // A folder written in the last day may be of a session that is being created now.
-                if (Folder(sessionId) is null || kept(sessionId) || Directory.GetLastWriteTimeUtc(folder) > DateTime.UtcNow - BrowserSweep.Grace) continue;
+                if (Folder(sessionId) is null || kept(sessionId) || (ProfileFile.IsRemote(folder) ? ProfileDirectory.EnumerateMetadata(folder).Select(item => item.LastWriteTimeUtc).DefaultIfEmpty().Max() : Directory.GetLastWriteTimeUtc(folder)) > DateTime.UtcNow - BrowserSweep.Grace) continue;
                 Delete(sessionId);
             }
         }

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -166,7 +167,7 @@ public sealed partial class ProjectCatalog
         var repository = projects.FirstOrDefault(project => string.Equals(project.Id, projectId, StringComparison.OrdinalIgnoreCase));
         if (repository is null) return null;
         var path = ProjectManifest.PathOf(repository.ProjectPath);
-        var exists = File.Exists(path);
+        var exists = ProfileFile.Exists(path);
         var map = exists ? await ReadManifestAsync(repository.ProjectPath, cancellationToken).ConfigureAwait(false) : ProjectManifest.Empty;
         var folders = Folders(repository.ProjectPath, map);
         var byPath = projects.ToDictionary(static project => project.ProjectPath, StringComparer.OrdinalIgnoreCase);
@@ -330,7 +331,7 @@ public sealed partial class ProjectCatalog
         var ignored = Volatile.Read(ref _ignoredMaps);
         foreach (var project in projects)
         {
-            if (!File.Exists(ProjectManifest.PathOf(project.ProjectPath)) || project.IsSubProject && ignored.ContainsKey(project.ProjectPath)) continue;
+            if (!ProfileFile.Exists(ProjectManifest.PathOf(project.ProjectPath)) || project.IsSubProject && ignored.ContainsKey(project.ProjectPath)) continue;
             var map = await ReadManifestAsync(project.ProjectPath, cancellationToken).ConfigureAwait(false);
             if (map.Projects.Count > 0 || map.Labels.Count > 0) maps.Add((project, map));
         }
@@ -349,8 +350,8 @@ public sealed partial class ProjectCatalog
         var path = ProjectManifest.PathOf(repositoryPath);
         try
         {
-            var file = new FileInfo(path);
-            if (!file.Exists) return ProjectManifest.Empty;
+            var file = ProfileFile.Stat(path);
+            if (file is null) return ProjectManifest.Empty;
             // A file larger than a map can be is not read at all: the bound holds before anything is allocated.
             if (file.Length > ProjectManifest.MaximumBytes + 4) return ProjectManifest.TooLarge();
             return await _manifests.ReadAsync(path, static (_, text) => ProjectManifest.Parse(text), cancellationToken).ConfigureAwait(false);
@@ -531,6 +532,14 @@ public sealed partial class ProjectCatalog
         DateTime written;
         try
         {
+            if (ProfileFile.IsRemote(root))
+            {
+                return [.. ProfileDirectory.EnumerateDirectories(root)
+                    .Where(static folder => InstalledName().IsMatch(Path.GetFileName(folder))
+                        && ProfileFile.Exists(Path.Combine(folder, ArtifactManifestName)))
+                    .Select(static folder => NormalizePath(folder)).Order(StringComparer.Ordinal)];
+            }
+
             // The date of a folder that is not there is one no folder has: nothing is listed.
             written = Directory.GetLastWriteTimeUtc(root);
         }
@@ -637,7 +646,7 @@ public sealed partial class ProjectCatalog
                 continue;
             }
 
-            if (!File.Exists(ProjectManifest.PathOf(folder))) continue;
+            if (!ProfileFile.Exists(ProjectManifest.PathOf(folder))) continue;
             var map = await ReadManifestAsync(folder, cancellationToken).ConfigureAwait(false);
             if (map.Projects.Count == 0) continue;
             if (depth > 1 && NotRead(folder, claim, depth) is { } problem)

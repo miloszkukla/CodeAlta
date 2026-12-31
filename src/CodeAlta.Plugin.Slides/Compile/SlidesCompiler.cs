@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Markdown;
 using Markdig;
 
@@ -266,25 +267,25 @@ public static class SlidesCompiler
             {
                 var target = ArtifactPath.Combine(fullFolder, rel);
                 var dir = Path.GetDirectoryName(target);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                if (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(bytes))
+                if (!string.IsNullOrEmpty(dir)) ProfileDirectory.CreateDirectory(dir);
+                if (ProfileFile.Exists(target) && ProfileFile.ReadAllBytes(target).AsSpan().SequenceEqual(bytes))
                     continue;
-                File.WriteAllBytes(target, bytes);
+                ProfileFile.WriteAllBytes(target, bytes);
                 written.Add(rel);
             }
 
             // Clean up stale generated/slides/*.html files whose slides were removed/renamed.
             var slidesOutDir = ArtifactPath.Combine(fullFolder, "generated/slides");
-            if (Directory.Exists(slidesOutDir))
+            if (ProfileDirectory.Exists(slidesOutDir))
             {
                 var expectedSlideFiles = new HashSet<string>(
                     compiledSlides.Select(static s => Path.GetFileName(s.HtmlFile)),
                     StringComparer.OrdinalIgnoreCase);
-                foreach (var existing in Directory.EnumerateFiles(slidesOutDir, "*.html"))
+                foreach (var existing in ProfileDirectory.EnumerateFiles(slidesOutDir, "*.html"))
                 {
                     if (!expectedSlideFiles.Contains(Path.GetFileName(existing)))
                     {
-                        File.Delete(existing);
+                        ProfileFile.Delete(existing);
                         written.Add($"generated/slides/{Path.GetFileName(existing)}");
                     }
                 }
@@ -508,7 +509,7 @@ public static class SlidesCompiler
                 var src = WebUtility.HtmlDecode(match.Groups["src"].Value);
                 if (src.Contains(':', StringComparison.Ordinal) || src.StartsWith('/') || src.StartsWith('#')) return match.Value;
                 var relPath = Uri.UnescapeDataString(src.Split('?', '#')[0]);
-                if (SlidesMarkdownParser.IsLinkFreeRelativePath(scope.Folder, relPath, out var fullPath) && File.Exists(fullPath))
+                if (SlidesMarkdownParser.IsLinkFreeRelativePath(scope.Folder, relPath, out var fullPath) && ProfileFile.Exists(fullPath))
                     return match.Value;
 
                 var kind = string.Equals(match.Groups["tag"].Value, "img", StringComparison.OrdinalIgnoreCase) ? "image" : "video";
@@ -1212,11 +1213,11 @@ public static class SlidesCompiler
 
     private static Dictionary<string, (int X, int Y)> ReadStoryboardPositions(string fullFolder, List<ArtifactProblem> diagnostics)
     {
-        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, SlidesStoryboardYaml.FileName, out var sbPath) || !File.Exists(sbPath))
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, SlidesStoryboardYaml.FileName, out var sbPath) || !ProfileFile.Exists(sbPath))
             return new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
         try
         {
-            var text = File.ReadAllText(sbPath, Encoding.UTF8);
+            var text = ProfileFile.ReadAllText(sbPath, Encoding.UTF8);
             if (SlidesStoryboardYaml.TryRead(text, out var map, out var err))
                 return map;
             if (!string.IsNullOrWhiteSpace(err))
@@ -1231,9 +1232,9 @@ public static class SlidesCompiler
 
     private static string? ReadOptionalThemeFile(string artifactFolder, string relPath)
     {
-        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, relPath, out var path) || !File.Exists(path))
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, relPath, out var path) || !ProfileFile.Exists(path))
             return null;
-        return File.ReadAllText(path, Encoding.UTF8);
+        return ProfileFile.ReadAllText(path, Encoding.UTF8);
     }
 
     /// <summary>Returns true when diagnostics contain a fatal source error that must block overwriting outputs or exporting.</summary>

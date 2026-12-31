@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -62,20 +63,26 @@ public sealed class SessionMarkerStore
         var normalized = marker with { JournalPath = NormalizeJournalPath(marker.JournalPath) ?? throw new ArgumentException(
             $"'{marker.JournalPath}' is not the path of a journal inside the sessions folder.", nameof(marker)) };
 
-        Directory.CreateDirectory(MarkersDirectory);
         var path = GetMarkerPath(marker.SessionId);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(normalized, SessionFilesJsonContext.Default.SessionMarker);
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            documents.Commit([new(path, bytes, Json: true)]);
+            return;
+        }
+        Directory.CreateDirectory(MarkersDirectory);
         // Not a .json name: List never reads a marker being written.
         var staged = Path.Combine(MarkersDirectory, $"{marker.SessionId}.{Guid.NewGuid():N}{StagingExtension}");
         try
         {
-            File.WriteAllBytes(staged, JsonSerializer.SerializeToUtf8Bytes(normalized, SessionFilesJsonContext.Default.SessionMarker));
+            File.WriteAllBytes(staged, bytes);
             StagedFileReplacement.MoveOver(staged, path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             try
             {
-                File.Delete(staged);
+                ProfileFile.Delete(staged);
             }
             catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
             {
@@ -92,9 +99,9 @@ public sealed class SessionMarkerStore
     /// <exception cref="UnauthorizedAccessException">Access to the folder is denied.</exception>
     public IReadOnlyList<SessionMarker> List()
     {
-        if (!Directory.Exists(MarkersDirectory)) return [];
+        if (!ProfileDirectory.Exists(MarkersDirectory)) return [];
         var markers = new List<SessionMarker>();
-        foreach (var path in Directory.EnumerateFiles(MarkersDirectory, "*", SearchOption.TopDirectoryOnly))
+        foreach (var path in ProfileDirectory.EnumerateFiles(MarkersDirectory, "*", SearchOption.TopDirectoryOnly))
         {
             if (!string.Equals(Path.GetExtension(path), Extension, StringComparison.OrdinalIgnoreCase)) continue;
             var sessionId = Path.GetFileNameWithoutExtension(path);
@@ -122,8 +129,8 @@ public sealed class SessionMarkerStore
     public bool Delete(string sessionId)
     {
         var path = GetMarkerPath(sessionId);
-        if (!File.Exists(path)) return false;
-        File.Delete(path);
+        if (!ProfileFile.Exists(path)) return false;
+        ProfileFile.Delete(path);
         return true;
     }
 
@@ -152,9 +159,9 @@ public sealed class SessionMarkerStore
     {
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaximumBytes) return null;
-            var marker = JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionFilesJsonContext.Default.SessionMarker);
+            var info = ProfileFile.Stat(path);
+            if (info is null || info.Length > MaximumBytes) return null;
+            var marker = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), SessionFilesJsonContext.Default.SessionMarker);
             return marker is not null && string.Equals(marker.SessionId, sessionId, StringComparison.Ordinal)
                 && !string.IsNullOrWhiteSpace(marker.Writer) && NormalizeJournalPath(marker.JournalPath) is { } journal
                 ? marker with { JournalPath = journal }

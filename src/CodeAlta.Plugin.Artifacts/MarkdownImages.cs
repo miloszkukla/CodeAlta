@@ -1,4 +1,5 @@
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using OfficeIMO.Markdown;
 
 namespace CodeAlta.Plugin.Artifacts;
@@ -135,7 +136,7 @@ internal static class MarkdownImages
 
             // What cannot fit is not read at all.
             if (SingleHtmlDocument.Combine(directory, address) is not { } path || !ArtifactContent.ContentTypeOf(path).StartsWith("image/", StringComparison.Ordinal)
-                || ArtifactContent.Resolve(folder, path) is not { } file || !string.Equals(file.Path, path, StringComparison.Ordinal) || new FileInfo(file.FullPath) is not { Exists: true, Length: var length })
+                || ArtifactContent.Resolve(folder, path) is not { } file || !string.Equals(file.Path, path, StringComparison.Ordinal) || ProfileFile.Stat(file.FullPath) is not { Length: var length })
             {
                 lost(new("export.missing", "An image the page names is not an image of the artifact.", shown));
                 return null;

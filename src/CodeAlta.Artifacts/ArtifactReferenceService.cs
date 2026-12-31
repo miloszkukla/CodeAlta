@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Artifacts;
@@ -410,7 +411,7 @@ public sealed class ArtifactReferenceService
             // Real CodeAlta projects only: ignore archived and external installed copies.
             if (project.Archived || project.Installed || project.Kind != ProjectKind.Artifact) continue;
             var folder = NormalizeFolder(project.ProjectPath);
-            if (folder is null || !seen.Add(folder) || !Directory.Exists(folder)) continue;
+            if (folder is null || !seen.Add(folder) || !ProfileDirectory.Exists(folder)) continue;
             var read = ArtifactService.ReadManifest(folder);
             if (read.Manifest is not { Id: { Length: > 0 } id, Type: { Length: > 0 } typeId } manifest || read.State == ArtifactManifestState.Invalid) continue;
             var parent = project.ParentId is { } parentId ? byId.GetValueOrDefault(parentId) : null;

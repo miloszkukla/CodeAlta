@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.DesignSystem;
 
@@ -64,7 +65,7 @@ internal static partial class DesignSystemValidator
         }
 
         // 2. Blocking structural files.
-        var hasDesignMd = File.Exists(Path.Combine(folder, DesignSystemMarkdown.FileName));
+        var hasDesignMd = ProfileFile.Exists(Path.Combine(folder, DesignSystemMarkdown.FileName));
         if (!hasDesignMd)
         {
             problems.Add(new(
@@ -75,7 +76,7 @@ internal static partial class DesignSystemValidator
                 "Create `DESIGN.md` or run `alta artifact op <ref> upsert-doc` with `{\"id\":\"overview\",\"markdown\":\"...\"}`."));
         }
 
-        var hasTokensCss = File.Exists(Path.Combine(folder, "generated", "tokens.css"));
+        var hasTokensCss = ProfileFile.Exists(Path.Combine(folder, "generated", "tokens.css"));
         if (!hasTokensCss)
         {
             problems.Add(new(
@@ -214,14 +215,14 @@ internal static partial class DesignSystemValidator
         List<ArtifactProblem> problems)
     {
         var dir = Path.Combine(folder, "components");
-        var dirInfo = new DirectoryInfo(dir);
+        var dirInfo = ArtifactEntry.Directory(dir);
         if (!dirInfo.Exists || dirInfo.LinkTarget is not null || (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
             return;
 
         var definedVars = CollectDefinedComponentCssVariables(model);
         var varWarningCount = 0;
 
-        foreach (var fileInfo in dirInfo.EnumerateFiles("*.json").OrderBy(static f => f.Name, StringComparer.Ordinal))
+        foreach (var fileInfo in ProfileDirectory.EnumerateFiles(dir, "*.json").Select(ArtifactEntry.File).OrderBy(static f => f.Name, StringComparer.Ordinal))
         {
             var relPath = $"components/{fileInfo.Name}";
             if (fileInfo.LinkTarget is not null || (fileInfo.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -249,7 +250,7 @@ internal static partial class DesignSystemValidator
             DesignSystemComponentRecipe? recipe;
             try
             {
-                recipe = JsonSerializer.Deserialize(File.ReadAllText(fileInfo.FullName, Utf8), DesignSystemJsonContext.Default.DesignSystemComponentRecipe);
+                recipe = JsonSerializer.Deserialize(ProfileFile.ReadAllText(fileInfo.FullName, Utf8), DesignSystemJsonContext.Default.DesignSystemComponentRecipe);
             }
             catch (JsonException ex)
             {

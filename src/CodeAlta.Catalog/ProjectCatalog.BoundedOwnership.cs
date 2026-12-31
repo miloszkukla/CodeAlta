@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 using SharpYaml;
 
 namespace CodeAlta.Catalog;
@@ -77,23 +78,23 @@ public sealed partial class ProjectCatalog
             if (root.Length > 4096 || !Path.IsPathFullyQualified(root)) return result(ProjectOwnershipStatus.Invalid);
             // Check ancestors too: a normal-looking projects/ child may sit under a linked catalog root.
             var ancestors = new Stack<DirectoryInfo>();
-            for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            for (var directory = new DirectoryInfo(root); directory is not null && !ProfileFile.IsRemote(root); directory = directory.Parent)
                 ancestors.Push(directory);
             while (ancestors.Count > 0)
             {
                 var directory = ancestors.Pop();
                 FileAttributes attributes;
-                try { attributes = File.GetAttributes(directory.FullName); }
+                try { attributes = ProfileFile.GetAttributes(directory.FullName); }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 { return result(ProjectOwnershipStatus.Missing); }
                 if (attributes.HasFlag(FileAttributes.ReparsePoint) || !attributes.HasFlag(FileAttributes.Directory))
                     return result(ProjectOwnershipStatus.ReadError);
             }
-            foreach (var entry in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly))
+            foreach (var entry in ProfileDirectory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (++entries > MaximumOwnershipEntries) return result(ProjectOwnershipStatus.Incomplete);
-                var attributes = File.GetAttributes(entry);
+                var attributes = ProfileFile.GetAttributes(entry);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint)) return result(ProjectOwnershipStatus.ReadError);
                 string? source = null;
                 var flat = !attributes.HasFlag(FileAttributes.Directory);
@@ -108,7 +109,7 @@ public sealed partial class ProjectCatalog
                 {
                     var readme = Path.Combine(entry, "readme.md");
                     FileAttributes readmeAttributes;
-                    try { readmeAttributes = File.GetAttributes(readme); }
+                    try { readmeAttributes = ProfileFile.GetAttributes(readme); }
                     catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { continue; }
                     if (readmeAttributes.HasFlag(FileAttributes.ReparsePoint)) return result(ProjectOwnershipStatus.ReadError);
                     if (!readmeAttributes.HasFlag(FileAttributes.Directory))
@@ -122,7 +123,7 @@ public sealed partial class ProjectCatalog
                 var allowed = Math.Min(MaximumOwnershipFileBytes + 1, MaximumOwnershipTotalBytes - bytes);
                 var buffer = new byte[allowed];
                 var length = 0;
-                await using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read,
+                await using (var stream = ProfileFile.Open(source, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
                     while (length < allowed)

@@ -1,4 +1,5 @@
 using System.Security;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -21,7 +22,7 @@ internal sealed class AgentInstructionFileReader
 
     internal bool IsDefaultDiskReader { get; }
 
-    internal AgentInstructionFileReader() : this(static path => new FileInfo(path).Length, File.ReadAllText)
+    internal AgentInstructionFileReader() : this(static path => ProfileFile.IsRemote(path) ? ProfileFile.Length(path) : new FileInfo(path).Length, static path => ProfileFile.ReadAllText(path))
     {
         IsDefaultDiskReader = true;
     }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using NeoAstra;
 
 namespace CodeAlta.Desktop;
@@ -38,8 +39,8 @@ internal sealed record DesktopAppearance(bool Dark, NeoColor Background)
         try
         {
             var path = Path.Combine(dataRoot, FileName);
-            if (!File.Exists(path) || new FileInfo(path).Length > 1024) return Default;
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            if (ProfileFile.Stat(path) is not { Length: <= 1024 }) return Default;
+            using var document = JsonDocument.Parse(ProfileFile.ReadAllText(path));
             var root = document.RootElement;
             return root.ValueKind == JsonValueKind.Object
                 && root.TryGetProperty("theme", out var theme) && theme.ValueKind == JsonValueKind.String
@@ -57,7 +58,7 @@ internal sealed record DesktopAppearance(bool Dark, NeoColor Background)
     {
         try
         {
-            Directory.CreateDirectory(dataRoot);
+            ProfileDirectory.CreateDirectory(dataRoot);
             var path = Path.Combine(dataRoot, FileName);
             SafeFile.WriteAllText(path, $$"""{"theme":"{{(Dark ? "dark" : "light")}}","background":"{{BackgroundText}}"}""");
         }

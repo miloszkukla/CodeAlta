@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog.Tests;
@@ -6,6 +7,131 @@ namespace CodeAlta.Catalog.Tests;
 [TestClass]
 public sealed class ApplicationDatabaseTests
 {
+    [TestMethod]
+    public async Task PrivateMemoryProjection_IsVisibleToItsReadersButNeverCreatesASqliteFile()
+    {
+        using var temp = TempFolder.Create();
+        await using var projection = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        var database = projection.Database;
+        await database.WriteAsync("test", (connection, token) => ExecuteAsync(connection,
+            "CREATE TABLE events (id INTEGER); INSERT INTO events VALUES (42);", token));
+        Assert.AreEqual(42L, await database.ReadAsync("test", (connection, token) => ScalarAsync<long>(connection, "SELECT id FROM events;", token)));
+        Assert.IsNull(await database.BackupAsync());
+        Assert.IsFalse(File.Exists(database.DatabasePath));
+    }
+
+    [TestMethod]
+    public async Task DocumentStorage_MigrationsAndRowsReopenWithoutAnyDatabaseFiles()
+    {
+        using var temp = TempFolder.Create();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(temp.Path, documents);
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        await using (var database = ApplicationDatabase.Create(options))
+        {
+            await database.MigrateAsync("plugin:test", "test_", 1, (connection, _, _, token) => ExecuteAsync(connection, """
+                CREATE TABLE test_item (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, score REAL, payload BLOB);
+                CREATE TABLE test_count (name TEXT, id INTEGER, total INTEGER, doubled INTEGER GENERATED ALWAYS AS (total * 2),
+                    PRIMARY KEY (name, id)) WITHOUT ROWID;
+                CREATE TRIGGER test_insert AFTER INSERT ON test_item BEGIN
+                    INSERT INTO test_count (name, id, total) VALUES ('added', new.id, 7);
+                END;
+                CREATE VIEW test_names AS SELECT text FROM test_item;
+                CREATE TRIGGER test_add_name INSTEAD OF INSERT ON test_names BEGIN
+                    INSERT INTO test_item(text) VALUES (new.text);
+                END;
+                INSERT INTO test_item(text, score, payload) VALUES ('kept', 1.5, X'01FF'), (NULL, NULL, NULL);
+                """, token));
+            await database.WriteAsync("test", (connection, token) => ExecuteAsync(connection, "DELETE FROM test_item WHERE id = 2;", token));
+            Assert.IsNotNull(await database.BackupAsync());
+            Assert.HasCount(1, database.GetBackupPaths());
+        }
+
+        await using var reopened = ApplicationDatabase.Create(options);
+        Assert.AreEqual(1, await reopened.GetVersionAsync("plugin:test"));
+        await reopened.WriteAsync("test", (connection, token) => ExecuteAsync(connection, "INSERT INTO test_names(text) VALUES ('next');", token));
+        Assert.AreEqual(3L, await reopened.ReadAsync("test", (connection, token) => ScalarAsync<long>(connection, "SELECT MAX(id) FROM test_item;", token)));
+        Assert.AreEqual("kept:1.5:01FF", await reopened.ReadAsync("test", (connection, token) =>
+            ScalarAsync<string>(connection, "SELECT text || ':' || score || ':' || hex(payload) FROM test_item WHERE id=1;", token)));
+        Assert.AreEqual(42L, await reopened.ReadAsync("test", (connection, token) =>
+            ScalarAsync<long>(connection, "SELECT SUM(doubled) FROM test_count;", token)));
+        Assert.HasCount(2, documents.List(Path.Combine(reopened.DatabasePath, "rows", "t_test_item") + Path.DirectorySeparatorChar));
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(reopened.DatabasePath)));
+    }
+
+    [TestMethod]
+    [DataRow("CREATE VIRTUAL TABLE words USING fts5(title, content='');")]
+    [DataRow("CREATE TABLE words(title TEXT); INSERT INTO words VALUES(CAST(X'80FF00' AS TEXT));")]
+    public async Task DocumentStorage_RejectsLossyWritesBeforeSaving(string sql)
+    {
+        using var temp = TempFolder.Create();
+        using var registration = ProfileDocuments.Register(temp.Path, new InMemoryProfileDocuments());
+        await using var database = CreateDatabase(temp);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () =>
+            await database.WriteAsync("test", (connection, token) => ExecuteAsync(connection, sql, token)));
+        Assert.AreEqual(0L, await database.ReadAsync("test", (connection, token) =>
+            ScalarAsync<long>(connection, "SELECT COUNT(*) FROM sqlite_schema WHERE name='words';", token)));
+    }
+
+    [TestMethod]
+    public async Task DocumentStorage_RejectsExtraStatementsInStoredSchema()
+    {
+        using var temp = TempFolder.Create();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(temp.Path, documents);
+        await using var database = CreateDatabase(temp);
+        await database.WriteAsync("test", (connection, token) => ExecuteAsync(connection, "CREATE TABLE events (id INTEGER);", token));
+        var schema = documents.Get(Path.Combine(database.DatabasePath, "schema.json"))!;
+        var data = System.Text.Json.Nodes.JsonNode.Parse(schema.Content)!;
+        var tables = data["Tables"]!;
+        tables[0] = tables[0]!.GetValue<string>() + "; CREATE TABLE injected (id INTEGER);";
+        documents.Commit([new(schema.Path, System.Text.Encoding.UTF8.GetBytes(data.ToJsonString()), schema.Version, Json: true)]);
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            await database.ReadAsync("test", (connection, token) => ScalarAsync<long>(connection, "SELECT COUNT(*) FROM events;", token)));
+    }
+
+    [TestMethod]
+    public async Task DocumentStorage_RowConflictReloadsEvenWhenTheSchemaDidNotChange()
+    {
+        using var temp = TempFolder.Create();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(temp.Path, documents);
+        await using var database = CreateDatabase(temp);
+        await database.WriteAsync("test", (connection, token) => ExecuteAsync(connection,
+            "CREATE TABLE events (name TEXT); INSERT INTO events VALUES ('first');", token));
+        ValueTask<string> Name() => database.ReadAsync("test", (connection, token) =>
+            ScalarAsync<string>(connection, "SELECT name FROM events;", token));
+        Assert.AreEqual("first", await Name());
+        var row = documents.Get(Path.Combine(database.DatabasePath, "rows", "t_events", "1.json"))!;
+        var data = System.Text.Json.Nodes.JsonNode.Parse(row.Content)!;
+        data["Columns"]!["name"] = "edited";
+        documents.Commit([new(row.Path, System.Text.Encoding.UTF8.GetBytes(data.ToJsonString()), row.Version, Json: true)]);
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
+            await database.WriteAsync("test", (connection, token) => ExecuteAsync(connection, "UPDATE events SET name='stale';", token)));
+        Assert.AreEqual("edited", await Name());
+    }
+
+    [TestMethod]
+    public async Task DocumentStorage_StaleTransactionCannotPartiallyCommit()
+    {
+        using var temp = TempFolder.Create();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(temp.Path, documents);
+        await using var first = CreateDatabase(temp);
+        await using var second = CreateDatabase(temp);
+        await first.WriteAsync("test", (connection, token) => ExecuteAsync(connection, "CREATE TABLE events (name TEXT);", token));
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () =>
+            await first.WriteAsync("test", async (connection, token) =>
+            {
+                await ExecuteAsync(connection, "INSERT INTO events VALUES ('stale'), ('lost');", token);
+                await second.WriteAsync("test", (other, ct) => ExecuteAsync(other, "INSERT INTO events VALUES ('winner');", ct), token);
+            }));
+        Assert.AreEqual("winner", await first.ReadAsync("test", (connection, token) =>
+            ScalarAsync<string>(connection, "SELECT group_concat(name) FROM events;", token)));
+        Assert.IsFalse(File.Exists(first.DatabasePath));
+    }
+
     [TestMethod]
     public async Task Open_TurnsOnTheWriteAheadLogAndCreatesTheFileUnderData()
     {

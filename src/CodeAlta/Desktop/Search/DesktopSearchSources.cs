@@ -8,6 +8,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Documentation;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Catalog.WorkItems;
+using CodeAlta.Core.Storage;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
@@ -153,19 +154,24 @@ internal sealed class DesktopSearchSources
 
         public ValueTask<SearchSourceRead?> ReadAsync(string? previousStamp, CancellationToken cancellationToken)
         {
-            if (!Directory.Exists(directory))
+            if (!ProfileDirectory.Exists(directory))
             {
                 return ValueTask.FromResult(previousStamp is "" ? (SearchSourceRead?)null : new SearchSourceRead("", []));
             }
 
             var files = new List<string>();
             var stamp = new StringBuilder();
-            foreach (var file in Directory.EnumerateFiles(directory, "*.md").Order(StringComparer.Ordinal))
+            foreach (var file in ProfileDirectory.EnumerateFiles(directory, "*.md").Order(StringComparer.Ordinal))
             {
-                var info = new FileInfo(file);
-                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (string.Equals(info.Name, "MEMORY.md", StringComparison.OrdinalIgnoreCase)) continue;
-                stamp.Append(info.Name).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append(';');
+                var name = Path.GetFileName(file);
+                if (string.Equals(name, "MEMORY.md", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!ProfileFile.IsRemote(file))
+                {
+                    var local = new FileInfo(file);
+                    if (local.LinkTarget is not null || local.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                }
+                if (ProfileFile.Stat(file) is not { } info) continue;
+                stamp.Append(name).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append(';');
                 files.Add(file);
             }
 
@@ -421,13 +427,14 @@ internal sealed class DesktopSearchSources
                 try
                 {
                     var path = skill.SkillFilePath;
-                    var info = new FileInfo(path);
-                    // The length and the time of a linked SKILL.md are those of the link: those of the file it leads to tell an edit.
-                    if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target) info = target;
-                    if (info.Exists && info.Length <= 64 * 1024)
+                    var stampPath = path;
+                    // For local SKILL.md links use the target stamp so changing the target invalidates the body.
+                    if (!ProfileFile.IsRemote(path) && new FileInfo(path) is { LinkTarget: not null } local && local.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+                        stampPath = target.FullName;
+                    if (ProfileFile.Stat(stampPath) is { Length: <= 64 * 1024 } info)
                     {
                         if (bodies.TryGetValue(path, out var kept) && kept.Length == info.Length && kept.Written == info.LastWriteTimeUtc) body = kept.Body;
-                        else body = SplitMarkdown(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false)).Body;
+                        else body = SplitMarkdown(await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false)).Body;
                         seen[path] = (info.Length, info.LastWriteTimeUtc, body);
                     }
                 }

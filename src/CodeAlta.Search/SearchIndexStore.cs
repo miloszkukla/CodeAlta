@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Search;
@@ -120,7 +121,7 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
         try
         {
             if (_opened) return;
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+            if (!ProfileFile.IsRemote(Path)) Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
             try
             {
                 await _database.MigrateAsync(Owner, Prefix, SchemaVersion, MigrateAsync, cancellationToken).ConfigureAwait(false);
@@ -893,6 +894,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>The bytes.</returns>
     public long FileSize()
     {
+        if (ProfileDocuments.For(Path) is { } documents)
+            return documents.ListMetadata(Path + System.IO.Path.DirectorySeparatorChar).Sum(item => item.Length);
         long total = 0;
         foreach (var suffix in new[] { "", "-wal", "-shm" })
         {

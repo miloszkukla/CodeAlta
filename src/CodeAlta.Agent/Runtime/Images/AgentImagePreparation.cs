@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using SkiaSharp;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime.Images;
 
@@ -61,7 +62,7 @@ internal static class AgentImagePreparation
     public static string? FindFileMediaType(string path)
     {
         Span<byte> header = stackalloc byte[32];
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+        using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
         var count = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
         return FindMediaType(header[..count]);
     }

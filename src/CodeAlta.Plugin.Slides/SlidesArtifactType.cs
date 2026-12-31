@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Markdown;
 using CodeAlta.Plugins.Abstractions;
@@ -131,7 +132,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             ? BuildBlankDeckMarkdown(title, themeDef)
             : BuildStarterDeckMarkdown(title, themeDef);
 
-        File.WriteAllText(ArtifactPath.Combine(context.Folder, SlidesMarkdownParser.RootFileName), deckMd, Utf8);
+        ProfileFile.WriteAllText(ArtifactPath.Combine(context.Folder, SlidesMarkdownParser.RootFileName), deckMd, Utf8);
 
         if (string.Equals(layoutMode, "multi-file", StringComparison.OrdinalIgnoreCase))
         {
@@ -163,9 +164,9 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
     {
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
-        if (File.Exists(ArtifactPath.Combine(context.Folder, SlidesCompiler.GeneratedIndexDocument))
-            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/board.json"))
-            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/build.json")))
+        if (ProfileFile.Exists(ArtifactPath.Combine(context.Folder, SlidesCompiler.GeneratedIndexDocument))
+            && ProfileFile.Exists(ArtifactPath.Combine(context.Folder, "generated/board.json"))
+            && ProfileFile.Exists(ArtifactPath.Combine(context.Folder, "generated/build.json")))
         {
             return new(false);
         }
@@ -492,7 +493,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         if (string.IsNullOrEmpty(deckSlug)) deckSlug = "deck";
         if (deckSlug.Length > 28) deckSlug = deckSlug[..28];
         var outDir = Path.Combine(Path.GetTempPath(), "codealta-slide-previews", $"{deckSlug}-{Guid.NewGuid():N}"[..(deckSlug.Length + 9)]);
-        Directory.CreateDirectory(outDir);
+        ProfileDirectory.CreateDirectory(outDir);
 
         var slidesJson = new JsonArray();
         var renderedCount = 0;
@@ -505,7 +506,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             {
                 var fileName = $"{(item.Index + 1).ToString("D2", CultureInfo.InvariantCulture)}-{item.Id}.png";
                 pngPath = Path.Combine(outDir, fileName);
-                await File.WriteAllBytesAsync(pngPath, png, ct).ConfigureAwait(false);
+                await ProfileFile.WriteAllBytesAsync(pngPath, png, ct).ConfigureAwait(false);
                 renderedCount++;
             }
 
@@ -522,7 +523,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         foreach (var sheet in batch.ContactSheets)
         {
             var sheetPath = Path.Combine(outDir, $"sheet-{sheet.Index.ToString("D2", CultureInfo.InvariantCulture)}.png");
-            await File.WriteAllBytesAsync(sheetPath, sheet.PngBytes, ct).ConfigureAwait(false);
+            await ProfileFile.WriteAllBytesAsync(sheetPath, sheet.PngBytes, ct).ConfigureAwait(false);
             sheetsJson.Add((JsonNode)new JsonObject
             {
                 ["index"] = sheet.Index,
@@ -594,7 +595,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         }
 
         var updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, insertOffset, 0, splicePayload);
-        File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
@@ -648,7 +649,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
                 : eol + eol;
         var trailingPadding = insertOffset < rootBytes.Length ? eol : string.Empty;
         var updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, insertOffset, 0, Utf8.GetBytes(leadingSep + insertedChunks.ToString().TrimStart('\r', '\n') + trailingPadding));
-        File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
@@ -801,7 +802,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             if (seg.IsIncluded)
             {
                 var full = ArtifactPath.Combine(context.Folder, seg.SourceFile);
-                if (File.Exists(full)) File.Delete(full);
+                if (ProfileFile.Exists(full)) ProfileFile.Delete(full);
                 removedFiles.Add(seg.SourceFile);
             }
 
@@ -826,7 +827,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             rootBytes = SlidesSourcePatcher.SpliceBytes(rootBytes, startByte, Math.Max(0, endByte - startByte), []);
         }
 
-        File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), rootBytes);
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), rootBytes);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
         changed.AddRange(removedFiles);
@@ -945,7 +946,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             updatedBytes = sourceBytes;
         }
 
-        File.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updatedBytes);
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updatedBytes);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { seg.SourceFile };
         changed.AddRange(compiled.WrittenFiles);
@@ -1019,7 +1020,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             return new(new ArtifactOperationResult { Changed = [], Diagnostics = ast.Diagnostics });
 
         var before = SnapshotSources(ast);
-        File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { ast.RootFile };
         changed.AddRange(compiled.WrittenFiles);
@@ -1042,9 +1043,9 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         {
             updatedManifest = context.Manifest with { Entry = SlidesCompiler.GeneratedIndexDocument };
             var legacyIndex = ArtifactPath.Combine(context.Folder, ArtifactContent.IndexDocument);
-            if (File.Exists(legacyIndex))
+            if (ProfileFile.Exists(legacyIndex))
             {
-                File.Delete(legacyIndex);
+                ProfileFile.Delete(legacyIndex);
                 changed.Add(ArtifactContent.IndexDocument);
             }
         }
@@ -1067,7 +1068,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             updated = SlidesSourcePatcher.SpliceBytes(bytes, insertAt, 0, Utf8.GetBytes($"{ast.DefaultLineEnding}{headerLine}{ast.DefaultLineEnding}"));
         }
 
-        File.WriteAllBytes(ArtifactPath.Combine(folder, seg.SourceFile), updated);
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(folder, seg.SourceFile), updated);
         return seg.SourceFile;
     }
 
@@ -1116,7 +1117,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             ms.Write(Utf8.GetBytes(entries[i].TrimEnd('\r', '\n') + eol));
         }
 
-        File.WriteAllBytes(ArtifactPath.Combine(folder, ast.RootFile), ms.ToArray());
+        ProfileFile.WriteAllBytes(ArtifactPath.Combine(folder, ast.RootFile), ms.ToArray());
     }
 
     private static string RewriteSlideIdAndFreshNodeIds(string rawText, string newSlideId, string eol)
@@ -1362,14 +1363,14 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         {
             var full = ArtifactPath.Combine(folder, rel);
             var dir = Path.GetDirectoryName(full);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllBytes(full, bytes);
+            if (!string.IsNullOrEmpty(dir)) ProfileDirectory.CreateDirectory(dir);
+            ProfileFile.WriteAllBytes(full, bytes);
         }
 
         foreach (var rel in patch.RemovedFiles)
         {
             var full = ArtifactPath.Combine(folder, rel);
-            if (File.Exists(full)) File.Delete(full);
+            if (ProfileFile.Exists(full)) ProfileFile.Delete(full);
         }
     }
 
@@ -1506,8 +1507,8 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         Buffer.BlockCopy(sourceBytes, editOffset + editLength, updatedBytes, editOffset + newSlice.Length, sourceBytes.Length - (editOffset + editLength));
 
         var fullPath = ArtifactPath.Combine(context.Folder, seg.SourceFile);
-        var originalFileBytes = File.ReadAllBytes(fullPath);
-        File.WriteAllBytes(fullPath, updatedBytes);
+        var originalFileBytes = ProfileFile.ReadAllBytes(fullPath);
+        ProfileFile.WriteAllBytes(fullPath, updatedBytes);
         SlidesCompileResult recompiled;
         try
         {
@@ -1515,7 +1516,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             // Reject any edit that collapses/absorbs neighboring slides (e.g. an unclosed fence or malformed header).
             if (recompiled.Ast.Segments.Count < compiled.Ast.Segments.Count)
             {
-                File.WriteAllBytes(fullPath, originalFileBytes);
+                ProfileFile.WriteAllBytes(fullPath, originalFileBytes);
                 throw new ArtifactOperationException("slides.invalidInput", "Slide edit would merge or drop a neighboring slide (check for unclosed code/container fences).");
             }
             recompiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
@@ -1526,7 +1527,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         }
         catch
         {
-            File.WriteAllBytes(fullPath, originalFileBytes);
+            ProfileFile.WriteAllBytes(fullPath, originalFileBytes);
             throw;
         }
 

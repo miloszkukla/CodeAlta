@@ -4,6 +4,7 @@ using CodeAlta.Core.IO;
 using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -163,7 +164,7 @@ internal sealed partial class ArtifactsService
         // An external writer, another window or a generation step may have replaced the artifact or its banner.
         if ((await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false)).FromOutside) return "read_only";
         // If the file was missing at the final check, never clobber one created during the disk flush.
-        var overwrite = force || File.Exists(Path.Combine(folder, ArtifactService.AutoBannerPath));
+        var overwrite = force || ProfileFile.Exists(Path.Combine(folder, ArtifactService.AutoBannerPath));
         if (BannerBlocker(folder, force, out var current) is { } blocked) return blocked;
         if (current!.Id != id) return "invalid_artifact";
         await ArtifactBannerRenderer.WriteBannerAtomicallyAsync(folder, bytes, overwrite, cancellationToken).ConfigureAwait(false);
@@ -188,7 +189,7 @@ internal sealed partial class ArtifactsService
             using var held = await _bannerLocks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
             var place = await _places.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
             if (place.FromOutside) return new("read_only");
-            if (!File.Exists(Path.Combine(place.Folder, ArtifactManifest.FileName))) return new("not_found");
+            if (!ProfileFile.Exists(Path.Combine(place.Folder, ArtifactManifest.FileName))) return new("not_found");
             if (BannerBlocker(place.Folder, true, out var manifest) is { } blocked) return new(blocked);
             if (RenderHeadlessBanner is null && !ArtifactBannerRenderer.IsBrowserAvailable)
                 return new("chromium_unavailable");
@@ -252,15 +253,15 @@ internal sealed partial class ArtifactsService
     // The file of the picture of a thread, when it is one: a file of the review folder itself (no link, and in no
     // folder that is a link), of the size of a picture, that starts as a PNG does. The one check for whoever shows the
     // picture or tells a session where it is: a file put under its name later is given to neither.
-    internal static FileInfo? PictureFileOf(string reviewFolder, ArtifactReviewThread? thread)
+    internal static ArtifactEntry? PictureFileOf(string reviewFolder, ArtifactReviewThread? thread)
     {
         if (PictureOf(thread) is not { } path) return null;
         try
         {
-            var file = new FileInfo(ArtifactPath.Combine(reviewFolder, path));
-            if (!file.Exists || file.LinkTarget is not null || file.Directory is not { LinkTarget: null } || file.Length is 0 or > ArtifactService.MaximumReviewAttachmentBytes) return null;
+            var file = ArtifactEntry.File(ArtifactPath.Combine(reviewFolder, path));
+            if (!file.Exists || file.LinkTarget is not null || file.DirectoryName is not { } parent || ArtifactEntry.Directory(parent).LinkTarget is not null || file.Length is 0 or > ArtifactService.MaximumReviewAttachmentBytes) return null;
             Span<byte> start = stackalloc byte[8];
-            using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = ProfileFile.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return stream.ReadAtLeast(start, start.Length, throwOnEndOfStream: false) == start.Length && start.SequenceEqual(PngSignature) ? file : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -280,7 +281,7 @@ internal sealed partial class ArtifactsService
         {
             if (_artifacts!.ReadReview(view.Folder) is not { State: not ArtifactManifestState.Invalid, Comments: { } comments }) return new("invalid_review");
             if (PictureFileOf(ArtifactService.GetReviewFolder(view.Folder), comments.Threads.FirstOrDefault(thread => thread?.Id == request.Thread)) is not { } file) return new("not_found");
-            var bytes = await File.ReadAllBytesAsync(file.FullName, cancellationToken).ConfigureAwait(false);
+            var bytes = await ProfileFile.ReadAllBytesAsync(file.FullName, cancellationToken).ConfigureAwait(false);
             return bytes.Length <= ArtifactService.MaximumReviewAttachmentBytes && bytes.AsSpan().StartsWith(PngSignature) ? new("ok", Convert.ToBase64String(bytes)) : new("not_found");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)

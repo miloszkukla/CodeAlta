@@ -13,6 +13,7 @@ using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Agent.Telemetry;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -5506,7 +5507,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     break;
                 case AgentInputItem.LocalImage localImage:
                     var name = string.IsNullOrWhiteSpace(localImage.DisplayName) ? Path.GetFileName(localImage.Path) : localImage.DisplayName;
-                    var image = MapPromptImage(File.ReadAllBytes(localImage.Path), null, name);
+                    var image = MapPromptImage(ProfileFile.ReadAllBytes(localImage.Path), null, name);
                     // Some providers omit names from media blocks or group all media ahead of the text.
                     // Number the captions in attachment order, not the order of the references in the prompt.
                     if (image is AgentMessagePart.Data)
@@ -6309,7 +6310,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             };
         }
 
-        if (File.Exists(skill.SkillFilePath))
+        if (ProfileFile.Exists(skill.SkillFilePath))
         {
             return skill with
             {

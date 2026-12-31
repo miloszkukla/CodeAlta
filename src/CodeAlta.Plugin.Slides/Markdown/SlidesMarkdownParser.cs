@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Compile;
 using Markdig;
 using Markdig.Extensions.CustomContainers;
@@ -39,7 +40,7 @@ public static partial class SlidesMarkdownParser
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
         var fullFolder = System.IO.Path.GetFullPath(artifactFolder);
-        if (!IsLinkFreeRelativePath(fullFolder, RootFileName, out var deckPath) || !File.Exists(deckPath))
+        if (!IsLinkFreeRelativePath(fullFolder, RootFileName, out var deckPath) || !ProfileFile.Exists(deckPath))
         {
             return new SlideDocumentAst(
                 fullFolder,
@@ -53,12 +54,12 @@ public static partial class SlidesMarkdownParser
                 Diagnostics: [new ArtifactProblem("slides.missingDeck", $"Required root deck file `{RootFileName}` was not found or is a symbolic link.", RootFileName)]);
         }
 
-        var rootBytes = File.ReadAllBytes(deckPath);
+        var rootBytes = ProfileFile.ReadAllBytes(deckPath);
         return ParseBytes(fullFolder, rootBytes, relPath =>
         {
-            if (!IsLinkFreeRelativePath(fullFolder, relPath, out var resolved) || !File.Exists(resolved))
+            if (!IsLinkFreeRelativePath(fullFolder, relPath, out var resolved) || !ProfileFile.Exists(resolved))
                 return null;
-            return File.ReadAllBytes(resolved);
+            return ProfileFile.ReadAllBytes(resolved);
         });
     }
 
@@ -89,7 +90,7 @@ public static partial class SlidesMarkdownParser
             {
                 current = System.IO.Path.Combine(current, parts[i]);
                 var isLast = i == parts.Length - 1;
-                FileSystemInfo info = isLast ? new FileInfo(current) : new DirectoryInfo(current);
+                var info = isLast ? ArtifactEntry.File(current) : ArtifactEntry.Directory(current);
                 if (!info.Exists)
                 {
                     fullPath = resolvedFull;

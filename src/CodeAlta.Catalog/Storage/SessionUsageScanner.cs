@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Enumeration;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Storage;
 
@@ -92,10 +93,17 @@ public sealed class SessionUsageScanner
         var folders = new Stack<string>();
         try
         {
-            var attributes = File.GetAttributes(_root);
-            if (StorageLinks.HasLinkedAncestor(new DirectoryInfo(_root))) skippedLinks++;
-            else if ((attributes & FileAttributes.Directory) == 0) skippedEntries++;
-            else folders.Push(_root);
+            if (ProfileFile.IsRemote(_root))
+            {
+                folders.Push(_root);
+            }
+            else
+            {
+                var attributes = File.GetAttributes(_root);
+                if (StorageLinks.HasLinkedAncestor(new DirectoryInfo(_root))) skippedLinks++;
+                else if ((attributes & FileAttributes.Directory) == 0) skippedEntries++;
+                else folders.Push(_root);
+            }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -111,13 +119,18 @@ public sealed class SessionUsageScanner
             try
             {
                 // The folder, or one above it, may have become a link since it was listed: it is not entered then.
-                if (StorageLinks.HasLinkedAncestor(new DirectoryInfo(folder)))
+                var documents = ProfileDocuments.For(folder);
+                if (documents is null && StorageLinks.HasLinkedAncestor(new DirectoryInfo(folder)))
                 {
                     skippedLinks++;
                     continue;
                 }
 
-                var entries = new FileSystemEnumerable<Entry>(folder, (ref FileSystemEntry entry) =>
+                IEnumerable<Entry> entries = documents is not null
+                    ? ProfileDirectory.EnumerateMetadata(folder)
+                        .Where(file => ProfileDocuments.For(file.Path) == documents)
+                        .Select(file => new Entry(file.Path, false, false, file.Length, file.LastWriteTimeUtc))
+                    : new FileSystemEnumerable<Entry>(folder, (ref FileSystemEntry entry) =>
                 {
                     var link = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
                     var value = new Entry(entry.ToFullPath(), entry.IsDirectory, link, entry.IsDirectory || link ? 0 : entry.Length,

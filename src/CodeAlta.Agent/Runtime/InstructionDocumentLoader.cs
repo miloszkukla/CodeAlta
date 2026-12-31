@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Security;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -354,10 +355,10 @@ public static class InstructionDocumentLoader
             return new SafeFileReadResult(SafeFileReadStatus.OutsideRoot, PhysicalPath: prePhysical);
         }
 
-        FileStream stream;
+        Stream stream;
         try
         {
-            stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            stream = ProfileFile.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -375,7 +376,8 @@ public static class InstructionDocumentLoader
             string openedPhysical;
             try
             {
-                var handlePath = PhysicalPath.PathOf(stream.SafeFileHandle);
+                // A document has no OS path or links. A file still requires validation of the opened handle.
+                var handlePath = stream is FileStream file ? PhysicalPath.PathOf(file.SafeFileHandle) : prePhysical;
                 if (string.IsNullOrWhiteSpace(handlePath))
                 {
                     if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
@@ -564,7 +566,7 @@ public static class InstructionDocumentLoader
         {
             if (string.IsNullOrWhiteSpace(root)) return;
             var folder = Path.Combine(root, subdir);
-            if (!Directory.Exists(folder) || !TryResolvePhysical(root, out var physicalRoot)) return;
+            if (!ProfileDirectory.Exists(folder) || !TryResolvePhysical(root, out var physicalRoot)) return;
 
             var delegateProject = projectClaude && excludeClaudeFiles;
             var source = user?.Name ?? (projectClaude ? "project folder" : null);
@@ -580,7 +582,7 @@ public static class InstructionDocumentLoader
                 }
 
                 if (scoped.Count >= MaximumRules && eager.Count >= MaximumRules) break;
-                if (user is null)
+                if (user is null && !ProfileFile.IsRemote(file))
                 {
                     var info = new FileInfo(file);
                     if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -784,8 +786,8 @@ public static class InstructionDocumentLoader
 
                 if (!seenDirectories.Add(physical)) continue;
                 var budget = MaximumVisitedRuleEntries - visited;
-                files = Directory.EnumerateFiles(current).Take(budget).ToList();
-                subdirs = Directory.EnumerateDirectories(current).Take(budget).ToList();
+                files = ProfileDirectory.EnumerateFiles(current).Take(budget).ToList();
+                subdirs = ProfileDirectory.EnumerateDirectories(current).Take(budget).ToList();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
             {

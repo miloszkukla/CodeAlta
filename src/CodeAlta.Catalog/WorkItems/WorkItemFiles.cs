@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.WorkItems;
 
@@ -244,7 +245,7 @@ public static partial class WorkItemFiles
         {
             try
             {
-                if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+                if ((ProfileFile.Exists(current) || ProfileDirectory.Exists(current)) && (ProfileFile.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

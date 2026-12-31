@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using CodeAlta.Catalog.SessionMoves;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Memory;
 
@@ -90,7 +91,7 @@ public sealed class MemoryProjectKeyResolver
         var commonGitDir = TryReadCommonGitDir(canonicalPath);
 
         var folder = Path.Combine(_projectsMemoryRoot, projectKey);
-        Directory.CreateDirectory(folder);
+        ProfileDirectory.CreateDirectory(folder);
         var identitiesPath = Path.Combine(folder, IdentitiesFileName);
         var lockPath = Path.Combine(folder, ".identities.lock");
 
@@ -103,7 +104,7 @@ public sealed class MemoryProjectKeyResolver
         if (commonGitDir is not null && AddUnique(doc.CommonGitDirs, commonGitDir)) changed = true;
         if (AddUnique(doc.Paths, canonicalPath)) changed = true;
 
-        if (changed || !File.Exists(identitiesPath))
+        if (changed || !ProfileFile.Exists(identitiesPath))
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, MemoryIdentityJsonContext.Default.ProjectIdentityDocument);
             await SafeFile.WritePrivateBytesAsync(identitiesPath, bytes, hideOnWindows: false, cancellationToken).ConfigureAwait(false);
@@ -117,10 +118,10 @@ public sealed class MemoryProjectKeyResolver
 
     private string? TryMatchExistingKey(string? commonGitDir, string canonicalPath)
     {
-        if (!Directory.Exists(_projectsMemoryRoot)) return null;
+        if (!ProfileDirectory.Exists(_projectsMemoryRoot)) return null;
         try
         {
-            foreach (var dir in Directory.EnumerateDirectories(_projectsMemoryRoot).Order(StringComparer.Ordinal))
+            foreach (var dir in ProfileDirectory.EnumerateDirectories(_projectsMemoryRoot).Order(StringComparer.Ordinal))
             {
                 var info = new DirectoryInfo(dir);
                 if (info.LinkTarget is not null) continue;
@@ -183,8 +184,8 @@ public sealed class MemoryProjectKeyResolver
     {
         try
         {
-            if (!File.Exists(path)) return null;
-            return JsonSerializer.Deserialize(File.ReadAllBytes(path), MemoryIdentityJsonContext.Default.ProjectIdentityDocument);
+            if (!ProfileFile.Exists(path)) return null;
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), MemoryIdentityJsonContext.Default.ProjectIdentityDocument);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

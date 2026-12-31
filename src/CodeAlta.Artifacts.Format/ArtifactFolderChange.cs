@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -49,6 +50,9 @@ public static class ArtifactFolderChange
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(change);
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (ProfileDocuments.For(target) is { } documents)
+            return ArtifactEditBuffer.ReplaceAsync(documents, target, true, change, cancellationToken);
+
         return ReplaceAsync(target, async (copy, token) =>
         {
             Copy(target, copy);
@@ -75,6 +79,12 @@ public static class ArtifactFolderChange
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(create);
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (ProfileDocuments.For(target) is { } documents)
+        {
+            await ArtifactEditBuffer.ReplaceAsync(documents, target, false, create, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         Recover(target);
         if (!Directory.Exists(target)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         // The time first: of two folders left behind, the one of the later change is the artifact.
@@ -149,6 +159,7 @@ public static class ArtifactFolderChange
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (ProfileFile.IsRemote(target)) return;
         var parent = Path.GetDirectoryName(target);
         if (parent is null || !Directory.Exists(parent)) return;
         var name = Path.GetFileName(target);

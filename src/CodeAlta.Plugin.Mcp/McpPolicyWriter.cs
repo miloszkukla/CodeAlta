@@ -1,6 +1,7 @@
 using CodeAlta.Catalog;
 using Tomlyn;
 using Tomlyn.Model;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -27,7 +28,7 @@ internal sealed class McpPolicyWriter
         var created = false;
         var changed = CodeAltaConfigStore.EditConfigFile(path, content =>
         {
-            created = !File.Exists(path);
+            created = !ProfileFile.Exists(path);
             return EditServerPolicy(
                 content,
                 serverKey,
@@ -121,7 +122,7 @@ internal sealed class McpPolicyWriter
         IReadOnlyList<string> list = [];
         var changed = CodeAltaConfigStore.EditConfigFile(path, content =>
         {
-            created = !File.Exists(path);
+            created = !ProfileFile.Exists(path);
             var root = ParseTable(content);
             string[] current = TryGetServerPolicyTable(root, serverKey, out var existing) &&
                 existing!.TryGetValue(key, out var value) && value is TomlArray array

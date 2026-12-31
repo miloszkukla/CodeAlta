@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -56,7 +57,7 @@ public static class FleetMachineLabels
         ArgumentException.ThrowIfNullOrWhiteSpace(fleetRoot);
         try
         {
-            var read = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(fleetRoot, FileName)), FleetMachineLabelsJson.Default.ListString) ?? [];
+            var read = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(Path.Combine(fleetRoot, FileName)), FleetMachineLabelsJson.Default.ListString) ?? [];
             // A label written by hand that is not one is passed over, the others kept.
             return [.. read.Select(static label => label?.Trim()).Where(IsLabel).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxLabels)!];
         }

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.DesignSystem;
 
@@ -404,11 +405,11 @@ public static class DesignSystemPresets
     public static void ScaffoldEmpty(string folder, string title, DesignSystemMarkdown.ImportedDesignMarkdown? imported = null)
     {
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        Directory.CreateDirectory(Path.Combine(folder, "tokens", "modes"));
-        Directory.CreateDirectory(Path.Combine(folder, "patterns"));
-        Directory.CreateDirectory(Path.Combine(folder, "components"));
-        Directory.CreateDirectory(Path.Combine(folder, "assets"));
-        Directory.CreateDirectory(Path.Combine(folder, "docs"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "tokens", "modes"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "patterns"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "components"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "assets"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "docs"));
 
         // 1. tokens/base.tokens.json (empty object, or strictly imported tokens if DESIGN.md provided them)
         var root = new JsonObject();
@@ -446,13 +447,13 @@ public static class DesignSystemPresets
             }
         }
 
-        File.WriteAllText(
+        ProfileFile.WriteAllText(
             Path.Combine(folder, "tokens", "base.tokens.json"),
             root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n",
             utf8);
 
         // 2. tokens/modes/dark.tokens.json (ready for dark-mode overrides)
-        File.WriteAllText(Path.Combine(folder, "tokens", "modes", "dark.tokens.json"), "{}\n", utf8);
+        ProfileFile.WriteAllText(Path.Combine(folder, "tokens", "modes", "dark.tokens.json"), "{}\n", utf8);
 
         // 3. tokens/theme.resolver.json
         var resolver = new DesignSystemResolverFile
@@ -479,40 +480,40 @@ public static class DesignSystemPresets
             ChartSeries = [],
             Masters = [],
         };
-        File.WriteAllText(Path.Combine(folder, "patterns", "deck.json"),
+        ProfileFile.WriteAllText(Path.Combine(folder, "patterns", "deck.json"),
             JsonSerializer.Serialize(deck, DesignSystemJsonContext.Default.DesignSystemDeckPatterns) + "\n", utf8);
 
         // 5. assets/catalog.json
         var assets = new DesignSystemAssetCatalog { SchemaVersion = 1, Assets = [] };
-        File.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
+        ProfileFile.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
             JsonSerializer.Serialize(assets, DesignSystemJsonContext.Default.DesignSystemAssetCatalog) + "\n", utf8);
 
         // 6. DESIGN.md
         var prose = imported is { ProseBody.Length: > 0 }
             ? imported.ProseBody
             : $"# {title}\n\nDescribe your visual direction, brand principles, color rules, and typography guidance here.\n";
-        File.WriteAllText(Path.Combine(folder, DesignSystemMarkdown.FileName), prose, utf8);
+        ProfileFile.WriteAllText(Path.Combine(folder, DesignSystemMarkdown.FileName), prose, utf8);
     }
 
     /// <summary>Writes all canonical source files for a new design-system artifact from <paramref name="preset"/>.</summary>
     public static void Scaffold(string folder, string title, PresetDefinition preset, DesignSystemMarkdown.ImportedDesignMarkdown? imported = null)
     {
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        Directory.CreateDirectory(Path.Combine(folder, "tokens", "modes"));
-        Directory.CreateDirectory(Path.Combine(folder, "patterns"));
-        Directory.CreateDirectory(Path.Combine(folder, "components"));
-        Directory.CreateDirectory(Path.Combine(folder, "assets"));
-        Directory.CreateDirectory(Path.Combine(folder, "docs"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "tokens", "modes"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "patterns"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "components"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "assets"));
+        ProfileDirectory.CreateDirectory(Path.Combine(folder, "docs"));
 
         var provenance = imported is null ? $"preset:{preset.Id}" : "import:DESIGN.md";
 
         // 1. tokens/base.tokens.json (Light / default mode + typography + spacing + radius + shadow)
         var baseJson = BuildBaseTokensJson(preset, provenance, imported);
-        File.WriteAllText(Path.Combine(folder, "tokens", "base.tokens.json"), baseJson, utf8);
+        ProfileFile.WriteAllText(Path.Combine(folder, "tokens", "base.tokens.json"), baseJson, utf8);
 
         // 2. tokens/modes/dark.tokens.json
         var darkJson = BuildDarkModeTokensJson(preset, provenance);
-        File.WriteAllText(Path.Combine(folder, "tokens", "modes", "dark.tokens.json"), darkJson, utf8);
+        ProfileFile.WriteAllText(Path.Combine(folder, "tokens", "modes", "dark.tokens.json"), darkJson, utf8);
 
         // 3. tokens/theme.resolver.json (W3C DTCG 2025.10 local Resolver format)
         var resolver = new DesignSystemResolverFile
@@ -530,24 +531,24 @@ public static class DesignSystemPresets
 
         // 4. patterns/deck.json
         var deck = DefaultDeckPatterns(title);
-        File.WriteAllText(Path.Combine(folder, "patterns", "deck.json"),
+        ProfileFile.WriteAllText(Path.Combine(folder, "patterns", "deck.json"),
             JsonSerializer.Serialize(deck, DesignSystemJsonContext.Default.DesignSystemDeckPatterns) + "\n", utf8);
 
         // 5. Declarative Shadow-DOM component recipes
         foreach (var recipe in DefaultComponentRecipes())
         {
-            File.WriteAllText(Path.Combine(folder, "components", $"{recipe.Id}.json"),
+            ProfileFile.WriteAllText(Path.Combine(folder, "components", $"{recipe.Id}.json"),
                 JsonSerializer.Serialize(recipe, DesignSystemJsonContext.Default.DesignSystemComponentRecipe) + "\n", utf8);
         }
 
         // 6. assets/catalog.json
         var assets = new DesignSystemAssetCatalog { SchemaVersion = 1, Assets = [] };
-        File.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
+        ProfileFile.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
             JsonSerializer.Serialize(assets, DesignSystemJsonContext.Default.DesignSystemAssetCatalog) + "\n", utf8);
 
         // 7. DESIGN.md (initial prose; compiler immediately syncs YAML front matter)
         var prose = imported is { ProseBody.Length: > 0 } ? imported.ProseBody : $"# {title}\n\n{preset.Summary}\n\n{preset.GuidelinesProse}\n";
-        File.WriteAllText(Path.Combine(folder, DesignSystemMarkdown.FileName), prose, utf8);
+        ProfileFile.WriteAllText(Path.Combine(folder, DesignSystemMarkdown.FileName), prose, utf8);
     }
 
     private static string BuildBaseTokensJson(PresetDefinition preset, string provenance, DesignSystemMarkdown.ImportedDesignMarkdown? imported)

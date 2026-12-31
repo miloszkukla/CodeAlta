@@ -1,5 +1,6 @@
 using CodeAlta.Catalog.SessionMoves;
 using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -195,7 +196,7 @@ public sealed class SessionMoveService
     // recorded as aborted for that reason, or leaves no record without one (a refusal of the export).
     private SessionMoveStepResult AbandonExport(SessionMoveTransaction record, string? reason)
     {
-        if (record.BundleFolder is { } bundle && Directory.Exists(bundle)) Directory.Delete(bundle, recursive: true);
+        if (record.BundleFolder is { } bundle && ProfileDirectory.Exists(bundle)) ProfileDirectory.Delete(bundle, recursive: true);
         _runtime.UnfreezeMovedSession(record.SessionId, record.MoveId);
         if (reason is null)
         {

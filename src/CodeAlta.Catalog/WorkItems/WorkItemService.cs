@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using CodeAlta.Catalog.Storage;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.WorkItems;
 
@@ -220,7 +221,7 @@ public sealed partial class WorkItemService
     public WorkTask? GetTask(ProjectDescriptor project, string id)
     {
         ArgumentNullException.ThrowIfNull(project);
-        return TaskPath(project, id) is { } path && File.Exists(path) && WorkItemFiles.ReadHead(path, plan: false) is { } text
+        return TaskPath(project, id) is { } path && ProfileFile.Exists(path) && WorkItemFiles.ReadHead(path, plan: false) is { } text
             ? WorkItemFiles.ParseTask(path, text)
             : null;
     }
@@ -343,7 +344,7 @@ public sealed partial class WorkItemService
             throw new IOException($"The folder of the tasks, {directory}, or a folder above it in the project, is a link: no task is written through it.");
         }
 
-        Directory.CreateDirectory(directory);
+        ProfileDirectory.CreateDirectory(directory);
         var stem = WorkItemFiles.NewId(today, title);
         var created = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var text = WorkItemFiles.SerializeTask(title, kind, WorkTaskStatus.Pending, created, summary, body, tags);
@@ -356,7 +357,7 @@ public sealed partial class WorkItemService
             var path = Path.Combine(directory, id + ".md");
             try
             {
-                using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var stream = ProfileFile.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     stream.Write(Encoding.UTF8.GetBytes(text));
                 }
@@ -369,7 +370,7 @@ public sealed partial class WorkItemService
                 Changed?.Invoke();
                 return new(WorkItemFiles.ParseTask(path, text), null);
             }
-            catch (IOException) when (File.Exists(path) && attempt < 50)
+            catch (IOException) when (ProfileFile.Exists(path) && attempt < 50)
             {
                 // Another task of the day has this name: another end is drawn.
             }
@@ -573,7 +574,7 @@ public sealed partial class WorkItemService
         ArgumentNullException.ThrowIfNull(project);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumLength);
         var path = kind == WorkItemKinds.Task ? TaskPath(project, id) : PlanLocation(project, id, workingDirectory)?.Path;
-        if (path is null || !File.Exists(path))
+        if (path is null || !ProfileFile.Exists(path))
         {
             return null;
         }
@@ -742,7 +743,7 @@ public sealed partial class WorkItemService
     private bool Close(ProjectDescriptor project, string id, WorkItemClosing closing, WorkTaskStatus kept)
     {
         ArgumentNullException.ThrowIfNull(project);
-        if (TaskPath(project, id) is not { } path || !File.Exists(path))
+        if (TaskPath(project, id) is not { } path || !ProfileFile.Exists(path))
         {
             return false;
         }
@@ -854,14 +855,14 @@ public sealed partial class WorkItemService
     {
         try
         {
-            if (!Directory.Exists(directory))
+            if (!ProfileDirectory.Exists(directory))
             {
                 return null;
             }
 
             // The pattern is the name itself: an id has no wildcard. The file of that very name first, where the folder has two.
             var name = id + ".md";
-            return Directory.EnumerateFiles(directory, name)
+            return ProfileDirectory.EnumerateFiles(directory, name)
                 .Where(found => string.Equals(Path.GetFileName(found), name, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(found => string.Equals(Path.GetFileName(found), name, StringComparison.Ordinal))
                 .FirstOrDefault();
@@ -901,12 +902,12 @@ public sealed partial class WorkItemService
         string[] files;
         try
         {
-            if (!Directory.Exists(directory))
+            if (!ProfileDirectory.Exists(directory))
             {
                 return [];
             }
 
-            files = Directory.GetFiles(directory, "*.md", SearchOption.TopDirectoryOnly);
+            files = ProfileDirectory.GetFiles(directory, "*.md", SearchOption.TopDirectoryOnly);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -952,12 +953,12 @@ public sealed partial class WorkItemService
     {
         try
         {
-            if (!File.Exists(path))
+            if (!ProfileFile.Exists(path))
             {
                 return false;
             }
 
-            File.Delete(path);
+            ProfileFile.Delete(path);
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

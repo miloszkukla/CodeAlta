@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Desktop.Rpc;
 
@@ -106,7 +107,7 @@ internal sealed class DesktopFileLinks
         bool isDirectory;
         try
         {
-            isDirectory = (File.GetAttributes(full) & FileAttributes.Directory) != 0;
+            isDirectory = (ProfileFile.GetAttributes(full) & FileAttributes.Directory) != 0;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -117,7 +118,7 @@ internal sealed class DesktopFileLinks
         {
             // A page of the user guide is read in the Documentation tab, where its pictures and its links work.
             if (GuidePage is { } guide && guide(full, link.Anchor)) return "ok";
-            if (link.IsAddress && IsDocument(full)) return _openDocument(full) ? "ok" : "failed";
+            if (link.IsAddress && IsDocument(full) && !ProfileFile.IsRemote(full)) return _openDocument(full) ? "ok" : "failed";
             if (!IsPicture(full) && await IsBinaryAsync(full, cancellationToken).ConfigureAwait(false)) return "binary";
         }
 
@@ -159,10 +160,10 @@ internal sealed class DesktopFileLinks
         if (Path.GetExtension(full).ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".bmp")) return new("not_image");
         try
         {
-            var info = new FileInfo(full);
-            if (!info.Exists) return new("not_found");
+            var info = ProfileFile.Stat(full);
+            if (info is null) return new("not_found");
             if (info.Length > ProjectFilesService.MaximumImageBytes) return new("too_large");
-            var bytes = await File.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false);
+            var bytes = await ProfileFile.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false);
             if (bytes.Length > ProjectFilesService.MaximumImageBytes) return new("too_large");
             // The content decides: a file named as a picture may be anything else.
             return ProjectFilesService.ImageMediaType(bytes) is { } mediaType and ("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp")
@@ -225,7 +226,7 @@ internal sealed class DesktopFileLinks
     internal async Task<string> RevealAsync(FileLink link, string? sessionId, string? projectId, string? directory, CancellationToken cancellationToken)
     {
         var (full, _) = await ResolveAsync(link, sessionId, projectId, directory, cancellationToken).ConfigureAwait(false);
-        if (full is null || !Path.Exists(full)) return "not_found";
+        if (full is null || ProfileFile.IsRemote(full) || !Path.Exists(full)) return "not_found";
         cancellationToken.ThrowIfCancellationRequested();
         return Reveal(full) ? "ok" : "failed";
     }
@@ -261,7 +262,7 @@ internal sealed class DesktopFileLinks
     {
         if (ExternalEditors is null) return "unavailable";
         var (full, sessionRoot) = await ResolveAsync(link, sessionId, projectId, directory, cancellationToken).ConfigureAwait(false);
-        if (full is null || !Path.Exists(full)) return "not_found";
+        if (full is null || ProfileFile.IsRemote(full) || !Path.Exists(full)) return "not_found";
         if (Directory.Exists(full)) return await ExternalEditors.OpenAsync(full, null, null, null, cancellationToken).ConfigureAwait(false);
         var folder = sessionRoot is not null && Path.IsPathFullyQualified(sessionRoot) && GitWorktreeService.IsWithin(full, sessionRoot) ? sessionRoot
             : (await ProjectOfAsync(full, cancellationToken).ConfigureAwait(false))?.Root ?? Path.GetDirectoryName(full);
@@ -329,7 +330,7 @@ internal sealed class DesktopFileLinks
         try
         {
             var buffer = new byte[SniffedBytes];
-            await using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous);
+            await using var stream = ProfileFile.Open(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous);
             var read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
             ReadOnlySpan<byte> start = buffer.AsSpan(0, read);
             if (start is [0xFF, 0xFE, ..] or [0xFE, 0xFF, ..] or [0x00, 0x00, 0xFE, 0xFF, ..]) return false;

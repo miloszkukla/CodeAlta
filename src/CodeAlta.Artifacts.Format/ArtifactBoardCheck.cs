@@ -51,7 +51,7 @@ internal static partial class ArtifactBoardCheck
     private static void CheckBoardFile(string root, string boardPath, IReadOnlySet<string> paths, List<ArtifactProblem> problems)
     {
         var full = Path.Combine(root, boardPath.Replace('/', Path.DirectorySeparatorChar));
-        var info = new FileInfo(full);
+        var info = ArtifactEntry.File(full);
         if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             return;
 

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop;
 
@@ -184,7 +185,9 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
         try
         {
             var path = Path.Combine(dataRoot, FileName);
-            using var file = StagedFileReplacement.OpenReplacedFile(path);
+            using var file = ProfileFile.IsRemote(path)
+                ? (ProfileFile.Exists(path) ? ProfileFile.Open(path, FileMode.Open, FileAccess.Read) : null)
+                : StagedFileReplacement.OpenReplacedFile(path);
             if (file is null) return Default;
             if (file.Length is 0 or > MaximumFileBytes) return Default with { DeepLinks = false };
             using var document = JsonDocument.Parse(file);
@@ -277,7 +280,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         try
         {
-            Directory.CreateDirectory(dataRoot);
+            ProfileDirectory.CreateDirectory(dataRoot);
             var path = Path.Combine(dataRoot, FileName);
             // The server runs unless the file says otherwise: only the choice to turn it off is written.
             SafeFile.WriteAllText(path, "{\"onClose\":\"" + Name(OnClose) + "\"" + (McpServer ? "" : ",\"mcpServer\":false")

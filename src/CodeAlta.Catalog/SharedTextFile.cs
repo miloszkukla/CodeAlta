@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -68,7 +69,10 @@ internal static class SharedTextFile
     /// <exception cref="OperationCanceledException">The read was canceled.</exception>
     internal static async Task<string?> TryReadAllTextAsync(string path, CancellationToken cancellationToken)
     {
-        await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(path, Sharing, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var stream = ProfileFile.IsRemote(path)
+            ? OpenRead(path)
+            : await StagedFileReplacement.OpenReplacedFileAsync(path, Sharing, cancellationToken).ConfigureAwait(false);
         if (stream is null) return null;
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
@@ -82,7 +86,12 @@ internal static class SharedTextFile
     /// <returns>The file, or <see langword="null"/>.</returns>
     /// <exception cref="IOException">The file cannot be opened.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
-    internal static FileStream? OpenRead(string path) => StagedFileReplacement.OpenReplacedFile(path, Sharing);
+    internal static Stream? OpenRead(string path)
+    {
+        if (!ProfileFile.IsRemote(path)) return StagedFileReplacement.OpenReplacedFile(path, Sharing);
+        try { return ProfileFile.Open(path, FileMode.Open, FileAccess.Read, Sharing); }
+        catch (FileNotFoundException) { return null; }
+    }
 
     /// <summary>Replaces a file with text in UTF-8 without a byte order mark, or creates it.</summary>
     /// <param name="path">The file; a link is followed, and its target replaced.</param>
@@ -107,6 +116,12 @@ internal static class SharedTextFile
 
     private static void Write(string target, byte[] bytes)
     {
+        if (ProfileFile.IsRemote(target))
+        {
+            ProfileFile.WriteAllBytes(target, bytes);
+            return;
+        }
+
         var staged = Stage(target, bytes);
         try
         {
@@ -131,6 +146,12 @@ internal static class SharedTextFile
     {
         cancellationToken.ThrowIfCancellationRequested();
         var target = TargetOf(path);
+        if (ProfileFile.IsRemote(target))
+        {
+            await ProfileFile.WriteAllBytesAsync(target, Encode(text, Utf8WithoutBom), cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         var staged = Stage(target, Encode(text, Utf8WithoutBom));
         try
         {
@@ -198,12 +219,13 @@ internal static class SharedTextFile
     // the user) is the one replaced, and the link stays.
     private static string TargetOf(string path)
     {
+        if (ProfileFile.IsRemote(path)) return path;
         var file = new FileInfo(path);
         return file.LinkTarget is not null && file.ResolveLinkTarget(returnFinalTarget: true) is { } target ? target.FullName : path;
     }
 
     private static IOException Missing(string path)
-        => Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(path)))
+        => ProfileDirectory.Exists(Path.GetDirectoryName(Path.GetFullPath(path)))
             ? new FileNotFoundException($"Could not find file '{path}'.", path)
             : new DirectoryNotFoundException($"Could not find a part of the path '{path}'.");
 }

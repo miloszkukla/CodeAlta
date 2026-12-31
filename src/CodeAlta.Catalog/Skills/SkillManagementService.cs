@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog.Skills;
 
 /// <summary>Owns skill management discovery, authoring, related-file queries and config enablement.</summary>
@@ -280,7 +282,7 @@ public sealed class SkillManagementService
     public IReadOnlyList<SkillRelatedFile> ListRelatedFiles(SkillDescriptor descriptor, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        if (string.IsNullOrWhiteSpace(descriptor.SkillRootPath) || !Directory.Exists(descriptor.SkillRootPath))
+        if (string.IsNullOrWhiteSpace(descriptor.SkillRootPath) || !ProfileDirectory.Exists(descriptor.SkillRootPath))
         {
             return [];
         }

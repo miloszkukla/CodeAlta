@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
 using CodeAlta.Artifacts.Export;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Markdown;
 
 namespace CodeAlta.Plugin.Slides.Compile;
@@ -22,12 +23,12 @@ public static partial class SlidesThemeBinding
     /// </summary>
     public static void ValidateBoundTheme(string artifactFolder, IList<ArtifactProblem> diagnostics)
     {
-        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) || !File.Exists(tokensPath))
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) || !ProfileFile.Exists(tokensPath))
             return;
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(tokensPath));
+            using var doc = JsonDocument.Parse(ProfileFile.ReadAllBytes(tokensPath));
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 diagnostics.Add(new ArtifactProblem("slides.invalidThemeToken", "`inputs/theme/tokens.json` root must be a JSON object.", "inputs/theme/tokens.json"));
@@ -117,11 +118,11 @@ public static partial class SlidesThemeBinding
         var body = fallback.FontBody;
         var mono = fallback.FontMono;
 
-        if (SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) && File.Exists(tokensPath))
+        if (SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) && ProfileFile.Exists(tokensPath))
         {
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllBytes(tokensPath));
+                using var doc = JsonDocument.Parse(ProfileFile.ReadAllBytes(tokensPath));
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
                     JsonElement modeObj = default;
@@ -197,11 +198,11 @@ public static partial class SlidesThemeBinding
         var majorFont = FirstFontFamily(fallback.FontDisplay) ?? "Segoe UI";
         var minorFont = FirstFontFamily(fallback.FontBody) ?? "Segoe UI";
 
-        if (SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) && File.Exists(tokensPath))
+        if (SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) && ProfileFile.Exists(tokensPath))
         {
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllBytes(tokensPath));
+                using var doc = JsonDocument.Parse(ProfileFile.ReadAllBytes(tokensPath));
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
                     JsonElement modeObj = default;
@@ -272,15 +273,15 @@ public static partial class SlidesThemeBinding
         var copiedAssets = new List<string>();
         var warnings = new List<ArtifactProblem>();
 
-        var hasTokens = SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.css", out var tokensCssPath) && File.Exists(tokensCssPath);
-        var hasSlides = SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/slides.css", out var slidesCssPath) && File.Exists(slidesCssPath);
+        var hasTokens = SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.css", out var tokensCssPath) && ProfileFile.Exists(tokensCssPath);
+        var hasSlides = SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/slides.css", out var slidesCssPath) && ProfileFile.Exists(slidesCssPath);
         if (!hasTokens && !hasSlides)
             return (changed, copiedAssets, warnings);
 
         var rightsMap = ReadAssetRights(artifactFolder, "inputs/theme/assets/catalog.json");
         var combinedCss = new StringBuilder();
-        if (hasTokens) combinedCss.Append(File.ReadAllText(tokensCssPath, Encoding.UTF8)).Append('\n');
-        if (hasSlides) combinedCss.Append(SanitizeBoundSlidesCss(File.ReadAllText(slidesCssPath, Encoding.UTF8), warnings)).Append('\n');
+        if (hasTokens) combinedCss.Append(ProfileFile.ReadAllText(tokensCssPath, Encoding.UTF8)).Append('\n');
+        if (hasSlides) combinedCss.Append(SanitizeBoundSlidesCss(ProfileFile.ReadAllText(slidesCssPath, Encoding.UTF8), warnings)).Append('\n');
 
         var cssText = combinedCss.ToString();
         var copiedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -308,7 +309,7 @@ public static partial class SlidesThemeBinding
 
             if (!ArtifactPath.IsSafe(norm)
                 || !SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/" + norm, out var safeSrc)
-                || !File.Exists(safeSrc))
+                || !ProfileFile.Exists(safeSrc))
             {
                 warnings.Add(new ArtifactProblem(
                     "slides.missingThemeAsset",
@@ -325,8 +326,8 @@ public static partial class SlidesThemeBinding
             {
                 var destFull = ArtifactPath.Combine(artifactFolder, destRel);
                 var dir = Path.GetDirectoryName(destFull);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.Copy(safeSrc, destFull, overwrite: true);
+                if (!string.IsNullOrEmpty(dir)) ProfileDirectory.CreateDirectory(dir);
+                ProfileFile.Copy(safeSrc, destFull, overwrite: true);
                 copiedAssets.Add(destRel);
                 changed.Add(destRel);
             }
@@ -338,8 +339,8 @@ public static partial class SlidesThemeBinding
         const string startMarker = "/* alta-detached-theme-start */";
         const string endMarker = "/* alta-detached-theme-end */";
         var deckCssPath = ArtifactPath.Combine(artifactFolder, "deck.css");
-        var existingDeckCss = SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "deck.css", out var safeDeckCss) && File.Exists(safeDeckCss)
-            ? File.ReadAllText(safeDeckCss, Encoding.UTF8)
+        var existingDeckCss = SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "deck.css", out var safeDeckCss) && ProfileFile.Exists(safeDeckCss)
+            ? ProfileFile.ReadAllText(safeDeckCss, Encoding.UTF8)
             : string.Empty;
 
         var block = $"{startMarker}\n{SlideHtmlSanitizer.SanitizeStyleTagContent(cssText).Trim()}\n{endMarker}\n";
@@ -357,7 +358,7 @@ public static partial class SlidesThemeBinding
             updatedDeckCss = block + (existingDeckCss.Length > 0 ? "\n" + existingDeckCss : string.Empty);
         }
 
-        File.WriteAllText(deckCssPath, updatedDeckCss, Utf8);
+        ProfileFile.WriteAllText(deckCssPath, updatedDeckCss, Utf8);
         changed.Add("deck.css");
         return (changed, copiedAssets, warnings);
     }
@@ -365,11 +366,11 @@ public static partial class SlidesThemeBinding
     private static Dictionary<string, string> ReadAssetRights(string artifactFolder, string relCatalogPath)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, relCatalogPath, out var full) || !File.Exists(full))
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, relCatalogPath, out var full) || !ProfileFile.Exists(full))
             return map;
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(full));
+            using var doc = JsonDocument.Parse(ProfileFile.ReadAllBytes(full));
             if (doc.RootElement.TryGetProperty("assets", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in arr.EnumerateArray())

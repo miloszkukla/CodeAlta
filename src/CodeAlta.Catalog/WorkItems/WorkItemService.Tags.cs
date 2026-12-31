@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.WorkItems;
 
@@ -208,12 +209,12 @@ public sealed partial class WorkItemService
         var path = WorkItemFiles.TagsPath(project.ProjectPath);
         try
         {
-            if (!File.Exists(path))
+            if (!ProfileFile.Exists(path))
             {
                 return new(true, [], []);
             }
 
-            if (WorkItemFiles.IsLinked(project.ProjectPath, path) || new FileInfo(path).Length > 256 * 1024)
+            if (WorkItemFiles.IsLinked(project.ProjectPath, path) || ProfileFile.Length(path) > 256 * 1024)
             {
                 return new(false, [], []);
             }
@@ -251,7 +252,7 @@ public sealed partial class WorkItemService
                 return WorkTagChange.Failed;
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
             SharedTextFile.WriteAllText(path, WorkItemFiles.SerializeTagsFile(tags, declined));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

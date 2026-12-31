@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.DesignSystem;
 
@@ -62,18 +63,18 @@ public static partial class DesignSystemCompiler
         ArgumentException.ThrowIfNullOrEmpty(artifactFolder);
         ArgumentNullException.ThrowIfNull(updatedBoard);
         var boardFull = ArtifactPath.Combine(artifactFolder, "generated/board.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(boardFull)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(boardFull)!);
         var boardBytes = Utf8.GetBytes(JsonSerializer.Serialize(updatedBoard, DesignSystemJsonContext.Default.DesignSystemBoardManifest) + "\n");
-        File.WriteAllBytes(boardFull, boardBytes);
+        ProfileFile.WriteAllBytes(boardFull, boardBytes);
 
         var written = new List<string> { "generated/board.json" };
         var receiptPath = ArtifactPath.Combine(artifactFolder, "generated/build.json");
-        var receiptInfo = new FileInfo(receiptPath);
+        var receiptInfo = ArtifactEntry.File(receiptPath);
         if (receiptInfo.Exists && receiptInfo.LinkTarget is null && (receiptInfo.Attributes & FileAttributes.ReparsePoint) == 0)
         {
             try
             {
-                var receipt = JsonSerializer.Deserialize(File.ReadAllText(receiptPath, Utf8), DesignSystemJsonContext.Default.DesignSystemBuildReceipt);
+                var receipt = JsonSerializer.Deserialize(ProfileFile.ReadAllText(receiptPath, Utf8), DesignSystemJsonContext.Default.DesignSystemBuildReceipt);
                 if (receipt is not null)
                 {
                     var nextOutputs = new SortedDictionary<string, string>(receipt.Outputs, StringComparer.Ordinal)
@@ -81,7 +82,7 @@ public static partial class DesignSystemCompiler
                         ["generated/board.json"] = HashBytes(boardBytes),
                     };
                     var nextReceipt = receipt with { Outputs = nextOutputs };
-                    File.WriteAllBytes(receiptPath, Utf8.GetBytes(JsonSerializer.Serialize(nextReceipt, DesignSystemJsonContext.Default.DesignSystemBuildReceipt) + "\n"));
+                    ProfileFile.WriteAllBytes(receiptPath, Utf8.GetBytes(JsonSerializer.Serialize(nextReceipt, DesignSystemJsonContext.Default.DesignSystemBuildReceipt) + "\n"));
                     written.Add("generated/build.json");
                 }
             }
@@ -99,14 +100,14 @@ public static partial class DesignSystemCompiler
     {
         ArgumentException.ThrowIfNullOrEmpty(artifactFolder);
         var receiptPath = ArtifactPath.Combine(artifactFolder, "generated/build.json");
-        var receiptInfo = new FileInfo(receiptPath);
+        var receiptInfo = ArtifactEntry.File(receiptPath);
         if (!receiptInfo.Exists || receiptInfo.LinkTarget is not null || (receiptInfo.Attributes & FileAttributes.ReparsePoint) != 0)
             return new DesignSystemDriftReport(HasReceipt: false, InputsChanged: [], ManualEdits: [], MissingOutputs: []);
 
         DesignSystemBuildReceipt? receipt;
         try
         {
-            receipt = JsonSerializer.Deserialize(File.ReadAllText(receiptPath, Utf8), DesignSystemJsonContext.Default.DesignSystemBuildReceipt);
+            receipt = JsonSerializer.Deserialize(ProfileFile.ReadAllText(receiptPath, Utf8), DesignSystemJsonContext.Default.DesignSystemBuildReceipt);
         }
         catch (JsonException)
         {
@@ -138,14 +139,14 @@ public static partial class DesignSystemCompiler
                 continue;
 
             var full = ArtifactPath.Combine(artifactFolder, path);
-            var info = new FileInfo(full);
+            var info = ArtifactEntry.File(full);
             if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             {
                 missingOutputs.Add(path);
                 continue;
             }
 
-            var actualHash = HashBytes(File.ReadAllBytes(full));
+            var actualHash = HashBytes(ProfileFile.ReadAllBytes(full));
             if (!string.Equals(actualHash, recordedHash, StringComparison.Ordinal))
                 manualEdits.Add(path);
         }
@@ -181,12 +182,12 @@ public static partial class DesignSystemCompiler
 
         // Sync DESIGN.md YAML front matter (preserving prose untouched) before computing input hashes.
         var designMdPath = Path.Combine(artifactFolder, DesignSystemMarkdown.FileName);
-        var existingMd = File.Exists(designMdPath) ? File.ReadAllText(designMdPath, Utf8) : $"# {title}\n";
+        var existingMd = ProfileFile.Exists(designMdPath) ? ProfileFile.ReadAllText(designMdPath, Utf8) : $"# {title}\n";
         var syncedMd = DesignSystemMarkdown.SyncFrontMatter(title, model, existingMd);
         var written = new List<string>();
         if (!string.Equals(existingMd.Replace("\r\n", "\n", StringComparison.Ordinal), syncedMd, StringComparison.Ordinal))
         {
-            File.WriteAllText(designMdPath, syncedMd, Utf8);
+            ProfileFile.WriteAllText(designMdPath, syncedMd, Utf8);
             written.Add(DesignSystemMarkdown.FileName);
         }
 
@@ -245,14 +246,14 @@ public static partial class DesignSystemCompiler
 
         // Remove stale generated board HTML files from previous compiles (e.g. welcome.html once tokens are added, or deleted custom boards).
         var boardsDir = Path.Combine(artifactFolder, "generated", "boards");
-        if (Directory.Exists(boardsDir))
+        if (ProfileDirectory.Exists(boardsDir))
         {
-            foreach (var existingFile in Directory.GetFiles(boardsDir, "*.html"))
+            foreach (var existingFile in ProfileDirectory.GetFiles(boardsDir, "*.html"))
             {
                 var rel = $"generated/boards/{Path.GetFileName(existingFile)}";
                 if (!outputs.ContainsKey(rel))
                 {
-                    try { File.Delete(existingFile); } catch (IOException) { }
+                    try { ProfileFile.Delete(existingFile); } catch (IOException) { }
                 }
             }
         }
@@ -261,8 +262,8 @@ public static partial class DesignSystemCompiler
         foreach (var (rel, bytes) in outputs)
         {
             var full = Path.Combine(artifactFolder, rel.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllBytes(full, bytes);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
+            ProfileFile.WriteAllBytes(full, bytes);
             outputHashes[rel] = HashBytes(bytes);
             written.Add(rel);
         }
@@ -276,7 +277,7 @@ public static partial class DesignSystemCompiler
         };
         var receiptBytes = Utf8.GetBytes(JsonSerializer.Serialize(receipt, DesignSystemJsonContext.Default.DesignSystemBuildReceipt) + "\n");
         var receiptFull = Path.Combine(artifactFolder, "generated", "build.json");
-        File.WriteAllBytes(receiptFull, receiptBytes);
+        ProfileFile.WriteAllBytes(receiptFull, receiptBytes);
         written.Add("generated/build.json");
 
         return new CompileResult(model, audit, board, receipt, written, drift, slidesDiagnostics);
@@ -489,10 +490,10 @@ public static partial class DesignSystemCompiler
     internal static DesignSystemDeckPatterns LoadDeckPatterns(string artifactFolder)
     {
         var path = Path.Combine(artifactFolder, "patterns", "deck.json");
-        if (!File.Exists(path)) return new DesignSystemDeckPatterns();
+        if (!ProfileFile.Exists(path)) return new DesignSystemDeckPatterns();
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemDeckPatterns) ?? new DesignSystemDeckPatterns();
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemDeckPatterns) ?? new DesignSystemDeckPatterns();
         }
         catch (JsonException)
         {
@@ -503,13 +504,13 @@ public static partial class DesignSystemCompiler
     internal static IReadOnlyList<DesignSystemComponentRecipe> LoadComponents(string artifactFolder)
     {
         var dir = Path.Combine(artifactFolder, "components");
-        if (!Directory.Exists(dir)) return [];
+        if (!ProfileDirectory.Exists(dir)) return [];
         var list = new List<DesignSystemComponentRecipe>();
-        foreach (var file in Directory.GetFiles(dir, "*.json").Order(StringComparer.Ordinal))
+        foreach (var file in ProfileDirectory.GetFiles(dir, "*.json").Order(StringComparer.Ordinal))
         {
             try
             {
-                if (JsonSerializer.Deserialize(File.ReadAllText(file, Utf8), DesignSystemJsonContext.Default.DesignSystemComponentRecipe) is { } recipe)
+                if (JsonSerializer.Deserialize(ProfileFile.ReadAllText(file, Utf8), DesignSystemJsonContext.Default.DesignSystemComponentRecipe) is { } recipe)
                     list.Add(recipe);
             }
             catch (JsonException)
@@ -524,10 +525,10 @@ public static partial class DesignSystemCompiler
     internal static DesignSystemAssetCatalog LoadAssetCatalog(string artifactFolder)
     {
         var path = Path.Combine(artifactFolder, "assets", "catalog.json");
-        if (!File.Exists(path)) return new DesignSystemAssetCatalog();
+        if (!ProfileFile.Exists(path)) return new DesignSystemAssetCatalog();
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemAssetCatalog) ?? new DesignSystemAssetCatalog();
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemAssetCatalog) ?? new DesignSystemAssetCatalog();
         }
         catch (JsonException)
         {
@@ -538,10 +539,10 @@ public static partial class DesignSystemCompiler
     internal static DesignSystemReviewDecisionSet LoadDecisions(string artifactFolder)
     {
         var path = Path.Combine(artifactFolder, "meta", "decisions.json");
-        if (!File.Exists(path)) return new DesignSystemReviewDecisionSet();
+        if (!ProfileFile.Exists(path)) return new DesignSystemReviewDecisionSet();
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemReviewDecisionSet) ?? new DesignSystemReviewDecisionSet();
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemReviewDecisionSet) ?? new DesignSystemReviewDecisionSet();
         }
         catch (JsonException)
         {
@@ -553,21 +554,21 @@ public static partial class DesignSystemCompiler
     {
         var list = new List<DesignSystemDocEntry>();
         var mdPath = Path.Combine(artifactFolder, DesignSystemMarkdown.FileName);
-        var prose = File.Exists(mdPath) ? DesignSystemMarkdown.StripFrontMatter(File.ReadAllText(mdPath, Utf8)) : $"# {title}\n";
+        var prose = ProfileFile.Exists(mdPath) ? DesignSystemMarkdown.StripFrontMatter(ProfileFile.ReadAllText(mdPath, Utf8)) : $"# {title}\n";
         list.Add(new DesignSystemDocEntry("overview", "Overview (DESIGN.md)", DesignSystemMarkdown.FileName, prose, IsOverview: true));
 
         var docsDir = Path.Combine(artifactFolder, "docs");
-        if (Directory.Exists(docsDir))
+        if (ProfileDirectory.Exists(docsDir))
         {
-            var dirInfo = new DirectoryInfo(docsDir);
+            var dirInfo = ArtifactEntry.Directory(docsDir);
             if (dirInfo.LinkTarget is null && (dirInfo.Attributes & FileAttributes.ReparsePoint) == 0)
             {
-                foreach (var file in dirInfo.EnumerateFiles("*.md").OrderBy(static f => f.Name, StringComparer.Ordinal))
+                foreach (var file in ProfileDirectory.EnumerateFiles(docsDir, "*.md").Select(ArtifactEntry.File).OrderBy(static f => f.Name, StringComparer.Ordinal))
                 {
                     if (file.LinkTarget is not null || (file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                     var id = Path.GetFileNameWithoutExtension(file.Name);
                     if (!ArtifactName.IsValid(id) || string.Equals(id, "overview", StringComparison.OrdinalIgnoreCase)) continue;
-                    var content = File.ReadAllText(file.FullName, Utf8).Replace("\r\n", "\n", StringComparison.Ordinal);
+                    var content = ProfileFile.ReadAllText(file.FullName, Utf8).Replace("\r\n", "\n", StringComparison.Ordinal);
                     var docTitle = ExtractMarkdownTitle(content) ?? PrettifySlug(id);
                     list.Add(new DesignSystemDocEntry(id, docTitle, $"docs/{file.Name}", content, IsOverview: false));
                 }
@@ -580,10 +581,10 @@ public static partial class DesignSystemCompiler
     internal static DesignSystemPagesConfig LoadPagesConfig(string artifactFolder)
     {
         var path = Path.Combine(artifactFolder, "meta", "pages.json");
-        if (!File.Exists(path)) return new DesignSystemPagesConfig();
+        if (!ProfileFile.Exists(path)) return new DesignSystemPagesConfig();
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemPagesConfig) ?? new DesignSystemPagesConfig();
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemPagesConfig) ?? new DesignSystemPagesConfig();
         }
         catch (JsonException)
         {
@@ -595,8 +596,8 @@ public static partial class DesignSystemCompiler
     {
         const string rel = "meta/pages.json";
         var full = ArtifactPath.Combine(artifactFolder, rel);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, JsonSerializer.Serialize(config, DesignSystemJsonContext.Default.DesignSystemPagesConfig) + "\n", Utf8);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
+        ProfileFile.WriteAllText(full, JsonSerializer.Serialize(config, DesignSystemJsonContext.Default.DesignSystemPagesConfig) + "\n", Utf8);
         return rel;
     }
 
@@ -626,10 +627,10 @@ public static partial class DesignSystemCompiler
     internal static DesignSystemBoardManifest? TryLoadExistingBoard(string artifactFolder)
     {
         var path = Path.Combine(artifactFolder, "generated", "board.json");
-        if (!File.Exists(path)) return null;
+        if (!ProfileFile.Exists(path)) return null;
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemBoardManifest);
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemBoardManifest);
         }
         catch (JsonException)
         {
@@ -1210,20 +1211,20 @@ public static partial class DesignSystemCompiler
         {
             if (!ArtifactPath.IsSafe(rel)) return;
             var full = ArtifactPath.Combine(artifactFolder, rel);
-            var info = new FileInfo(full);
+            var info = ArtifactEntry.File(full);
             if (info.Exists && info.LinkTarget is null && (info.Attributes & FileAttributes.ReparsePoint) == 0)
-                result[rel] = HashBytes(File.ReadAllBytes(full));
+                result[rel] = HashBytes(ProfileFile.ReadAllBytes(full));
         }
 
-        void WalkFolder(DirectoryInfo dir, string relPrefix)
+        void WalkFolder(ArtifactEntry dir, string relPrefix)
         {
             if (!dir.Exists || dir.LinkTarget is not null || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
-            foreach (var entry in dir.EnumerateFileSystemInfos().OrderBy(static e => e.Name, StringComparer.Ordinal))
+            foreach (var entry in dir.Entries().OrderBy(static e => e.Name, StringComparer.Ordinal))
             {
                 if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                 var rel = string.IsNullOrEmpty(relPrefix) ? entry.Name : $"{relPrefix}/{entry.Name}";
-                if (entry is DirectoryInfo subDir) WalkFolder(subDir, rel);
-                else if (entry is FileInfo file) result[rel] = HashBytes(File.ReadAllBytes(file.FullName));
+                if (entry.IsDirectory) WalkFolder(entry, rel);
+                else result[rel] = HashBytes(ProfileFile.ReadAllBytes(entry.FullName));
             }
         }
 
@@ -1231,7 +1232,7 @@ public static partial class DesignSystemCompiler
         {
             if (!ArtifactPath.IsSafe(relFolder)) return;
             var full = ArtifactPath.Combine(artifactFolder, relFolder);
-            WalkFolder(new DirectoryInfo(full), relFolder);
+            WalkFolder(ArtifactEntry.Directory(full), relFolder);
         }
 
         AddFile(DesignSystemMarkdown.FileName);

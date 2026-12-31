@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Automations;
 
@@ -147,6 +148,7 @@ internal sealed class AutomationClaimStore : IAutomationClaims
     private readonly string _path;
     private readonly string _holder;
     private ClaimFile? _file;
+    private string? _version;
     private DateTimeOffset _renewedAt;
 
     /// <summary>Opens the claim file. A missing file starts with no claims; an unreadable one refuses claims until reopened.</summary>
@@ -157,7 +159,7 @@ internal sealed class AutomationClaimStore : IAutomationClaims
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(holder);
         (_path, _holder) = (path, holder);
-        _file = Load(path);
+        _file = Load(path, out _version);
     }
 
     /// <summary>The claim of an occurrence, or null.</summary>
@@ -261,11 +263,17 @@ internal sealed class AutomationClaimStore : IAutomationClaims
 
     private static string Key(string automationId, string occurrence) => automationId + "|" + occurrence;
 
-    private static ClaimFile? Load(string path)
+    private static ClaimFile? Load(string path, out string? version)
     {
+        version = null;
         try
         {
-            using var stream = StagedFileReplacement.OpenReplacedFile(path);
+            var documents = ProfileDocuments.For(path);
+            var document = documents?.Get(path);
+            if (documents is not null) version = document?.Version ?? "";
+            using Stream? stream = documents is null
+                ? StagedFileReplacement.OpenReplacedFile(path)
+                : document is null ? null : new MemoryStream(document.Content, writable: false);
             if (stream is null) return new ClaimFile();
             if (stream.Length > MaximumFileBytes ||
                 JsonSerializer.Deserialize(stream, AutomationClaimJsonContext.Default.ClaimFile) is not { Version: 1, Claims: not null } read ||
@@ -286,8 +294,21 @@ internal sealed class AutomationClaimStore : IAutomationClaims
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(file, AutomationClaimJsonContext.Default.ClaimFile);
             if (bytes.Length > MaximumFileBytes) return false;
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            SafeFile.WriteAllBytesWithoutGap(_path, bytes);
+            if (ProfileDocuments.For(_path) is { } documents)
+            {
+                // Refuse a stale claim. A competing client must never run the same occurrence twice.
+                try { _version = documents.Commit([new(_path, bytes, _version, Json: true)])[0]; }
+                catch (ProfileConflictException)
+                {
+                    _file = Load(_path, out _version);
+                    return false;
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+                SafeFile.WriteAllBytesWithoutGap(_path, bytes);
+            }
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
