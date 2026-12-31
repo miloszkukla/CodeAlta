@@ -494,7 +494,7 @@ public sealed class AltaSessionSelectionTests
 
     // A provider with two models that have their efforts; it records the model and the effort of each turn, and a turn
     // can wait for the test.
-    private sealed class GatedProvider(string key = "gated", string name = "Gated") : IAgentModelProviderRuntime, IModelProviderTurnExecutor
+    internal sealed class GatedProvider(string key = "gated", string name = "Gated") : IAgentModelProviderRuntime, IModelProviderTurnExecutor
     {
         private TaskCompletionSource? _gate;
 
