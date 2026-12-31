@@ -98,7 +98,7 @@ public sealed class SideQuestionTests
         registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
         await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() => hub.AskPromptPredictionAsync("streaming", "default", null, false,
-            null, Environment.CurrentDirectory, "predict", "transcript", static () => true, CancellationToken.None));
+            null, Environment.CurrentDirectory, "predict", static _ => ValueTask.FromResult<string?>("transcript"), CancellationToken.None));
         Assert.IsNull(runtime.Request);
     }
 
@@ -110,7 +110,7 @@ public sealed class SideQuestionTests
         registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
         await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() => hub.AskPromptPredictionAsync("kept", "default", null, false,
-            null, Environment.CurrentDirectory, "predict", "transcript", static () => true, CancellationToken.None));
+            null, Environment.CurrentDirectory, "predict", static _ => ValueTask.FromResult<string?>("transcript"), CancellationToken.None));
         Assert.IsNull(runtime.StandaloneRequest);
         Assert.AreEqual(0, runtime.SessionTurns);
     }
@@ -124,7 +124,7 @@ public sealed class SideQuestionTests
         await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         Task<(string Text, AgentSessionUsage? Usage, string Model)> AskAsync(string model)
             => hub.AskPromptPredictionAsync("streaming", model, null, true, null,
-                Environment.CurrentDirectory, "predict", "transcript", static () => true, CancellationToken.None);
+                Environment.CurrentDirectory, "predict", static _ => ValueTask.FromResult<string?>("transcript"), CancellationToken.None);
         await Assert.ThrowsExactlyAsync<UnsupportedPredictionModelException>(() => AskAsync("cheap-model"));
         Assert.IsNull(runtime.StandaloneRequest);
         var result = await AskAsync("cached");
@@ -143,7 +143,7 @@ public sealed class SideQuestionTests
         await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         Task<(string Text, AgentSessionUsage? Usage, string Model)> AskAsync(string model, bool canSend)
             => hub.AskPromptPredictionAsync("streaming", model, AgentReasoningEffort.Low, true,
-                null, Environment.CurrentDirectory, "predict", "transcript", () => canSend, CancellationToken.None);
+                null, Environment.CurrentDirectory, "predict", _ => ValueTask.FromResult(canSend ? "transcript" : null), CancellationToken.None);
         await Assert.ThrowsExactlyAsync<UnsupportedPredictionModelException>(() => AskAsync("cheap-model-2026-01-01", true));
         Assert.IsNull(runtime.Request, "An alias or fuzzy match is insufficient for a billable override.");
         await AskAsync("cheap-model", false);

@@ -331,6 +331,12 @@ public sealed partial class AgentHub : IAsyncDisposable
             }, cancellationToken)).ConfigureAwait(false);
     }
 
+    internal async Task<bool> PredictOnOpenAsync(AgentSessionHandleId handle, AgentRunId runId, CancellationToken token)
+    {
+        var entry = await AcquireSessionEntryAsync(handle, token).ConfigureAwait(false);
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.PredictOnOpenAsync(runId, token)).ConfigureAwait(false);
+    }
+
     internal async Task<bool> RecordPredictionUsageAsync(AgentSessionHandleId handle, AgentSessionUpdateEvent usage, AgentRunId sourceRun)
     {
         var entry = await AcquireSessionEntryAsync(handle, CancellationToken.None).ConfigureAwait(false);
@@ -1179,6 +1185,9 @@ public sealed partial class AgentHub : IAsyncDisposable
                 _controlGate.Release();
             }
         }
+
+        public Task<bool> PredictOnOpenAsync(AgentRunId runId, CancellationToken token)
+            => _session is AgentSession session ? session.PredictOnOpenAsync(runId, token) : Task.FromResult(false);
 
         public async Task<bool> RecordPredictionUsageAsync(AgentSessionUpdateEvent usage, AgentRunId sourceRun)
         {

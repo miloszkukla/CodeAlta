@@ -2,37 +2,46 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime.Memory;
 
 namespace CodeAlta.Orchestration.Runtime;
 
-internal sealed record SessionPredictionEligibility(string ProviderKey, PromptSuggestionSettings Settings) : IPredictionEligibilityPolicy
+internal sealed record SessionPredictionEligibility(string ProviderKey, PromptSuggestionSettings Settings, string? EffectiveMode = null) : IPredictionEligibilityPolicy
 {
-    public bool Allows(AgentSendOptions send, string? permissionMode, bool confidential, bool processHosted, string? model)
-        => PredictionEligibilityPolicy.Default.Allows(send, permissionMode, confidential, processHosted, model)
+    public bool Allows(AgentSendOptions send, string? permissionMode, bool confidential, bool sandboxed, string? model)
+        => PredictionEligibilityPolicy.Default.Allows(send, permissionMode ?? EffectiveMode, confidential, sandboxed, model)
             && Settings is { Enabled: true, Mode: PromptSuggestionMode.Separate }
-            && !Settings.IsExcluded(model) && !Settings.IsExcluded(Settings.ModelFor(ProviderKey))
-            && (Settings.SampleRate >= 1 || Random.Shared.NextDouble() < Settings.SampleRate);
+            && !Settings.IsExcluded(model) && !Settings.IsExcluded(Settings.ModelFor(ProviderKey));
+
+    public bool SampleOnOpen() => Settings.CatchUpSampleRate is { } rate && Random.Shared.NextDouble() < rate;
+
+    public PredictionTiming Sample()
+    {
+        if (Settings.SampleRate >= 1 || Random.Shared.NextDouble() < Settings.SampleRate) return PredictionTiming.Live;
+        // Only an explicit catch-up rate can opt a local turn into a later request.
+        return Settings.CatchUpSampleRate > 0 ? PredictionTiming.OnOpen : PredictionTiming.Skip;
+    }
 }
 
 internal interface IPredictionContextProvider
 {
-    string? GetTranscript(AgentPredictionInput input);
+    string? GetTranscript(AgentPredictionInput input, AgentSecretMasker? masker = null);
 }
 
 internal sealed class TranscriptPredictionContext : IPredictionContextProvider
 {
     internal static readonly TranscriptPredictionContext Instance = new();
 
-    public string? GetTranscript(AgentPredictionInput input)
+    public string? GetTranscript(AgentPredictionInput input, AgentSecretMasker? masker = null)
         => input.Messages.LastOrDefault() is { Kind: AgentContentKind.Assistant } answer && answer.RunId == input.RunId
             && input.Messages.LastOrDefault(static message => message.Kind == AgentContentKind.User)?.RunId == input.RunId
-            ? Transcript(input.Messages) : null;
+            ? Transcript(input.Messages, masker) : null;
 
     // Limit both the number of messages (at capture) and their text. Give the latest question and answer room
     // even if one of them is a long paste. User event details distinguish typed text from attachments and host notes.
-    internal static string? Transcript(IReadOnlyList<AgentContentCompletedEvent> messages)
+    internal static string? Transcript(IReadOnlyList<AgentContentCompletedEvent> messages, AgentSecretMasker? masker = null)
     {
         const int charsPerMessage = 2048;
         var transcript = new StringBuilder();
@@ -42,7 +51,17 @@ internal sealed class TranscriptPredictionContext : IPredictionContextProvider
             var user = message.Kind == AgentContentKind.User;
             if (user) humanTurn = MemoryTranscriptExtractor.IsHumanUserEvent(message);
             if (!humanTurn) continue;
+            // Older held Fleet messages predate signed sender provenance. Never promote their
+            // attribution or the response to human context, including after a queue is restored.
+            if (user && message.Content.StartsWith("[CodeAlta peer-agent message]", StringComparison.Ordinal))
+            {
+                humanTurn = false;
+                continue;
+            }
+            // The masker's current secrets can include ones unknown when the journal was written.
+            // Replace them before truncation, including a secret straddling the cut.
             var text = user ? UserText(message) : message.Content;
+            if (masker is not null) text = masker.MaskText(text);
             if (string.IsNullOrWhiteSpace(text))
             {
                 if (user) humanTurn = false;

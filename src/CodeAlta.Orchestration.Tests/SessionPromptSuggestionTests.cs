@@ -12,7 +12,7 @@ namespace CodeAlta.Orchestration.Tests;
 /// or from a separate request. Neither kind of suggestion belongs to the conversation.
 /// </summary>
 [TestClass]
-public sealed class SessionPromptSuggestionTests
+public sealed partial class SessionPromptSuggestionTests
 {
     private const string Instruction = "Next prompt suggestion:";
     private const string Reply = "Done.\n<next_prompt>run the tests</next_prompt>";
@@ -150,7 +150,9 @@ public sealed class SessionPromptSuggestionTests
                 CancellationToken.None).WithinAsync(TestDeadlines.Hang);
             Assert.IsNotNull(fork);
         }
-        Assert.HasCount(3, provider.Requests);
+        await SendAsync(host, fork!, "private direct send");
+        Assert.IsFalse(await host.RuntimeService.CanPredictAsync(fork!, provider.Descriptor.ProviderId.Value, CancellationToken.None));
+        Assert.HasCount(4, provider.Requests);
         Assert.IsFalse(provider.PredictionStarted.Task.IsCompleted);
         Assert.AreEqual(fork, await host.RuntimeService.ShowSideForkAsync(source.SessionId, fork, []));
         var offered = FirstSuggestionAsync(host, fork!);
@@ -169,13 +171,14 @@ public sealed class SessionPromptSuggestionTests
     [TestMethod]
     [DataRow("fake-model")]
     [DataRow("prediction-model")]
+    [DataRow("served-alias")]
     public async Task SeparateSuggestion_ExclusionOfSourceOrPredictionModelPreventsRequest(string excluded)
     {
         using var temp = TempDirectory.Create();
         var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
         settings.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, "prediction-model", null,
             null, null, [excluded.ToUpperInvariant()]);
-        var provider = new AnsweringProvider();
+        var provider = new AnsweringProvider { ReportedModel = "served-alias" };
         await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
         var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Source");
         await SendAsync(host, session.SessionId);
@@ -460,13 +463,14 @@ public sealed class SessionPromptSuggestionTests
         Assert.Fail($"{result.Outcome} {result.Code}: {string.Join(" | ", errors)}");
     }
 
-    private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, AnsweringProvider provider, bool showsSuggestions)
+    private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, AnsweringProvider provider, bool showsSuggestions, bool sandbox = false)
         => CodeAltaHost.CreateAsync(
             new CodeAltaHostOptions
             {
                 GlobalRoot = temp.GlobalRoot,
                 CurrentProjectPath = temp.ProjectRoot,
                 IsHeadless = true,
+                SandboxBackend = sandbox ? new SessionSandboxTests.InProcessBackend() : null,
                 AutoApproveOwnedPermissions = true,
                 OwnedCommandReceiptCapacity = 32,
                 ShowsPromptSuggestions = showsSuggestions,
@@ -491,9 +495,11 @@ public sealed class SessionPromptSuggestionTests
         public TaskCompletionSource<string> PredictionReply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string Reply { get; set; } = "An answer.";
-        public bool Refused { get; init; }
+        public Action? OnAnswer { get; set; }
+        public bool Refused { get; set; }
+        public string? ReportedModel { get; set; }
 
-        public ModelProviderDescriptor Descriptor { get; } = new(new ModelProviderId("fake-suggestions"), "Fake Suggestions") { ProviderType = "openai-responses", DefaultModelId = "fake-model" };
+        public ModelProviderDescriptor Descriptor { get; set; } = new(new ModelProviderId("fake-suggestions"), "Fake Suggestions") { ProviderType = "openai-responses", DefaultModelId = "fake-model" };
 
         public ModelProviderRuntimeDescriptor RuntimeDescriptor { get; } = new()
         {
@@ -525,6 +531,7 @@ public sealed class SessionPromptSuggestionTests
         public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
         {
             Requests.Enqueue(request);
+            if (!request.IsStandalone) OnAnswer?.Invoke();
             var reply = Reply;
             if (request.IsStandalone)
             {
@@ -538,7 +545,8 @@ public sealed class SessionPromptSuggestionTests
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(reply)]),
                 SuppressPromptPrediction = Refused,
                 Usage = request.IsPromptPrediction ? new AgentSessionUsage(LastOperation:
-                    new AgentOperationUsageSnapshot(InputTokens: 10, OutputTokens: 3, Cost: 0.01)) : null,
+                    new AgentOperationUsageSnapshot(InputTokens: 10, OutputTokens: 3, Cost: 0.01))
+                    : ReportedModel is not null ? new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(ReportedModel, 890, 51)) : null,
             };
         }
 

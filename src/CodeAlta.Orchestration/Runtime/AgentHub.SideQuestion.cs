@@ -96,28 +96,27 @@ public sealed partial class AgentHub
     internal async Task<string> AskWithoutSessionAsync(string providerKey, string? modelId, AgentReasoningEffort? reasoningEffort,
         string workingDirectory, string purpose, string systemMessage, Func<AgentModelInfo?, string> prompt,
         Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken)
-        => (await AskStandaloneAsync(providerKey, modelId, reasoningEffort, workingDirectory, purpose, systemMessage, prompt,
-            onText, cancellationToken, isOverride: false, predictionAllowed: null).ConfigureAwait(false)).Text;
+        => (await AskStandaloneAsync(providerKey, modelId, reasoningEffort, workingDirectory, purpose, systemMessage,
+            (info, _) => ValueTask.FromResult<string?>(prompt(info)), onText, cancellationToken, isOverride: false, prediction: false).ConfigureAwait(false)).Text;
 
     // Keep an automatic request distinct from an explicit side question. Never pass the source session's
     // continuation, provider state, environment or tool definitions to a standalone executor.
     internal Task<(string Text, AgentSessionUsage? Usage, string Model)> AskPromptPredictionAsync(string providerKey,
         string? modelId, AgentReasoningEffort? effort, bool isOverride, AgentSessionState? state, string workingDirectory,
-        string instructions, string transcript, Func<bool> canSend, CancellationToken cancellationToken)
+        string instructions, Func<CancellationToken, ValueTask<string?>> prepare, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(canSend);
-        ArgumentException.ThrowIfNullOrWhiteSpace(transcript);
+        ArgumentNullException.ThrowIfNull(prepare);
         if (state is { ProviderKey.Length: > 0 } && !string.Equals(state.ProviderKey, providerKey, StringComparison.OrdinalIgnoreCase))
             throw new NotSupportedException("The prediction provider no longer matches the source session.");
         if (isOverride) ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
         return AskStandaloneAsync(providerKey, modelId, effort, workingDirectory, "prompt-prediction", instructions,
-            _ => transcript, static (_, _) => ValueTask.CompletedTask, cancellationToken, isOverride, canSend);
+            (_, token) => prepare(token), static (_, _) => ValueTask.CompletedTask, cancellationToken, isOverride, prediction: true);
     }
 
     private async Task<(string Text, AgentSessionUsage? Usage, string Model)> AskStandaloneAsync(string providerKey,
         string? modelId, AgentReasoningEffort? reasoningEffort, string workingDirectory, string purpose, string systemMessage,
-        Func<AgentModelInfo?, string> prompt, Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken,
-        bool isOverride, Func<bool>? predictionAllowed)
+        Func<AgentModelInfo?, CancellationToken, ValueTask<string?>> prompt, Func<string, CancellationToken, ValueTask> onText,
+        CancellationToken cancellationToken, bool isOverride, bool prediction)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
@@ -132,7 +131,6 @@ public sealed partial class AgentHub
         if (runtime is not IAgentModelProviderRuntime agent)
             throw new NotSupportedException($"The provider '{providerKey}' answers no request without a session.");
         var registration = agent.CreateProviderRegistration();
-        var prediction = predictionAllowed is not null;
         // Even a raw plugin can add tools, start a process or route a new interaction as user-initiated.
         // Require an explicit opt-in before model discovery or transmission of any text.
         if (prediction && registration.TurnExecutor is not IAgentProviderPromptPredictions)
@@ -177,6 +175,13 @@ public sealed partial class AgentHub
                 : (AgentReasoningEffort?)null)
             : reasoningEffort;
 
+        // A request of the provider like the others: it waits for a free one in turn.
+        using var slot = _modelProviderRegistry.GetRequestGate(providerId) is { } gate
+            ? await gate.AcquireAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        var body = await prompt(modelInfo, cancellationToken).ConfigureAwait(false);
+        if (prediction && string.IsNullOrWhiteSpace(body)) return (string.Empty, null, model);
+        ArgumentNullException.ThrowIfNull(body);
         var sessionId = $"{purpose}:{Guid.CreateVersion7():N}";
         var request = new AgentTurnRequest
         {
@@ -191,7 +196,7 @@ public sealed partial class AgentHub
             ReasoningEffort = effectiveReasoningEffort,
             Conversation =
             [
-                new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text(prompt(modelInfo))]),
+                new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text(body)]),
             ],
             Tools = [],
             IsStandalone = true,
@@ -210,11 +215,6 @@ public sealed partial class AgentHub
         };
         Func<AgentTurnDelta, CancellationToken, ValueTask> onDelta =
             (delta, token) => delta.Kind == AgentContentKind.Assistant && delta.Text.Length > 0 ? onText(delta.Text, token) : ValueTask.CompletedTask;
-        // A request of the provider like the others: it waits for a free one in turn.
-        using var slot = _modelProviderRegistry.GetRequestGate(providerId) is { } gate
-            ? await gate.AcquireAsync(cancellationToken).ConfigureAwait(false)
-            : null;
-        if (predictionAllowed is not null && !predictionAllowed()) return (string.Empty, null, model);
         cancellationToken.ThrowIfCancellationRequested();
         try
         {

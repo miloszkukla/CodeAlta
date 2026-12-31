@@ -596,7 +596,19 @@ public sealed record AgentSessionUpdateEvent(
     /// <summary>Timing of this request's output, recorded with its usage instead of journaling deltas.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentGenerationSample? Generation { get; init; }
+
+    /// <summary>Do not use this exchange or earlier history as prediction context.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PredictionBlocked { get; init; }
+
+    /// <summary>A turn sampled only for a later open. No automatic request was made for it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AgentDeferredPrediction? DeferredPrediction { get; init; }
 }
+
+/// <summary>Source identities to recheck before predicting on open. Contains no conversation text.</summary>
+public sealed record AgentDeferredPrediction(string? Model, string? SessionModel, string? ReportedModel,
+    long? ProviderTransferEventOffset);
 
 /// <summary>
 /// Session-scoped sticky notes state update.

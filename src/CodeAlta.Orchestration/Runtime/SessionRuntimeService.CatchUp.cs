@@ -59,6 +59,8 @@ public sealed partial class SessionRuntimeService
             ImportedTurn? imported = null;
             var status = await CatchUpExternalTurnsCoreAsync(sessionId, ShowsPromptSuggestions ? turn => imported = turn : null).ConfigureAwait(false);
             // The import has released its lease and the joiners of the import (including sends) have been told.
+            if (ShowsPromptSuggestions && imported is null && status is CatchUpNone or CatchUpUnchanged)
+                imported = await ClaimDeferredPredictionAsync(sessionId).ConfigureAwait(false);
             if (imported is not null) await PredictImportedTurnAsync(imported).ConfigureAwait(false);
             return status;
         }, CancellationToken.None);

@@ -8,9 +8,10 @@ namespace CodeAlta.Orchestration.Runtime;
 
 public sealed partial class SessionRuntimeService
 {
-    // Only an actual append on opening the session supplies a candidate. Absence of a saved suggestion is
-    // ambiguous (including an abstention or an already billed request), so never infer one from a read.
-    private sealed record ImportedTurn(SessionViewDescriptor Session, AgentPredictionInput Input, string Path, JournalStamp Stamp);
+    // Only a new import or an explicit, unclaimed local deferral supplies a candidate.
+    // Absence of a saved suggestion may mean an abstention or an already billed request.
+    private sealed record ImportedTurn(SessionViewDescriptor Session, AgentPredictionInput Input, string Path, JournalStamp Stamp,
+        PromptSuggestionSettings Settings);
 
     private void CaptureImportedTurn(SessionViewDescriptor session, AgentExternalTurn turn,
         AgentExternalTurnJournal.Prepared prepared, Action<ImportedTurn> ready)
@@ -18,7 +19,7 @@ public sealed partial class SessionRuntimeService
         try
         {
             if (session.Hidden || IsNonUserDrivenSession(session) || _agentHub.SecretMasker is not { } masker
-                || _configStore.LoadGlobalPromptSuggestionSettings() is not { Enabled: true, Mode: PromptSuggestionMode.Separate }) return;
+                || _configStore.LoadGlobalPromptSuggestionSettings() is not { Enabled: true, Mode: PromptSuggestionMode.Separate } settings) return;
 
             // A compaction or a turn ending in a tool request must not revive an earlier answer.
             if (turn.IsCompaction || turn.TriggerText is not null || turn.Messages.Count < 2
@@ -36,7 +37,7 @@ public sealed partial class SessionRuntimeService
             var path = new AgentRuntimePathLayout(_catalogOptions.StateRoot).GetSessionFilePath(session.SessionId, session.CreatedAt);
             if (JournalStamp.Read(path) is not { } stamp) return;
             ready(new(session, new AgentPredictionInput(run, session.ModelId, session.WorktreeDirectory ?? session.WorkingDirectory,
-                prepared.State, [.. masked.OfType<AgentContentCompletedEvent>()]), path, stamp));
+                prepared.State, [.. masked.OfType<AgentContentCompletedEvent>()], SessionModel: session.ModelId), path, stamp, settings));
         }
         catch (Exception) { /* Predicting is optional. The import is already committed. */ }
     }
@@ -75,12 +76,12 @@ public sealed partial class SessionRuntimeService
             var token = source.Token;
             var key = session.ResolvedProviderKey;
             var version = _agentHub.GetProviderRegistrationVersion(key);
-            var settings = _configStore.LoadGlobalPromptSuggestionSettings();
+            var settings = turn.Settings;
             var strategy = new StandalonePromptPrediction(_agentHub, key,
-                settings with { SampleRate = settings.CatchUpSampleRate ?? settings.SampleRate });
+                settings with { SampleRate = settings.CatchUpSampleRate ?? settings.SampleRate }, this);
             var lineage = await ReadConfidentialLineageAsync(session, token).ConfigureAwait(false);
             var space = await _spaceCatalog.ResolveSessionSpaceAsync(session.SpaceId, session.ProjectRef, token).ConfigureAwait(false);
-            bool Current() => !token.IsCancellationRequested && !_forwarding.IsClosed && !_entries.ContainsKey(id)
+            bool Current() => _managedPolicies.Current.SendRefusal is null && !token.IsCancellationRequested && !_forwarding.IsClosed && !_entries.ContainsKey(id)
                 && !_transitions.ContainsKey(id) && OwnedSendActive?.Invoke(id) != true && !_cloudWork.ContainsKey(id)
                 && JournalStamp.Read(turn.Path) == turn.Stamp && settings == _configStore.LoadGlobalPromptSuggestionSettings()
                 && _agentHub.GetProviderRegistrationVersion(key) == version && IsProviderInSpace(key, space.Id)
@@ -88,11 +89,11 @@ public sealed partial class SessionRuntimeService
 
             if (!Current() || !_agentHub.SelectionProviders.Any(provider => provider.IsEnabled && provider.ProviderId.Value == key)) return;
             if (await TryGetSessionSandboxAsync(id, token).ConfigureAwait(false) is not { } sandbox) return;
-            var user = turn.Input.Messages[0];
+            var user = turn.Input.Messages.Last(static message => message.Kind == AgentContentKind.User);
             var send = new AgentSendOptions { Input = AgentInput.Text(user.Content), Provenance = user.Provenance,
                 IsNonHumanCaller = user.IsNonHumanCaller, SourceSessionId = user.SourceSessionId };
             if (!strategy.Eligibility.Allows(send, ModeOrDefaults(session.PermissionMode, key), lineage.IsConfidential(_configStore) != false,
-                sandbox.IsSandboxed, turn.Input.Model) || !Current()) return;
+                sandbox.IsSandboxed, turn.Input.Model) || strategy.Eligibility.Sample() != PredictionTiming.Live || !Current()) return;
 
             var result = await strategy.PredictAsync(turn.Input, Current, token).ConfigureAwait(false);
             if (result.Usage is null && result.Suggestion is null) return;

@@ -28,7 +28,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
     /// <summary>Gets the fraction of eligible replies that request a separate suggestion.</summary>
     public double SampleRate { get; init; } = 1;
 
-    /// <summary>Gets the fraction for a newly imported turn. Null uses the live rate.</summary>
+    /// <summary>Gets the sampling rate on open. Null uses the live rate for imports and disables local deferral.</summary>
     public double? CatchUpSampleRate { get; init; }
 
     /// <summary>Gets the version of the instructions for separate requests.</summary>

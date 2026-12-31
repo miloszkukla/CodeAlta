@@ -46,6 +46,8 @@ public sealed class StandalonePromptPredictionTests
         Assert.IsFalse(transcript.Contains("private", StringComparison.Ordinal));
         Assert.IsLessThan(2200, transcript.Length);
         Assert.IsNull(TranscriptPredictionContext.Transcript([assistant]));
+        var legacy = user with { Content = "[CodeAlta peer-agent message]\nSource session: agent" };
+        Assert.IsNull(TranscriptPredictionContext.Transcript([legacy, assistant]));
         var imageOnly = user with { Details = AgentSession.SerializeAgentInput(new AgentInput([image, plugin])) };
         Assert.IsNull(TranscriptPredictionContext.Transcript([imageOnly, assistant]));
         Assert.IsNull(TranscriptPredictionContext.Transcript([user with { Details = null }, assistant]));
@@ -64,7 +66,10 @@ public sealed class StandalonePromptPredictionTests
         Assert.IsFalse(policy.Allows(Send(AgentPromptProvenance.SideQuestion), null, false, false, "model"));
         Assert.IsFalse(policy.Allows(Send(AgentPromptProvenance.Automation), null, false, false, "model"));
         var never = policy with { Settings = policy.Settings with { SampleRate = 0 } };
-        Assert.IsFalse(never.Allows(Send(), null, false, false, "model"));
+        Assert.AreEqual(PredictionTiming.Skip, never.Sample());
+        Assert.AreEqual(PredictionTiming.Live, policy.Sample());
+        Assert.AreEqual(PredictionTiming.OnOpen, (never with { Settings = never.Settings with { CatchUpSampleRate = 1 } }).Sample());
+        Assert.IsFalse((policy with { EffectiveMode = "plan" }).Allows(Send(), null, false, false, "model"));
     }
 
     [TestMethod]

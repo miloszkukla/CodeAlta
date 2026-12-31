@@ -7,7 +7,8 @@ namespace CodeAlta.Orchestration.Runtime;
 
 // The prediction uses the same provider's standalone execution path as side questions. No registered tools,
 // provider session, continuation handle or journal of the answering turn goes into the request.
-internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderKey, PromptSuggestionSettings Settings)
+internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderKey, PromptSuggestionSettings Settings,
+    SessionRuntimeService Runtime, string? EffectiveMode = null)
     : AgentPromptSuggestionStrategy.Separate
 {
     private const string BaseInstructions = """
@@ -30,28 +31,38 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
         _ => throw new NotSupportedException("Unknown prediction prompt version."),
     };
 
-    internal override IPredictionEligibilityPolicy Eligibility => new SessionPredictionEligibility(ProviderKey, Settings);
+    internal override IPredictionEligibilityPolicy Eligibility => new SessionPredictionEligibility(ProviderKey, Settings, EffectiveMode);
     internal IPredictionContextProvider Context { get; init; } = TranscriptPredictionContext.Instance;
     internal IPredictionSafetyPolicy Safety { get; init; } = PredictionSafetyPolicy.Instance;
 
     internal override async Task<AgentPredictionResult> PredictAsync(AgentPredictionInput input,
         Func<bool> isCurrent, CancellationToken cancellationToken)
     {
-        if (!Safety.AllowsSource(input) || Context.GetTranscript(input) is not { } transcript) return default;
+        if (!isCurrent() || !Safety.AllowsSource(input) || Hub.SecretMasker is not { } masker) return default;
         var model = Settings.ModelFor(ProviderKey);
-        var sourceModel = input.Model ?? Hub.SelectionProviders.FirstOrDefault(descriptor =>
+        var sessionModel = input.SessionModel ?? Hub.SelectionProviders.FirstOrDefault(descriptor =>
             string.Equals(descriptor.ProviderId.Value, ProviderKey, StringComparison.OrdinalIgnoreCase))?.DefaultModelId;
-        if (Settings.IsExcluded(sourceModel) || Settings.IsExcluded(model)) return default;
+        var sourceModel = input.Model ?? sessionModel;
+        if (Settings.IsExcluded(sessionModel) || Settings.IsExcluded(sourceModel) || Settings.IsExcluded(input.ReportedModel)
+            || Settings.IsExcluded(model) || !await Runtime.CanPredictAsync(input.State.SessionId, ProviderKey, cancellationToken, model, sourceModel).ConfigureAwait(false)) return default;
+
+        async ValueTask<string?> PrepareAsync(CancellationToken token)
+        {
+            if (!isCurrent() || !await Runtime.CanPredictAsync(input.State.SessionId, ProviderKey, token, model, sourceModel).ConfigureAwait(false)) return null;
+            var transcript = Context.GetTranscript(input, masker);
+            return isCurrent() ? masker.MaskText(transcript) : null;
+        }
+
         await Hub.PredictionSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!isCurrent()) return default;
             var (text, usage, actualModel) = await Hub.AskPromptPredictionAsync(ProviderKey, model ?? sourceModel,
-                Settings.Effort, model is not null, input.State, input.WorkingDirectory, Instructions(Settings.PromptVersion), transcript,
-                isCurrent, cancellationToken).ConfigureAwait(false);
+                Settings.Effort, model is not null, input.State, input.WorkingDirectory, Instructions(Settings.PromptVersion),
+                PrepareAsync, cancellationToken).ConfigureAwait(false);
             var parsed = Parse(text);
             var suggestion = parsed?.Suggestion;
-            if (suggestion is not null && !Safety.AllowsSuggestion(suggestion)) suggestion = null;
+            if (suggestion is not null && (!Safety.AllowsSuggestion(suggestion) || Settings.IsExcluded(actualModel))) suggestion = null;
             if (LogManager.IsInitialized)
             {
                 var outcome = parsed is null ? "invalid" : parsed.Value.Suggestion is null ? "abstained"

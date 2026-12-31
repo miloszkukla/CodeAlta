@@ -255,6 +255,33 @@ public sealed class PredictionPublisherTests
     }
 
     [TestMethod]
+    public async Task ManagedPolicyBlockingSends_AllowsImportWithoutSendingTheExternalTurnForPrediction()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Import")).SessionId;
+        await SendAsync(host, id);
+        new CodeAltaConfigStore(host.CatalogOptions).SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        provider.External = ExternalTurn(human: true);
+        var requests = 0;
+        provider.Predict = (_, _) =>
+        {
+            requests++;
+            return Task.FromResult(ScriptedTurnProvider.Answer("""{"suggestion":"show tests"}"""));
+        };
+        host.RuntimeService.ManagedPolicies.Set("org:policy", new ManagedPolicy { Source = "Organization", FreshPolicyMissing = true });
+        Assert.IsNotNull(host.RuntimeService.ManagedPolicies.Current.SendRefusal);
+
+        Assert.AreEqual("appended", await host.Commands.CatchUpExternalTurnsAsync(id).WithinAsync(TestDeadlines.Hang));
+        Assert.AreEqual(0, requests);
+        var summary = await host.SessionViewCatalog.JournalStore.CreateSessionStore().GetSessionSummaryAsync(id);
+        Assert.IsNotNull(summary);
+        Assert.AreEqual("External answer", summary.Summary);
+        Assert.IsNull(summary.PromptSuggestion);
+    }
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(true, false)]
     [DataRow(true, true)]
@@ -301,6 +328,76 @@ public sealed class PredictionPublisherTests
         Assert.IsNull(summary.PromptSuggestion);
         var updates = await host.SessionViewCatalog.JournalStore.CreateSessionStore().ReadUsageUpdatesAsync(id);
         Assert.HasCount(1, updates.Where(static update => update.Operation.Initiator == "prompt-prediction"));
+    }
+
+    [TestMethod]
+    public async Task LivePredictionRemasksImportedMessagesAfterSecretRotation()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        var settings = new CodeAltaConfigStore(host.CatalogOptions);
+        settings.SaveGlobalPromptSuggestions(false);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Import")).SessionId;
+        await SendAsync(host, id);
+        provider.External = ExternalTurn(true);
+        Assert.AreEqual("appended", await host.Commands.CatchUpExternalTurnsAsync(id).WithinAsync(TestDeadlines.Hang));
+        host.AgentHub.SecretMasker!.Retain("private-value");
+        var transcript = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Predict = (request, _) =>
+        {
+            transcript.TrySetResult(((AgentMessagePart.Text)request.Conversation.Single().Parts.Single()).Value);
+            return Task.FromResult(ScriptedTurnProvider.Answer("""{"suggestion":null}"""));
+        };
+        settings.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        settings.SaveGlobalPromptSuggestions(true);
+        await SendAsync(host, id);
+        var text = await transcript.Task.WithinAsync(TestDeadlines.Hang);
+        StringAssert.Contains(text, "Outside ***");
+        Assert.IsFalse(text.Contains("private-value", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow("archive")]
+    [DataRow("transfer")]
+    [DataRow("withdraw")]
+    public async Task DeferredPredictionCannotSurviveLossOfEligibility(string change)
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        await File.WriteAllTextAsync(host.CatalogOptions.ConfigPath, """
+            [sessions]
+            prompt_suggestion_mode = "separate"
+            prompt_suggestion_sample_rate = 0.0
+            prompt_suggestion_catch_up_sample_rate = 1.0
+            """);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Deferred")).SessionId;
+        var attempts = 0;
+        provider.Predict = (_, _) =>
+        {
+            attempts++;
+            return Task.FromResult(ScriptedTurnProvider.Answer("""{"suggestion":"show tests"}"""));
+        };
+        await SendAsync(host, id);
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(id).WithinAsync(TestDeadlines.Hang));
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        Assert.IsTrue((await store.ReadEventsAsync(id)).OfType<AgentSessionUpdateEvent>().Any(static update => update.DeferredPrediction is not null));
+        if (change == "archive")
+            Assert.AreEqual("ok", (await host.RuntimeService.SetSessionArchivedAsync(id, archived: true, withChildren: false)).Status);
+        else if (change == "transfer")
+        {
+            foreach (var key in new[] { "target", "prediction-test" })
+            {
+                var before = await host.RuntimeService.ReadProviderSelectionAsync(id);
+                Assert.IsNotNull(before);
+                Assert.AreEqual("ok", await host.RuntimeService.SelectOwnedProviderAsync(before, key).WithinAsync(TestDeadlines.Hang));
+            }
+        }
+        else await File.WriteAllTextAsync(host.CatalogOptions.ConfigPath, "[sessions]\nprompt_suggestion_mode = 'separate'\n");
+        await host.Commands.CatchUpExternalTurnsAsync(id).WithinAsync(TestDeadlines.Hang);
+        Assert.AreEqual(0, attempts);
+        Assert.IsNull((await store.GetSessionSummaryAsync(id))?.PromptSuggestion);
     }
 
     private static AgentExternalTurns ExternalTurn(bool human)

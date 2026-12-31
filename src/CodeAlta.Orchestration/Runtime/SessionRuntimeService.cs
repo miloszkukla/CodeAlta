@@ -2651,15 +2651,17 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             TitleInstructions = _instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.SessionTitle) ? null : SessionTitleGuidance,
             // A suggestion is for somebody who reads it and writes the next prompt: not in a host that shows none,
             // and not for a session an agent drives. The setting is read at each prompt.
-            PromptSuggestions = ShowsPromptSuggestions && (string.IsNullOrWhiteSpace(session.ParentSessionId) || IsUserCreatedActor(session.CreatedBy)),
+            PromptSuggestions = ShowsPromptSuggestions && !IsNonUserDrivenSession(session),
             PromptSuggestionInstructions = PromptSuggestionGuidance,
             PromptSuggestionsEnabled = () => _configStore.LoadGlobalPromptSuggestionSettings() is { Enabled: true, Mode: PromptSuggestionMode.Inline },
             PromptSuggestionStrategy = () => _configStore.LoadGlobalPromptSuggestionSettings() switch
             {
                 { Enabled: true, Mode: PromptSuggestionMode.Inline } => new AgentPromptSuggestionStrategy.Inline(PromptSuggestionGuidance),
                 { Enabled: true, Mode: PromptSuggestionMode.Separate } settings
-                    when providerBoundary.AllowsStandaloneRequest && _agentHub.GetProviderRegistrationVersion(providerKey) == providerVersion
-                    => new StandalonePromptPrediction(_agentHub, providerKey, settings),
+                    when providerBoundary.AllowsStandaloneRequest && _managedPolicies.Current.SendRefusal is null
+                        && _agentHub.GetProviderRegistrationVersion(providerKey) == providerVersion
+                    => new StandalonePromptPrediction(_agentHub, providerKey, settings, this,
+                        ModeOrDefaults(_entries.TryGetValue(session.SessionId, out var current) ? current.PermissionMode : session.PermissionMode, providerKey)),
                 _ => null,
             },
             PredictionPublisher = new PredictionPublisher(this, session.SessionId, ticket, providerKey),

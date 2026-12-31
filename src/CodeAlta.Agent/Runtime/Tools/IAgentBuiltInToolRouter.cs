@@ -27,4 +27,7 @@ public interface IAgentBuiltInToolRouter
     /// admitted, or null to start it as a child of this process.
     /// </summary>
     Runtime.IAgentProcessHost? ProcessHost { get; }
+
+    /// <summary>Whether the current turn is confined, including tools routed through a sandbox worker.</summary>
+    bool IsSandboxed => ProcessHost is not null;
 }

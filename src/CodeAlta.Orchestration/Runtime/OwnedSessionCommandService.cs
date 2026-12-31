@@ -1172,7 +1172,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                         {
                             Input = prepared.Input,
                             AskId = operation.AskSubmission?.AskId,
-                            Provenance = operation.Request.Provenance,
+                            Provenance = prepared.Session.Hidden ? AgentPromptProvenance.SideQuestion : operation.Request.Provenance,
                             ModelOverride = prepared.SkillOverride?.ModelId,
                             ReasoningEffortOverride = prepared.SkillOverride?.ReasoningEffort,
                             HasReasoningEffortOverride = prepared.SkillOverride?.HasReasoningEffortOverride == true,

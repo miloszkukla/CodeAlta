@@ -311,7 +311,7 @@ public sealed class CodeAltaSessionSettingsDocument
     [JsonPropertyName("prompt_suggestion_sample_rate")]
     public double? PromptSuggestionSampleRate { get; set; }
 
-    /// <summary>Gets or sets the sampling rate on an external turn imported when the session opens.</summary>
+    /// <summary>Gets or sets the sampling rate on open for imported turns and explicitly deferred local replies.</summary>
     [JsonPropertyName("prompt_suggestion_catch_up_sample_rate")]
     public double? PromptSuggestionCatchUpSampleRate { get; set; }
 

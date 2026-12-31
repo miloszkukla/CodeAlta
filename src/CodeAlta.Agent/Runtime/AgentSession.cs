@@ -856,7 +856,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
             var fileChangeTracker = new AgentTurnFileChangeTracker(_summary.ExecutionDirectory);
             // Read once: the run is asked for a suggestion, and tells it, or neither.
             var strategy = SuggestionStrategy();
-            string? nextPrompt = null;
+            var suppressPrediction = false;
             var (runModelId, runEffort, isModelOverridden, isTemporaryOverride) = ResolveRunModelAndEffort(options);
             _activeRunModelId = runModelId;
             _activeRunContextSize = options.ContextSizeOverride ?? _contextSize;
@@ -976,10 +976,11 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                         modelIdOverride: isModelOverridden ? runModelId : null)
                     .ConfigureAwait(false);
 
-                if (response.SuppressPromptPrediction) strategy = null;
+                suppressPrediction |= response.SuppressPromptPrediction;
+                if (suppressPrediction) strategy = null;
                 // The suggestion is the one of the last answer: an answer without one suggests nothing.
-                nextPrompt = await AppendAssistantMessageAsync(
-                        response,
+                var (nextPrompt, hasAnswer) = await AppendAssistantMessageAsync(
+                        response, suppressPrediction,
                         runId,
                         instructionBundle.SystemMessage,
                         instructionBundle.DeveloperInstructions,
@@ -1026,6 +1027,13 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                             modelIdOverride: isModelOverridden ? runModelId : null)
                         .ConfigureAwait(false);
 
+                    var prediction = strategy as AgentPromptSuggestionStrategy.Separate;
+                    var timing = hasAnswer && prediction?.Eligibility is { } eligibility
+                        && eligibility.Allows(options, run.PermissionMode, _options.ProviderBoundary?.IsConfidential == true,
+                            _options.BuiltInToolRouter?.IsSandboxed == true, runModelId)
+                        ? eligibility.Sample() : PredictionTiming.Skip;
+                    var source = timing == PredictionTiming.Skip ? null : new AgentDeferredPrediction(runModelId,
+                        _options.Model ?? _summary.ModelId, response.Usage?.LastOperation?.Model, _state.ProviderTransferEventOffset);
                     var idleEvent = new AgentSessionUpdateEvent(
                         ProviderId,
                         SessionId,
@@ -1033,15 +1041,16 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                         runId,
                         AgentSessionUpdateKind.Idle,
                         null,
-                        Usage: _state.Usage);
+                        Usage: _state.Usage)
+                    {
+                        DeferredPrediction = timing == PredictionTiming.OnOpen ? source : null,
+                    };
                     await AppendEventsAsync([idleEvent], linkedCts.Token).ConfigureAwait(false);
                     // After the idle event: those who listen take a suggestion only between the runs.
                     if (strategy is AgentPromptSuggestionStrategy.Inline)
                         await PublishPromptSuggestionAsync(nextPrompt, runId).ConfigureAwait(false);
-                    else if (strategy is AgentPromptSuggestionStrategy.Separate prediction
-                        && prediction.Eligibility.Allows(options, run.PermissionMode, _options.ProviderBoundary?.IsConfidential == true,
-                            _options.BuiltInToolRouter?.ProcessHost is not null, runModelId))
-                        await StartPredictionAsync(prediction, runId, runModelId).ConfigureAwait(false);
+                    else if (timing == PredictionTiming.Live && prediction is not null && source is not null)
+                        await StartPredictionAsync(prediction, runId, source).ConfigureAwait(false);
                     return runId;
                 }
 
@@ -3371,8 +3380,9 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
     }
 
     // Returns the next prompt the last text of the message suggests (its next prompt tag), or null.
-    private async Task<string?> AppendAssistantMessageAsync(
+    private async Task<(string? Suggestion, bool HasAnswer)> AppendAssistantMessageAsync(
         AgentTurnResponse response,
+        bool suppressPrediction,
         AgentRunId runId,
         string? systemMessage,
         string? developerInstructions,
@@ -3390,6 +3400,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
         // shown (the content events, the preview) is without its title and next prompt tags, whatever the mode of the session.
         string? modelTitle = null;
         string? nextPrompt = null;
+        var hasAnswer = false;
         var providerConversation = CreateProviderConversation();
         var effectiveUsage = CreateConversationUsageSnapshot(
             systemMessage,
@@ -3450,6 +3461,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                     nextPrompt = suggested;
                     // A text that was only its tags shows nothing.
                     if (!ReferenceEquals(shown, text.Value) && string.IsNullOrWhiteSpace(shown)) break;
+                    hasAnswer |= !string.IsNullOrWhiteSpace(shown);
                     events.Add(new AgentContentCompletedEvent(
                         ProviderId,
                         SessionId,
@@ -3495,7 +3507,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
         }
 
         AddProviderActivities(events, response.ProviderActivities, runId, response.AssistantMessage.Parts.Count, last: true);
-        if (effectiveUsage is not null || response.Generation is not null)
+        if (effectiveUsage is not null || response.Generation is not null || suppressPrediction)
         {
             events.Add(new AgentSessionUpdateEvent(
                 ProviderId,
@@ -3504,7 +3516,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                 runId,
                 AgentSessionUpdateKind.UsageUpdated,
                 "Usage updated.",
-                Usage: effectiveUsage) { Generation = response.Generation });
+                Usage: effectiveUsage) { Generation = response.Generation, PredictionBlocked = suppressPrediction });
         }
 
         await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
@@ -3528,7 +3540,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
             Usage = effectiveUsage ?? summary.Usage,
             UpdatedAt = DateTimeOffset.UtcNow,
         }, cancellationToken).ConfigureAwait(false);
-        return nextPrompt;
+        return (nextPrompt, hasAnswer);
     }
 
     // An activity the provider ran itself (a hosted web search) goes before the part it came before, as it happened.

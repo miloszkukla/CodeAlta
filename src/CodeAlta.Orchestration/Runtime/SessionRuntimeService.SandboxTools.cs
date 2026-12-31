@@ -649,6 +649,8 @@ public sealed partial class SessionRuntimeService
 
         public IAgentProcessHost? ProcessHost => Volatile.Read(ref _processHost);
 
+        public bool IsSandboxed => Volatile.Read(ref _runProfile) is not null || ProcessHost is not null;
+
         public IReadOnlyList<AgentToolDefinition> Route(AgentBuiltInToolOptions options, IReadOnlyList<AgentToolDefinition> tools)
         {
             var profile = Volatile.Read(ref _runProfile);

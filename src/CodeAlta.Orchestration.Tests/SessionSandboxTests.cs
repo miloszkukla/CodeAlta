@@ -1382,7 +1382,7 @@ public sealed class SessionSandboxTests
     }
 
     // A sandbox that runs the worker in this process, on two pipes, and records the policies it is given.
-    private sealed class InProcessBackend : ISandboxBackend
+    internal sealed class InProcessBackend : ISandboxBackend
     {
         public List<SandboxPolicy> Starts { get; } = [];
 
