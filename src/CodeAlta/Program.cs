@@ -1,4 +1,5 @@
 using CodeAlta.Desktop;
+using CodeAlta.Desktop.Native;
 
 namespace CodeAlta;
 
@@ -34,6 +35,8 @@ internal static class Program
         // The window names itself to the desktop of Linux by this, before the toolkit starts.
         if (OperatingSystem.IsLinux()) DesktopIntegration.SetLinuxApplicationId();
         return DesktopCommandLine.Run(args, Console.Out, Console.Error,
-            options => DesktopApplication.Run(token is null ? options : options with { StartToken = token }, args, refreshed));
+            options => options.UseAvalonia
+                ? NativeDesktop.Run(options)
+                : DesktopApplication.Run(token is null ? options : options with { StartToken = token }, args, refreshed));
     }
 }

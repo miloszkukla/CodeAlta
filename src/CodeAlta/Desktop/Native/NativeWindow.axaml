@@ -1,0 +1,222 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:n="using:CodeAlta.Desktop.Native"
+        x:Class="CodeAlta.Desktop.Native.NativeWindow" x:ClassModifier="internal"
+        Title="CodeAlta" Icon="/Assets/alta.png"
+        Width="1280" Height="820" MinWidth="960" MinHeight="620"
+        WindowStartupLocation="CenterScreen">
+  <Grid>
+    <Grid x:Name="Shell" ColumnDefinitions="Auto,*" IsVisible="False">
+      <Border Width="270" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="15,11,10,10">
+            <Image Source="/Assets/alta.png" Width="25" Height="25" />
+            <TextBlock Grid.Column="1" Text="CodeAlta" FontWeight="SemiBold" FontSize="17" VerticalAlignment="Center" Margin="9,0" />
+            <Button Grid.Column="2" Classes="flat icon" ToolTip.Tip="Open folder (Ctrl+O)" AutomationProperties.Name="Open folder" Click="OpenFolder">
+              <Path Classes="line" Data="{StaticResource FolderIcon}" />
+            </Button>
+            <Button Grid.Column="3" Classes="flat icon" ToolTip.Tip="New session (Ctrl+N)" AutomationProperties.Name="New session" Click="NewSession">
+              <Path Classes="line" Data="{StaticResource AddIcon}" />
+            </Button>
+          </Grid>
+          <TextBox Grid.Row="1" x:Name="Search" PlaceholderText="Find projects and sessions" Margin="12,0,12,10"
+                   TextChanged="SearchChanged" AutomationProperties.Name="Find projects and sessions" />
+          <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="10,0,10,7">
+            <Button x:Name="ChatsButton" Classes="flat" HorizontalAlignment="Stretch" Click="OpenChat">
+              <StackPanel Orientation="Horizontal" Spacing="9">
+                <Path Classes="line" Stroke="#75CDB1" Data="{StaticResource ChatIcon}" />
+                <TextBlock Text="Chats" FontWeight="SemiBold" />
+              </StackPanel>
+            </Button>
+            <Button Grid.Column="1" Classes="flat icon" Click="Refresh" AutomationProperties.Name="Refresh" ToolTip.Tip="Refresh projects and sessions">
+              <Path Classes="line" Data="M21 3 V9 H15 M21 9 A9 9 0 1 0 20 17" />
+            </Button>
+          </Grid>
+          <ListBox Grid.Row="3" x:Name="Explorer" Background="Transparent" Margin="6,0" Padding="0"
+                   SelectionChanged="ExplorerSelected" AutomationProperties.Name="Workspace">
+            <ListBox.Styles>
+              <Style Selector="ListBoxItem">
+                <Setter Property="Padding" Value="6,5" />
+                <Setter Property="Margin" Value="1,0" />
+                <Setter Property="MinHeight" Value="31" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+              </Style>
+              <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+                <Setter Property="Background" Value="{StaticResource SelectedBrush}" />
+                <Setter Property="CornerRadius" Value="5" />
+              </Style>
+            </ListBox.Styles>
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="n:WorkspaceRow">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="{Binding Indent}" ToolTip.Tip="{Binding Hint}">
+                  <Path Classes="line" Data="{StaticResource FolderIcon}" Stroke="#E8BE72" IsVisible="{Binding Folder}" />
+                  <Path Classes="line" Data="{StaticResource ChatIcon}" Width="13" Height="13" IsVisible="{Binding !Folder}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Classes="muted" Text="{Binding Detail}" VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="{StaticResource LineBrush}" Padding="9">
+            <Grid ColumnDefinitions="*,Auto">
+              <Button Classes="flat" Click="ProvidersClick" HorizontalAlignment="Stretch">
+                <StackPanel Orientation="Horizontal" Spacing="9">
+                  <Path Classes="line" Data="M3 5 H9 M14 5 H21 M3 12 H13 M18 12 H21 M3 19 H6 M11 19 H21 M9 2 V8 M18 9 V15 M6 16 V22" />
+                  <TextBlock Text="Providers" />
+                </StackPanel>
+              </Button>
+              <TextBlock Grid.Column="1" x:Name="Profile" Classes="muted" Margin="8,0" VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+        </Grid>
+      </Border>
+
+      <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto,*">
+        <Border Background="{StaticResource SurfaceBrush}" BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}" Padding="8,7">
+          <Grid ColumnDefinitions="*,Auto">
+            <ScrollViewer x:Name="TabScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="Tabs" Orientation="Horizontal" Spacing="4" />
+            </ScrollViewer>
+            <Button Grid.Column="1" Classes="flat icon" Click="NewSession" ToolTip.Tip="New session" AutomationProperties.Name="New session">
+              <Path Classes="line" Data="{StaticResource AddIcon}" />
+            </Button>
+          </Grid>
+        </Border>
+        <Grid x:Name="ConversationBar" Grid.Row="1" Margin="17,9,12,9" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+          <TextBlock x:Name="Scope" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          <StackPanel x:Name="ProjectActions" Grid.Column="1" Orientation="Horizontal" Spacing="2">
+            <Button Classes="flat" Click="ToolClick" Tag="Files" ToolTip.Tip="Browse and edit files">
+              <StackPanel Orientation="Horizontal" Spacing="7">
+                <Path Classes="line" Data="{StaticResource FolderIcon}" />
+                <TextBlock Text="Files" />
+              </StackPanel>
+            </Button>
+            <Button Classes="flat" Click="ToolClick" Tag="Git" ToolTip.Tip="View changes and commits (Ctrl+Shift+G)">
+              <StackPanel Orientation="Horizontal" Spacing="7">
+                <Path Classes="line" Data="M6 3 V16 M18 8 C18 14 6 10 6 16 M6 16 A3 3 0 1 1 5.99 16 M18 8 A3 3 0 1 1 18.01 8" />
+                <TextBlock Text="Git" />
+              </StackPanel>
+            </Button>
+            <Button Classes="flat" Click="ToolClick" Tag="Terminal" ToolTip.Tip="Open terminal">
+              <StackPanel Orientation="Horizontal" Spacing="7">
+                <Path Classes="line" Data="M3 5 L10 12 L3 19 M12 19 H21" />
+                <TextBlock Text="Terminal" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+          <Button Grid.Column="2" Classes="flat" x:Name="SessionMenu" Content="•••" AutomationProperties.Name="Session actions">
+            <Button.Flyout>
+              <MenuFlyout>
+                <MenuItem Header="Find in messages" Click="FindMessages" />
+                <MenuItem Header="Rename session" Click="RenameSession" />
+                <MenuItem Header="Session notes" Click="ShowNotes" />
+                <MenuItem Header="Archive session" Click="ArchiveSession" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
+        </Grid>
+        <Border Grid.Row="2" x:Name="ErrorBanner" IsVisible="False" Background="#47282C" Padding="12,5">
+          <Grid ColumnDefinitions="*,Auto">
+            <SelectableTextBlock x:Name="Problem" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="4" Foreground="#FFC5C2" />
+            <Button Grid.Column="1" Classes="flat icon" Click="Dismiss" AutomationProperties.Name="Dismiss">
+              <Path Classes="line" Data="{StaticResource CloseIcon}" />
+            </Button>
+          </Grid>
+        </Border>
+
+        <Grid Grid.Row="3">
+          <Grid x:Name="Chat" RowDefinitions="Auto,*,Auto,Auto">
+            <Grid x:Name="FindBar" IsVisible="False" Margin="16,0,16,8" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="6">
+              <TextBox x:Name="FindText" PlaceholderText="Find in loaded messages" TextChanged="FindChanged" AutomationProperties.Name="Find in loaded messages" />
+              <TextBlock x:Name="Matches" Grid.Column="1" Classes="muted" VerticalAlignment="Center" />
+              <Button Grid.Column="2" x:Name="Previous" Classes="flat" Content="Previous" Click="PreviousMatch" />
+              <Button Grid.Column="3" x:Name="Next" Classes="flat" Content="Next" Click="NextMatch" />
+              <Button Grid.Column="4" Classes="flat icon" AutomationProperties.Name="Close search" Click="EndFind">
+                <Path Classes="line" Data="{StaticResource CloseIcon}" />
+              </Button>
+            </Grid>
+            <ScrollViewer Grid.Row="1" x:Name="History" HorizontalScrollBarVisibility="Disabled" Padding="16,4,16,10">
+              <StackPanel Spacing="8">
+                <Button x:Name="Earlier" Click="LoadEarlier" HorizontalAlignment="Center" Content="Show earlier messages" IsVisible="False" />
+                <StackPanel x:Name="Messages" Spacing="9" />
+              </StackPanel>
+            </ScrollViewer>
+            <StackPanel Grid.Row="1" x:Name="Welcome" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" MaxWidth="580">
+              <Viewbox MaxWidth="430" Margin="20,0,20,6">
+                <TextBlock x:Name="Logo" FontFamily="{StaticResource CodeFont}" FontSize="16" LineHeight="16">
+                  <TextBlock.Foreground>
+                    <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
+                      <GradientStop Offset="0" Color="#F3F4FF" />
+                      <GradientStop Offset="0.5" Color="#F3F4FF" />
+                      <GradientStop Offset="0.54" Color="#F4BE67" />
+                      <GradientStop Offset="0.78" Color="#98CEB5" />
+                      <GradientStop Offset="1" Color="#57B4EF" />
+                    </LinearGradientBrush>
+                  </TextBlock.Foreground>
+                </TextBlock>
+              </Viewbox>
+              <TextBlock x:Name="WelcomeTitle" HorizontalAlignment="Center" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="WelcomeText" Classes="muted" FontSize="13" TextAlignment="Center" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,6">
+                <Button Click="OpenFolder" Content="Open folder" />
+                <Button Click="ProvidersClick" Content="Manage providers" />
+              </StackPanel>
+            </StackPanel>
+
+            <Border Grid.Row="2" Classes="panel" x:Name="Review" Margin="16,6" Padding="14" IsVisible="False" BorderBrush="#D5AC62">
+              <ScrollViewer MaxHeight="215">
+                <StackPanel Spacing="9">
+                  <TextBlock x:Name="RequestTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <SelectableTextBlock x:Name="RequestDetail" FontFamily="{StaticResource CodeFont}" TextWrapping="Wrap" />
+                  <TextBox x:Name="Answer" PlaceholderText="Your answer" />
+                  <WrapPanel x:Name="Choices" />
+                </StackPanel>
+              </ScrollViewer>
+            </Border>
+            <Border x:Name="Composer" Grid.Row="3" Classes="panel" Margin="14,6,14,14" Padding="10">
+              <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7" Margin="3,0">
+                  <Button Grid.Column="2" x:Name="Restore" IsVisible="False" Click="RestoreClick"
+                          Content="Add failed prompt to draft" ToolTip.Tip="Keep the current text and add the unsent prompt and files" />
+                  <Ellipse x:Name="StatusDot" Fill="#78D9B6" Width="7" Height="7" />
+                  <TextBlock Grid.Column="1" x:Name="Status" Classes="muted" TextTrimming="CharacterEllipsis" />
+                </Grid>
+                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" x:Name="AttachmentStrip" IsVisible="False">
+                  <StackPanel x:Name="Attachments" Orientation="Horizontal" Spacing="6" />
+                </ScrollViewer>
+                <TextBox Grid.Row="2" x:Name="Prompt" PlaceholderText="Ask CodeAlta to work on this project…" AutomationProperties.Name="Prompt"
+                         AcceptsReturn="True" TextWrapping="Wrap" MinHeight="74" MaxHeight="156" Padding="10,9" FontSize="14"
+                         Background="{StaticResource CanvasBrush}" TextChanged="PromptChanged" />
+                <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="7">
+                  <Button x:Name="AttachButton" Classes="flat icon" Click="Attach" AutomationProperties.Name="Attach files" ToolTip.Tip="Attach files">
+                    <Path Classes="line" Data="M19 11 L10 20 A5 5 0 0 1 3 13 L14 2 A4 4 0 0 1 20 8 L9 19 A2.5 2.5 0 0 1 5.5 15.5 L15 6" />
+                  </Button>
+                  <ComboBox x:Name="Provider" Grid.Column="1" MinWidth="115" MaxWidth="176" SelectionChanged="ProviderChanged" AutomationProperties.Name="Provider"
+                            PlaceholderText="Provider">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="n:NativeProvider">
+                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <AutoCompleteBox Grid.Column="2" x:Name="Model" Width="250" HorizontalAlignment="Left"
+                                   FilterMode="Contains" MinimumPrefixLength="0" PlaceholderText="Default model" AutomationProperties.Name="Model" />
+                  <Button Grid.Column="3" x:Name="Stop" IsVisible="False" Content="Stop" Click="StopClick" />
+                  <Button Grid.Column="4" x:Name="Send" Classes="accent" Content="Send" MinWidth="74" HorizontalContentAlignment="Center"
+                          ToolTip.Tip="Enter to send, Shift+Enter for a new line" Click="SendClick" />
+                </Grid>
+              </Grid>
+            </Border>
+          </Grid>
+          <n:WorkspaceTools x:Name="Tools" IsVisible="False" />
+        </Grid>
+      </Grid>
+    </Grid>
+    <StackPanel x:Name="Splash" HorizontalAlignment="Center" VerticalAlignment="Center" Width="480" Spacing="18">
+      <Image Source="/Assets/alta.png" Width="54" Height="54" />
+      <TextBlock Text="CodeAlta" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" />
+      <SelectableTextBlock x:Name="Startup" Text="Opening workspace…" TextAlignment="Center" TextWrapping="Wrap" />
+      <ProgressBar x:Name="Loading" IsIndeterminate="True" Width="200" Height="3" />
+    </StackPanel>
+  </Grid>
+</Window>

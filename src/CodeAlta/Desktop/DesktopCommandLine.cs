@@ -14,6 +14,9 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
     /// <summary>Whether this is the developer instance, running beside the normal one on the same profile.</summary>
     internal bool Developer { get; init; }
 
+    /// <summary>Starts the native Avalonia desktop using the same profile and session host.</summary>
+    internal bool UseAvalonia { get; init; }
+
     /// <summary>
     /// This start only asks the CodeAlta already running with this profile to exit (it may be running with
     /// its window closed), and starts nothing itself.
@@ -121,6 +124,9 @@ internal static class DesktopCommandLine
     /// <summary>Keeps the terminal until the application exits.</summary>
     internal const string WaitOption = "--wait";
 
+    /// <summary>Starts the native Avalonia desktop.</summary>
+    internal const string AvaloniaOption = "--avalonia";
+
     /// <summary>Names the address the MCP server listens on.</summary>
     internal const string McpHostOption = "--mcp-host";
 
@@ -174,6 +180,7 @@ internal static class DesktopCommandLine
           alta "codealta://session/new?..."
                               Open a new session from a codealta:// deep link.
           alta --dev          Start the developer instance beside the normal one.
+          alta --avalonia     Open the native Avalonia desktop in this process.
           alta --no-scenes    Start without session scenes (safe start).
           alta --profile <f>  Use the profile in the folder <f> instead of ~/.alta.
           alta --wait         Start it and keep the terminal until it exits.
@@ -194,6 +201,10 @@ internal static class DesktopCommandLine
         In a terminal, alta gives the prompt back once the window is shown. --wait keeps the
         terminal instead, alone or with --dev.
 
+        --avalonia keeps the terminal until the window closes. It uses the same profile and
+        sessions as the default desktop. Close the other window first or use a separate
+        profile. It does not accept --exit, deep links, --mcp-host or --mcp-port.
+
         --dev runs a second instance on the same profile. It shares configuration, providers,
         credentials, prompts, skills and projects, and keeps its own sessions under ~/.alta/dev.
 
@@ -211,9 +222,9 @@ internal static class DesktopCommandLine
         Desktop by itself. Closing its window, alta --exit and SIGTERM then ask nothing: it
         exits once no session is at work, and unsaved edits are lost.
 
-        CodeAlta Desktop runs an MCP server on this computer for the applications that drive it,
+        The default desktop runs an MCP server on this computer for the applications that drive it,
         at http://127.0.0.1:2582/mcp (port 2583 with --dev). Settings shows the address and turns
-        the server off. Any start that opens the window can say where it listens:
+        the server off. When opening the default desktop, you can say where it listens:
           --mcp-port <port>      The port; 0 takes a free one.
           --mcp-host <address>   localhost, an IP address or a host name of this computer, such
                                  as its Tailscale name. An address other computers can reach
@@ -296,15 +307,21 @@ internal static class DesktopCommandLine
         error = InvalidOptions;
         // An automated start goes with any start, alta --exit included, where it changes nothing: the running
         // application decides how it exits.
-        if (!TryTakeStartOptions(ref args, out var automated, out var noScenes, out var mcpHost, out var mcpPort)) return false;
+        if (!TryTakeStartOptions(ref args, out var automated, out var noScenes, out var mcpHost, out var mcpPort, out var avalonia)) return false;
         if (!TryParseStart(args, directoryExists, fileExists, home, out options, out error)) return false;
+        if (avalonia && (options!.ExitRunning || options.DeepLinkUrl is not null || mcpHost is not null || mcpPort is not null))
+        {
+            options = null;
+            error = "--avalonia does not accept --exit, codealta:// links, --mcp-host or --mcp-port.";
+            return false;
+        }
         if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null || noScenes))
         {
             options = null;
             error = InvalidOptions;
             return false;
         }
-        options = options with { Automated = automated, NoScenes = noScenes, McpHost = mcpHost, McpPort = mcpPort };
+        options = options with { UseAvalonia = avalonia, Automated = automated, NoScenes = noScenes, McpHost = mcpHost, McpPort = mcpPort };
         return true;
     }
 
@@ -597,8 +614,9 @@ internal static class DesktopCommandLine
 
     // Scan once, respecting option values and the end-of-options marker. In particular, a prompt can
     // literally be "--automated". Reject extra arguments after a handler URL before probing any paths.
-    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out bool noScenes, out string? host, out int? port)
+    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out bool noScenes, out string? host, out int? port, out bool avalonia)
     {
+        avalonia = false;
         automated = false;
         noScenes = false;
         host = null;
@@ -625,6 +643,10 @@ internal static class DesktopCommandLine
                 case var url when url.StartsWith(DesktopDeepLink.SchemePrefix, StringComparison.OrdinalIgnoreCase):
                     if (i != args.Length - 1 || !DesktopDeepLink.IsDeepLinkUrl(url)) return false;
                     rest.Add(url);
+                    break;
+                case AvaloniaOption:
+                    if (avalonia) return false;
+                    avalonia = true;
                     break;
                 case AutomatedOption:
                     if (automated) return false;
