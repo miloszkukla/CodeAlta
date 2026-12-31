@@ -19,8 +19,8 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
-  ...["manual", "on_stop"].map(dictation => ({ name: `prompt suggestions yield to dictation (${dictation})`, mac: false, permission: false,
-    outside: false, removed: false, options: false, prediction: true, dictation })),
+  { name: "prompt suggestions yield to dictation (manual)", mac: false, permission: false, outside: false, removed: false, options: false, prediction: true, dictation: "manual" },
+  { name: "prompt suggestions yield to dictation (on_stop)", mac: false, permission: false, outside: false, removed: false, options: false, prediction: true, dictation: "on_stop" },
   { name: "a prompt suggestion is editable and one Enter never sends it", mac: false, permission: false, outside: false, removed: false, options: false, prediction: true },
   { name: "quoting a selection inserts a Markdown blockquote into the prompt with the caret below it", mac: false, permission: false, outside: false, removed: false, options: false, quote: true },
   { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
