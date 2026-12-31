@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Harness;
 
@@ -215,7 +216,7 @@ public sealed class HarnessMcpToolServer
                 case AgentToolResultItem.LocalImage localImage:
                     try
                     {
-                        WriteImage(writer, Convert.ToBase64String(File.ReadAllBytes(localImage.Path)), localImage.MediaType);
+                        WriteImage(writer, Convert.ToBase64String(ProfileFile.ReadAllBytes(localImage.Path)), localImage.MediaType);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {

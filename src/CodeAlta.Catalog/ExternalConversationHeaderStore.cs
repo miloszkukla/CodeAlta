@@ -116,7 +116,7 @@ public sealed class ExternalConversationHeaderStore : IAgentExternalConversation
 
     private async Task EnsureSchemaAsync(CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _schemaGeneration) == _database.Generation && File.Exists(_database.DatabasePath))
+        if (Volatile.Read(ref _schemaGeneration) == _database.Generation && _database.Exists)
         {
             return;
         }
@@ -125,7 +125,7 @@ public sealed class ExternalConversationHeaderStore : IAgentExternalConversation
         try
         {
             var generation = _database.Generation;
-            if (_schemaGeneration == generation && File.Exists(_database.DatabasePath))
+            if (_schemaGeneration == generation && _database.Exists)
             {
                 return;
             }

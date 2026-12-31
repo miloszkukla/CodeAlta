@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.SessionMoves;
 
@@ -85,19 +86,28 @@ public sealed class SessionRelinquishmentStore
     /// <param name="sessionId">The session.</param>
     /// <returns>The record; <see langword="null"/> when the session is neither frozen nor given away, or its id is not valid.</returns>
     /// <remarks>A file that cannot be read is taken for a relinquishment: a session is never written by mistake.</remarks>
-    public SessionRelinquishment? Read(string sessionId)
+    public SessionRelinquishment? Read(string sessionId) => Read(sessionId, out _);
+
+    private SessionRelinquishment? Read(string sessionId, out ProfileFileInfo? stamp)
     {
+        stamp = null;
         if (!SessionFileName.IsValid(sessionId)) return null;
         var path = Path.Combine(Directory, sessionId + Extension);
-        if (!File.Exists(path)) return null;
+        var documents = ProfileDocuments.For(path);
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionMoveJsonContext.Default.SessionRelinquishment)
-                ?? Unreadable();
+            if (documents is not null)
+            {
+                if (documents.Get(path) is not { } item) return null;
+                stamp = new(path, item.Content.LongLength, item.ModifiedUtc, item.Version);
+                return JsonSerializer.Deserialize(item.Content, SessionMoveJsonContext.Default.SessionRelinquishment) ?? Unreadable();
+            }
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionMoveJsonContext.Default.SessionRelinquishment) ?? Unreadable();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
-            return File.Exists(path) ? Unreadable() : null;
+            return documents is not null || File.Exists(path) ? Unreadable() : null;
         }
 
         static SessionRelinquishment Unreadable() => new() { State = SessionRelinquishment.Relinquished, MoveId = string.Empty };
@@ -108,10 +118,10 @@ public sealed class SessionRelinquishmentStore
     public IReadOnlySet<string> ListRelinquished()
     {
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!System.IO.Directory.Exists(Directory)) return found;
+        if (!ProfileDirectory.Exists(Directory)) return found;
         try
         {
-            foreach (var path in System.IO.Directory.EnumerateFiles(Directory, "*" + Extension, SearchOption.TopDirectoryOnly))
+            foreach (var path in ProfileDirectory.EnumerateFiles(Directory, "*" + Extension, SearchOption.TopDirectoryOnly))
             {
                 var sessionId = Path.GetFileNameWithoutExtension(path);
                 if (Read(sessionId) is { IsRelinquished: true }) found.Add(sessionId);
@@ -130,10 +140,10 @@ public sealed class SessionRelinquishmentStore
     public IReadOnlyList<(string SessionId, string MoveId)> ListFrozen()
     {
         var found = new List<(string SessionId, string MoveId)>();
-        if (!System.IO.Directory.Exists(Directory)) return found;
+        if (!ProfileDirectory.Exists(Directory)) return found;
         try
         {
-            foreach (var path in System.IO.Directory.EnumerateFiles(Directory, "*" + Extension, SearchOption.TopDirectoryOnly))
+            foreach (var path in ProfileDirectory.EnumerateFiles(Directory, "*" + Extension, SearchOption.TopDirectoryOnly))
             {
                 var sessionId = Path.GetFileNameWithoutExtension(path);
                 if (Read(sessionId) is { State: SessionRelinquishment.Frozen } record) found.Add((sessionId, record.MoveId));
@@ -157,9 +167,14 @@ public sealed class SessionRelinquishmentStore
     public bool Freeze(string sessionId, string moveId, string? toMachine)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(moveId);
-        if (Read(sessionId) is { } current && !(current.State == SessionRelinquishment.Frozen && current.MoveId == moveId)) return false;
-        Write(sessionId, new SessionRelinquishment { State = SessionRelinquishment.Frozen, MoveId = moveId, ToMachine = toMachine, Time = DateTimeOffset.UtcNow });
-        return true;
+        if (Read(sessionId, out var stamp) is { } current && !(current.State == SessionRelinquishment.Frozen && current.MoveId == moveId)) return false;
+        try
+        {
+            // A lease on this machine cannot exclude a competing move from another client.
+            Write(sessionId, new SessionRelinquishment { State = SessionRelinquishment.Frozen, MoveId = moveId, ToMachine = toMachine, Time = DateTimeOffset.UtcNow }, stamp?.Version ?? "");
+            return true;
+        }
+        catch (ProfileConflictException) { return false; }
     }
 
     /// <summary>Records that a session belongs to another machine now.</summary>
@@ -182,7 +197,8 @@ public sealed class SessionRelinquishmentStore
     /// <exception cref="IOException">The file cannot be removed.</exception>
     public bool Unfreeze(string sessionId, string moveId)
     {
-        if (Read(sessionId) is not { State: SessionRelinquishment.Frozen } current || current.MoveId != moveId) return false;
+        if (Read(sessionId, out var stamp) is not { State: SessionRelinquishment.Frozen } current || current.MoveId != moveId) return false;
+        if (stamp is not null) return ProfileFile.TryDelete(stamp.Path, stamp);
         File.Delete(GetPath(sessionId));
         return true;
     }
@@ -190,26 +206,31 @@ public sealed class SessionRelinquishmentStore
     /// <summary>Removes what is recorded of a session that comes back to this machine.</summary>
     /// <param name="sessionId">The session.</param>
     /// <exception cref="IOException">The file cannot be removed.</exception>
-    public void Clear(string sessionId) => File.Delete(GetPath(sessionId));
+    public void Clear(string sessionId) => ProfileFile.Delete(GetPath(sessionId));
 
-    private void Write(string sessionId, SessionRelinquishment record)
+    private void Write(string sessionId, SessionRelinquishment record, string? expectedVersion = null)
     {
         var path = GetPath(sessionId);
-        System.IO.Directory.CreateDirectory(Directory);
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            documents.Commit([new(path, JsonSerializer.SerializeToUtf8Bytes(record, SessionMoveJsonContext.Default.SessionRelinquishment), expectedVersion, Json: true)]);
+            return;
+        }
+        ProfileDirectory.CreateDirectory(Directory);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var stream = ProfileFile.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(stream, record, SessionMoveJsonContext.Default.SessionRelinquishment);
-                stream.Flush(flushToDisk: true);
+                ProfileFile.FlushToDisk(stream);
             }
 
             StagedFileReplacement.MoveOver(temporary, path);
         }
         finally
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            if (ProfileFile.Exists(temporary)) ProfileFile.Delete(temporary);
         }
     }
 }

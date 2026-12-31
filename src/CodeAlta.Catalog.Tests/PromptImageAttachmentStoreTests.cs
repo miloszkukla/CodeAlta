@@ -1,8 +1,30 @@
+using CodeAlta.Core.Storage;
+using CodeAlta.Testing;
+
 namespace CodeAlta.Catalog.Tests;
 
 [TestClass]
 public sealed class PromptImageAttachmentStoreTests
 {
+    [TestMethod]
+    public async Task SaveAsync_DocumentCollisionPreservesTheFirstAttachmentWithoutCreatingLocalFiles()
+    {
+        using var temp = new AttachmentDirectory();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(temp.Root, documents);
+        var store = temp.CreateStore();
+        var original = Image();
+        var changed = original with { Bytes = [7, 8, 9] };
+
+        var first = (await store.SaveAsync(Session(), [original])).Single();
+        var second = (await store.SaveAsync(Session(), [changed])).Single();
+
+        Assert.AreEqual(first.Path[..^4] + "-2.png", second.Path);
+        CollectionAssert.AreEqual(original.Bytes, documents.Get(first.Path)!.Content);
+        CollectionAssert.AreEqual(changed.Bytes, documents.Get(second.Path)!.Content);
+        Assert.IsFalse(Directory.Exists(temp.Root));
+    }
+
     [TestMethod]
     public async Task SaveAsync_SameNamePreservesExistingFilesAndUsesCollisionSuffixes()
     {

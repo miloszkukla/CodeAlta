@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -42,7 +43,7 @@ public sealed class PromptImageAttachmentStore
     /// <summary>Saves a validated batch of image and file copies, returning their display titles, paths and MIME types.</summary>
     /// <remarks>
     /// Filenames retain the UTC timestamp, batch index, sanitized title and first eight ID characters.
-    /// Atomic create-new retries only native already-exists errors, using suffixes -2 through -1000.
+    /// Atomic create-new retries only already-exists errors, using suffixes -2 through -1000.
     /// Payload validation completes before creating directories. No image decoding or media sniffing is performed.
     /// Callers must not mutate the supplied batch or byte arrays until the operation completes.
     /// </remarks>
@@ -72,7 +73,7 @@ public sealed class PromptImageAttachmentStore
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(directory);
+        if (!ProfileFile.IsRemote(directory)) Directory.CreateDirectory(directory);
         var ownedPaths = new List<string>(images.Count);
         var references = new List<PromptImageAttachmentReference>(images.Count);
         try
@@ -81,12 +82,15 @@ public sealed class PromptImageAttachmentStore
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var image = images[index];
-                var (path, stream) = CreateNewFile(directory, names[index], cancellationToken);
+                var (path, stream) = CreateNewFile(directory, names[index], image.Bytes, cancellationToken);
                 ownedPaths.Add(path);
-                await using (stream.ConfigureAwait(false))
+                if (stream is not null)
                 {
-                    await _writeAsync(stream, image.Bytes, cancellationToken).ConfigureAwait(false);
-                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    await using (stream.ConfigureAwait(false))
+                    {
+                        await _writeAsync(stream, image.Bytes, cancellationToken).ConfigureAwait(false);
+                        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    }
                 }
 
                 references.Add(new PromptImageAttachmentReference(image.Title, path, image.MediaType));
@@ -101,7 +105,7 @@ public sealed class PromptImageAttachmentStore
             {
                 try
                 {
-                    File.Delete(path);
+                    ProfileFile.Delete(path);
                 }
                 catch (IOException) { } // Preserve the original error; external changes can prevent rollback.
                 catch (UnauthorizedAccessException) { }
@@ -199,7 +203,7 @@ public sealed class PromptImageAttachmentStore
 
     private const string MediaTypeCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-";
 
-    private static (string Path, FileStream Stream) CreateNewFile(string directory, string name, CancellationToken cancellationToken)
+    private static (string Path, Stream? Stream) CreateNewFile(string directory, string name, byte[] bytes, CancellationToken cancellationToken)
     {
         for (var attempt = 1; attempt <= 1000; attempt++)
         {
@@ -207,9 +211,17 @@ public sealed class PromptImageAttachmentStore
             var candidate = attempt == 1 ? name : string.Create(CultureInfo.InvariantCulture,
                 $"{Path.GetFileNameWithoutExtension(name)}-{attempt}{Path.GetExtension(name)}");
             var path = Path.Combine(directory, candidate);
+            if (ProfileFile.IsRemote(path))
+            {
+                // Commit the entire attachment before claiming ownership. On a conflict, the winning
+                // writer's copy must never be included in this batch's rollback.
+                if (ProfileFile.TryCreate(path, bytes)) return (path, null);
+                continue;
+            }
+
             try
             {
-                return (path, new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous));
+                return (path, ProfileFile.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous));
             }
             catch (IOException ex) when (IsNameCollision(ex))
             {

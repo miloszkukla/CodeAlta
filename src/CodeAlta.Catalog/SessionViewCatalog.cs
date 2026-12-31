@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -57,13 +58,13 @@ public sealed class SessionViewCatalog
     public async Task<IReadOnlyList<SessionViewDescriptor>> LoadInternalAsync(CancellationToken cancellationToken = default)
     {
         var root = _options.InternalSessionsRoot;
-        if (!Directory.Exists(root))
+        if (!ProfileDirectory.Exists(root))
         {
             return [];
         }
 
         var results = new List<SessionViewDescriptor>();
-        foreach (var markdownPath in Directory.EnumerateFiles(root, "readme.md", SearchOption.AllDirectories))
+        foreach (var markdownPath in ProfileDirectory.EnumerateFiles(root, "readme.md", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var markdown = await SharedTextFile.ReadAllTextAsync(markdownPath, cancellationToken).ConfigureAwait(false);
@@ -94,7 +95,7 @@ public sealed class SessionViewCatalog
         session.Validate();
 
         var directory = Path.Combine(_options.InternalSessionsRoot, GetInternalDirectoryName(session.SessionId));
-        Directory.CreateDirectory(directory);
+        ProfileDirectory.CreateDirectory(directory);
         var path = Path.Combine(directory, "readme.md");
         var markdown = _serializer.SerializeSessionMarkdown(session);
         await SharedTextFile.WriteAllTextAsync(path, markdown, cancellationToken).ConfigureAwait(false);
@@ -152,7 +153,7 @@ public sealed class SessionViewCatalog
     public async Task<bool> SeedViewStateFromAsync(SessionViewCatalog source, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (File.Exists(GetViewStatePath())) return false;
+        if (ProfileFile.Exists(GetViewStatePath())) return false;
         var theirs = await source.LoadViewStateAsync(cancellationToken).ConfigureAwait(false);
         var seed = new SessionViewViewState
         {

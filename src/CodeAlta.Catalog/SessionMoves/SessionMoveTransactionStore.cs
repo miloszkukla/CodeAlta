@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.SessionMoves;
 
@@ -203,7 +204,7 @@ public sealed class SessionMoveTransactionStore
     public SessionMoveTransaction? Read(string moveId, string role)
     {
         var path = PathOf(moveId, role);
-        return File.Exists(path) ? JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionMoveJsonContext.Default.SessionMoveTransaction) : null;
+        return ProfileFile.Exists(path) ? JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), SessionMoveJsonContext.Default.SessionMoveTransaction) : null;
     }
 
     /// <summary>Removes the record of a move on one side: a move the source refused before it offered anything.</summary>
@@ -211,7 +212,7 @@ public sealed class SessionMoveTransactionStore
     /// <param name="role">The side (<see cref="SessionMoveRole"/>).</param>
     /// <exception cref="ArgumentException">The move or the role is not valid.</exception>
     /// <exception cref="IOException">The record cannot be removed.</exception>
-    public void Delete(string moveId, string role) => File.Delete(PathOf(moveId, role));
+    public void Delete(string moveId, string role) => ProfileFile.Delete(PathOf(moveId, role));
 
     /// <summary>Lists the moves that did not end, on both sides.</summary>
     /// <returns>The records; a damaged one is left out.</returns>
@@ -225,13 +226,13 @@ public sealed class SessionMoveTransactionStore
 
     private List<SessionMoveTransaction> List(bool unfinishedOnly)
     {
-        if (!System.IO.Directory.Exists(Directory)) return [];
+        if (!ProfileDirectory.Exists(Directory)) return [];
         var found = new List<SessionMoveTransaction>();
-        foreach (var path in System.IO.Directory.EnumerateFiles(Directory, "*.json", SearchOption.TopDirectoryOnly))
+        foreach (var path in ProfileDirectory.EnumerateFiles(Directory, "*.json", SearchOption.TopDirectoryOnly))
         {
             try
             {
-                if (JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionMoveJsonContext.Default.SessionMoveTransaction) is { } record
+                if (JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), SessionMoveJsonContext.Default.SessionMoveTransaction) is { } record
                     && (!unfinishedOnly || !SessionMoveState.IsFinal(record.State)))
                     found.Add(record);
             }
@@ -259,17 +260,29 @@ public sealed class SessionMoveTransactionStore
         if (outcome is not (SessionMoveState.Committed or SessionMoveState.Aborted))
             throw new ArgumentException($"'{outcome}' is not the outcome of a move.", nameof(outcome));
         var path = DecisionPath(moveId);
-        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         var decision = new SessionMoveDecision(moveId, outcome, epoch, DateTimeOffset.UtcNow);
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            try
+            {
+                documents.Commit([new(path, JsonSerializer.SerializeToUtf8Bytes(decision, SessionMoveJsonContext.Default.SessionMoveDecision), "", Json: true)]);
+                return decision;
+            }
+            catch (ProfileConflictException)
+            {
+                return ReadDecision(moveId) ?? throw new IOException($"The decision on the move {moveId} cannot be read.");
+            }
+        }
         try
         {
             // Created once: whoever writes first decides.
-            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var stream = ProfileFile.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             JsonSerializer.Serialize(stream, decision, SessionMoveJsonContext.Default.SessionMoveDecision);
-            stream.Flush(flushToDisk: true);
+            ProfileFile.FlushToDisk(stream);
             return decision;
         }
-        catch (IOException) when (File.Exists(path))
+        catch (IOException) when (ProfileFile.Exists(path))
         {
             return ReadDecision(moveId) ?? throw new IOException($"The decision on the move {moveId} cannot be read.");
         }
@@ -286,8 +299,8 @@ public sealed class SessionMoveTransactionStore
         {
             try
             {
-                if (!File.Exists(path)) return null;
-                var bytes = File.ReadAllBytes(path);
+                if (!ProfileFile.Exists(path)) return null;
+                var bytes = ProfileFile.ReadAllBytes(path);
                 // A decision being written by another process is empty for a moment.
                 if (bytes.Length > 0) return JsonSerializer.Deserialize(bytes, SessionMoveJsonContext.Default.SessionMoveDecision);
             }
@@ -326,21 +339,26 @@ public sealed class SessionMoveTransactionStore
 
     private static void WriteAtomically(string path, byte[] content)
     {
-        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (ProfileDocuments.For(path) is { } documents)
+        {
+            documents.Commit([new(path, content, Json: true)]);
+            return;
+        }
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var stream = ProfileFile.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 stream.Write(content);
-                stream.Flush(flushToDisk: true);
+                ProfileFile.FlushToDisk(stream);
             }
 
             StagedFileReplacement.MoveOver(temporary, path);
         }
         finally
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            if (ProfileFile.Exists(temporary)) ProfileFile.Delete(temporary);
         }
     }
 }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -48,11 +49,12 @@ public sealed partial class FileSystemAgentSessionStore
         var targetPath = _layout.GetSessionFilePath(summary.SessionId, summary.CreatedAt);
         var targetDirectory = Path.GetDirectoryName(targetPath)
             ?? throw new InvalidOperationException($"Path '{targetPath}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(targetDirectory);
+        using var document = ProfileFile.IsRemote(targetPath) ? new MemoryStream() : null;
+        if (document is null) Directory.CreateDirectory(targetDirectory);
         var temporary = targetPath + ".import-" + Guid.NewGuid().ToString("N");
         try
         {
-            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 64 * 1024, useAsync: true))
+            await using (var output = document ?? ProfileFile.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 64 * 1024, options: FileOptions.Asynchronous))
             {
                 var lines = new List<string>(events.Count + additionalSnapshots.Count + 3);
                 if (header is not null) lines.Add(header);
@@ -68,20 +70,21 @@ public sealed partial class FileSystemAgentSessionStore
                 }
 
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                output.Flush(flushToDisk: true);
+                ProfileFile.FlushToDisk(output);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             await _journalFile.WithPathLockAsync(targetPath, () =>
             {
-                // Nothing fallible follows the rename: the new session exists from here on.
-                File.Move(temporary, targetPath, overwrite: false);
+                // Publish only the complete journal. A competing writer cannot be overwritten.
+                if (document is null) File.Move(temporary, targetPath, overwrite: false);
+                else if (!ProfileFile.TryCreate(targetPath, document.ToArray())) throw new ProfileConflictException();
                 return Task.CompletedTask;
             }, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            if (document is null && File.Exists(temporary)) File.Delete(temporary);
             throw;
         }
 

@@ -6,6 +6,7 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using Microsoft.Data.Sqlite;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -148,11 +149,36 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 // What this listing learned from journals, written back once it has listed every row: the next one
                 // does not read them again.
                 var writeBack = new RowWriteBack();
+                // Another client can publish journals before its index is updated. Compare one metadata
+                // listing with the cached rows and read only new or changed journals, in this client's root.
+                var documents = ProfileFile.IsRemote(context.SessionsRootPath)
+                    ? ProfileDirectory.EnumerateMetadata(context.SessionsRootPath)
+                        .Where(static item => item.Path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
+                        .ToDictionary(static item => item.Path, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                    : null;
                 foreach (var row in rows)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var projection = await ProjectRowAsync(row, context, writeBack, cancellationToken).ConfigureAwait(false);
+                    AgentSessionCacheFileStamp? stamp = null;
+                    if (documents is not null)
+                    {
+                        if (!documents.Remove(row.JournalPath, out var item)) continue;
+                        stamp = new AgentSessionCacheFileStamp(item.LastWriteTimeUtc, item.Length);
+                    }
+                    var projection = await ProjectRowAsync(row, context, writeBack, cancellationToken, stamp).ConfigureAwait(false);
                     if (projection is not null) yield return projection;
+                }
+
+                if (documents is not null)
+                {
+                    foreach (var path in documents.Keys)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (await context.ProjectSessionFileAsync(path, cancellationToken).ConfigureAwait(false) is not { } fresh) continue;
+                        var hydrated = await HydrateSessionViewDataAsync(fresh, cancellationToken).ConfigureAwait(false);
+                        writeBack.Upserts.Add(QueueUpsert(hydrated, writeBack: true));
+                        yield return hydrated.ToProjection();
+                    }
                 }
 
                 await WriteBackAsync(writeBack, cancellationToken).ConfigureAwait(false);
@@ -253,10 +279,15 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         SqliteSessionProjectionRow row,
         AgentSessionCacheProjectionContext context,
         RowWriteBack writeBack,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AgentSessionCacheFileStamp? listedStamp = null)
     {
-        // One status read of the journal says both whether it is there and whether the row is its projection.
-        var stamp = TryGetStamp(row.JournalPath);
+        // A shared cache may hold an absolute path from a client with a different profile root.
+        // Never follow such a row to the local filesystem. The store can find it by its session ID.
+        if (ProfileDocuments.For(context.SessionsRootPath) is { } documents && ProfileDocuments.For(row.JournalPath) != documents)
+            return null;
+
+        var stamp = listedStamp ?? TryGetStamp(row.JournalPath);
         if (stamp is null)
         {
             await RemoveSessionAsync(row.Summary.SessionId, cancellationToken).ConfigureAwait(false);
@@ -528,9 +559,9 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         while (existingRows is null && ++attempt < 3);
 
         existingRows ??= [];
-        if (!Directory.Exists(context.SessionsRootPath))
+        if (!ProfileDirectory.Exists(context.SessionsRootPath))
         {
-            var removed = await PruneRowsMissingFromDiskAsync([], cancellationToken).ConfigureAwait(false);
+            var removed = await PruneRowsMissingFromDiskAsync(context.SessionsRootPath, [], cancellationToken).ConfigureAwait(false);
             await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
             return new AgentSessionCacheReconciliationResult(removed > 0, 0, removed);
         }
@@ -541,7 +572,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         var pruned = 0;
         var changed = false;
 
-        foreach (var sessionFile in Directory.EnumerateFiles(context.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories))
+        foreach (var sessionFile in ProfileDirectory.EnumerateFiles(context.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var pathKey = NormalizePathKey(sessionFile);
@@ -572,7 +603,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
             changed = true;
         }
 
-        pruned += await PruneRowsMissingFromDiskAsync(seenPaths, cancellationToken).ConfigureAwait(false);
+        pruned += await PruneRowsMissingFromDiskAsync(context.SessionsRootPath, seenPaths, cancellationToken).ConfigureAwait(false);
         changed |= pruned > 0;
         await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
         return new AgentSessionCacheReconciliationResult(changed, upserted, pruned);
@@ -852,7 +883,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     // The tables are made once for each file the database has had: a file that was replaced (or deleted) has none.
     private async Task EnsureSchemaAsync(CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _schemaGeneration) == _database.Generation && File.Exists(_database.DatabasePath))
+        if (Volatile.Read(ref _schemaGeneration) == _database.Generation && _database.Exists)
         {
             return;
         }
@@ -860,7 +891,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         await _schemaGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_schemaGeneration == _database.Generation && File.Exists(_database.DatabasePath))
+            if (_schemaGeneration == _database.Generation && _database.Exists)
             {
                 return;
             }
@@ -1173,14 +1204,14 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 
         // The rows are added from here on: tables that are made again before the end lost some of them.
         var epoch = Volatile.Read(ref _schemaEpoch);
-        if (!Directory.Exists(context.SessionsRootPath))
+        if (!ProfileDirectory.Exists(context.SessionsRootPath))
         {
             await MarkCacheCompleteAsync(epoch, cancellationToken).ConfigureAwait(false);
             yield break;
         }
 
         // Listed first, so that what is read is counted against the number of journals.
-        var sessionFiles = Directory.GetFiles(context.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories);
+        var sessionFiles = ProfileDirectory.GetFiles(context.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories);
         var progress = RebuildProgress;
         for (var index = 0; index < sessionFiles.Length; index++)
         {
@@ -1227,7 +1258,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         await _schemaGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_schemaEpoch != epoch || _schemaGeneration != generation || !File.Exists(_database.DatabasePath))
+            if (_schemaEpoch != epoch || _schemaGeneration != generation || !_database.Exists)
             {
                 return;
             }
@@ -1462,6 +1493,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     }
 
     private async Task<int> PruneRowsMissingFromDiskAsync(
+        string sessionsRoot,
         HashSet<string> journalPathsOnDisk,
         CancellationToken cancellationToken)
     {
@@ -1471,7 +1503,9 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         {
             cancellationToken.ThrowIfCancellationRequested();
             var pathKey = NormalizePathKey(row.JournalPath);
-            if ((journalPathsOnDisk.Count > 0 && journalPathsOnDisk.Contains(pathKey)) || File.Exists(row.JournalPath))
+            if (journalPathsOnDisk.Contains(pathKey)
+                || ((ProfileDocuments.For(sessionsRoot) is not { } documents || ProfileDocuments.For(row.JournalPath) == documents)
+                    && ProfileFile.Exists(row.JournalPath)))
             {
                 continue;
             }
@@ -2377,8 +2411,8 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 
     private static AgentSessionCacheFileStamp? TryGetStamp(string path)
     {
-        var fileInfo = new FileInfo(path);
-        return fileInfo.Exists
+        var fileInfo = ProfileFile.Stat(path);
+        return fileInfo is not null
             ? new AgentSessionCacheFileStamp(fileInfo.LastWriteTimeUtc, fileInfo.Length)
             : null;
     }

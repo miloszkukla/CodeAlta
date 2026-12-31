@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -397,7 +398,7 @@ public sealed partial class FileSystemAgentSessionStore
             ? new AgentJournalNotesReader.Prefix(row.EndOffset, row.LastWriteUtcTicks, row.Guard, ParseIndexedNotes(row.NotesJson))
             : null;
         await _journalFile.AppendNotesLineIndexedAsync(path, notes.ToJson(), Utf8WithoutBom, prefix,
-            static file => new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 4096, useAsync: true),
+            static file => ProfileFile.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 4096, options: FileOptions.Asynchronous),
             async append =>
             {
                 try

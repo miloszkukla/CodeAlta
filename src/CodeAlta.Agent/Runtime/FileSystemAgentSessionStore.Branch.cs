@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -138,7 +139,8 @@ public sealed partial class FileSystemAgentSessionStore
     /// <remarks>
     /// The source is read without its gate: its records up to the point never change while it only grows, and the
     /// bytes that end at the point are compared with the ones the point was read with. The journal is written beside
-    /// its final place and renamed, which is the commit point; the attachments its records name are copied before.
+    /// its final place and renamed after the attachments are copied. A document store instead publishes the journal
+    /// and all of the attachments together, conditional on their names still being free.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The source changed before the point, or the new session exists.</exception>
     /// <exception cref="InvalidDataException">A record of the source cannot be given to another session.</exception>
@@ -158,7 +160,9 @@ public sealed partial class FileSystemAgentSessionStore
         var targetPath = _layout.GetSessionFilePath(summary.SessionId, summary.CreatedAt);
         var targetDirectory = Path.GetDirectoryName(targetPath)
             ?? throw new InvalidOperationException($"Path '{targetPath}' did not resolve to a parent directory.");
-        Directory.CreateDirectory(targetDirectory);
+        var documents = ProfileDocuments.For(targetPath);
+        using var document = documents is null ? null : new MemoryStream();
+        if (document is null) Directory.CreateDirectory(targetDirectory);
         var temporary = targetPath + ".fork-" + Guid.NewGuid().ToString("N");
         var targetAttachments = Path.ChangeExtension(targetPath, ".attachments");
         var createdAttachments = false;
@@ -174,7 +178,7 @@ public sealed partial class FileSystemAgentSessionStore
                 source.Position = 0;
                 var start = await source.ReadAtLeastAsync(probe, probe.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 3
                     && probe[0] == 0xef && probe[1] == 0xbb && probe[2] == 0xbf ? 3 : 0;
-                await using var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1, useAsync: true);
+                await using var output = document ?? ProfileFile.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1, options: FileOptions.Asynchronous);
                 if (header is not null)
                 {
                     await output.WriteAsync(Utf8WithoutBom.GetBytes(header + "\n"), cancellationToken).ConfigureAwait(false);
@@ -196,37 +200,45 @@ public sealed partial class FileSystemAgentSessionStore
                 }
 
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                output.Flush(flushToDisk: true);
+                ProfileFile.FlushToDisk(output);
             }
 
-            // A copy of a file is a clone where the filesystem has them (APFS, ReFS, Btrfs): it takes no room.
+            List<ProfileChange>? changes = document is null ? null : [new(targetPath, document.ToArray(), "")];
             var sourceAttachments = Path.ChangeExtension(sourcePath, ".attachments");
             foreach (var name in result.AttachmentFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var file = Path.Combine(sourceAttachments, name);
-                if (!File.Exists(file)) continue;
+                if (!ProfileFile.Exists(file)) continue;
+                var destination = Path.Combine(targetAttachments, name);
+                if (changes is not null)
+                {
+                    changes.Add(new(destination, await ProfileFile.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false), ""));
+                    continue;
+                }
+
                 if (!createdAttachments)
                 {
                     Directory.CreateDirectory(targetAttachments);
                     createdAttachments = true;
                 }
 
-                File.Copy(file, Path.Combine(targetAttachments, name), overwrite: false);
+                ProfileFile.Copy(file, destination, overwrite: false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
             await _journalFile.WithPathLockAsync(targetPath, () =>
             {
-                // Nothing fallible follows the rename: the new session exists from here on.
-                File.Move(temporary, targetPath, overwrite: false);
+                // Publish only the complete journal. A competing writer cannot be overwritten.
+                if (documents is null) File.Move(temporary, targetPath, overwrite: false);
+                else documents.Commit(changes!);
                 return Task.CompletedTask;
             }, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
-            if (createdAttachments && !File.Exists(targetPath) && Directory.Exists(targetAttachments)) Directory.Delete(targetAttachments, recursive: true);
+            if (document is null && File.Exists(temporary)) File.Delete(temporary);
+            if (createdAttachments && !ProfileFile.Exists(targetPath) && ProfileDirectory.Exists(targetAttachments)) ProfileDirectory.Delete(targetAttachments, recursive: true);
             throw;
         }
 
@@ -269,15 +281,17 @@ public sealed partial class FileSystemAgentSessionStore
         await _journalFile.WithPathLockAsync(path, async () =>
         {
             var temporary = path + ".rewind-" + Guid.NewGuid().ToString("N");
+            var documents = ProfileDocuments.For(path);
+            using var replacement = documents is null ? null : new MemoryStream();
+            var original = ProfileFile.Stat(path) ?? throw new InvalidOperationException("The session to rewind no longer exists.");
             try
             {
-                await using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 1, useAsync: true))
+                await using (var source = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 1, options: FileOptions.Asynchronous))
                 {
-                    if (GetFileStamp(path) is not { } stamp || stamp.Length != point.Revision.Length
-                        || stamp.LastWriteTimeUtc.Ticks != point.Revision.LastWriteUtcTicks
+                    if (original.Length != point.Revision.Length || original.LastWriteTimeUtc.Ticks != point.Revision.LastWriteUtcTicks
                         || source.Length != point.Revision.Length || !await HasGuardAsync(source, point, cancellationToken).ConfigureAwait(false))
                         throw new InvalidOperationException("The session changed before it could be rewound.");
-                    await using var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1, useAsync: true);
+                    await using var output = replacement ?? ProfileFile.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1, options: FileOptions.Asynchronous);
                     var start = 0L;
                     if (header is not null)
                     {
@@ -300,22 +314,29 @@ public sealed partial class FileSystemAgentSessionStore
                     }
 
                     await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    output.Flush(flushToDisk: true);
+                    ProfileFile.FlushToDisk(output);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
                 // The read handle is closed: a replacement on Windows needs it to be. The shared journal gate is still
                 // held; a path that something else changed meanwhile is refused immediately before the rename.
-                if (GetFileStamp(path) is not { } before || before.Length != point.Revision.Length
-                    || before.LastWriteTimeUtc.Ticks != point.Revision.LastWriteUtcTicks)
-                    throw new InvalidOperationException("The session changed before journal replacement.");
-                await StagedFileReplacement.MoveOverAsync(temporary, path).ConfigureAwait(false);
+                if (documents is not null)
+                {
+                    documents.Commit([new(path, replacement!.ToArray(), original.Version)]);
+                }
+                else
+                {
+                    if (GetFileStamp(path) is not { } before || before.Length != point.Revision.Length
+                        || before.LastWriteTimeUtc.Ticks != point.Revision.LastWriteUtcTicks)
+                        throw new InvalidOperationException("The session changed before journal replacement.");
+                    await StagedFileReplacement.MoveOverAsync(temporary, path).ConfigureAwait(false);
+                }
                 // Nothing fallible follows the durable decision; caches reproject from the changed stamp.
                 _journalFile.ForgetLatestNotes(path);
             }
             finally
             {
-                if (File.Exists(temporary)) File.Delete(temporary);
+                if (documents is null && File.Exists(temporary)) File.Delete(temporary);
             }
         }, cancellationToken).ConfigureAwait(false);
         InvalidateMetadataProjectionCache(path);

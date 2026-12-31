@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -56,27 +57,27 @@ public sealed partial class SessionViewJournalStore
         {
             var path = _layout.GetSessionFilePath(sessionId, createdAt);
             if (path.Length > 4096) return result(BoundedSessionHeaderStatus.Invalid);
-            // Check from the filesystem root downward, including the journal itself.
+            // Documents are addressed by key. Only local paths can have links in their ancestors.
             var ancestors = new Stack<DirectoryInfo>();
-            for (var directory = new DirectoryInfo(Path.GetDirectoryName(path)!); directory is not null; directory = directory.Parent)
+            for (var directory = ProfileFile.IsRemote(path) ? null : new DirectoryInfo(Path.GetDirectoryName(path)!); directory is not null; directory = directory.Parent)
                 ancestors.Push(directory);
             while (ancestors.Count > 0)
             {
                 FileAttributes attributes;
-                try { attributes = File.GetAttributes(ancestors.Pop().FullName); }
+                try { attributes = ProfileFile.GetAttributes(ancestors.Pop().FullName); }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 { return result(BoundedSessionHeaderStatus.Missing); }
                 if (attributes.HasFlag(FileAttributes.ReparsePoint) || !attributes.HasFlag(FileAttributes.Directory))
                     return result(BoundedSessionHeaderStatus.ReadError);
             }
             FileAttributes fileAttributes;
-            try { fileAttributes = File.GetAttributes(path); }
+            try { fileAttributes = ProfileFile.GetAttributes(path); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             { return result(BoundedSessionHeaderStatus.Missing); }
             if (fileAttributes.HasFlag(FileAttributes.ReparsePoint) || fileAttributes.HasFlag(FileAttributes.Directory))
                 return result(BoundedSessionHeaderStatus.ReadError);
             // Unbuffered: each read request below is one actual read of at most the bytes it asks for.
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            await using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
             return ReadBoundedHeader(stream, sessionId, createdAt, ref bytes, cancellationToken);
         }

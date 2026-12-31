@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime.Tools;
 
@@ -201,8 +202,8 @@ internal sealed class AgentReadFileGuard
     {
         try
         {
-            var file = new FileInfo(path);
-            return file.Exists ? new FileStamp(file.FullName, file.Length, file.LastWriteTimeUtc) : null;
+            var file = ProfileFile.Stat(path);
+            return file is not null ? new FileStamp(file.Path, file.Length, file.LastWriteTimeUtc) : null;
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
         {

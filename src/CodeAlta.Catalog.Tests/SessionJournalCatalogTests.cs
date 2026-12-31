@@ -2,6 +2,9 @@ using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Storage;
+using CodeAlta.Core.Storage;
+using CodeAlta.Testing;
 
 namespace CodeAlta.Catalog.Tests;
 
@@ -39,6 +42,30 @@ public sealed class SessionJournalCatalogTests
         }
 
         return files;
+    }
+
+    [TestMethod]
+    public async Task DocumentJournals_UsageCombinesShardedJournalAndAttachmentsWithoutFolderMarkers()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-retire-" + Guid.NewGuid().ToString("N"));
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root, documents);
+        var layout = new AgentRuntimePathLayout(root);
+        var scanner = new SessionUsageScanner(new CatalogOptions { GlobalRoot = root });
+        var created = new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        var journal = layout.GetSessionFilePath("one", created);
+        var attachment = Path.Combine(Path.ChangeExtension(journal, ".attachments"), "saved.png");
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(attachment)!);
+        documents.Commit([new(journal, [1, 2, 3], ModifiedUtc: created.UtcDateTime), new(attachment, [4, 5])]);
+
+        var usage = await scanner.ScanAsync(CancellationToken.None);
+        var measured = usage.Sessions.Single();
+        Assert.AreEqual("one", measured.SessionId);
+        Assert.AreEqual(3L, measured.JournalBytes);
+        Assert.AreEqual(2L, measured.ArtifactBytes);
+        Assert.AreEqual(2L, usage.ProcessedFiles);
+        Assert.AreEqual(created, measured.JournalLastWrite);
+        Assert.IsFalse(Directory.Exists(root));
     }
 
     [TestMethod]

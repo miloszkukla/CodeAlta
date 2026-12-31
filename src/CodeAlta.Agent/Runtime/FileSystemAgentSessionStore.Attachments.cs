@@ -38,9 +38,12 @@ public sealed partial class FileSystemAgentSessionStore
                 ?? throw new AgentSessionHistoryException("missing_session");
             await using var stream = await OpenReadStreamAsync(contained, token).ConfigureAwait(false);
             // OpenContainedAsync checks the spelling. A link below the sessions root must not substitute a different journal.
-            var expected = Path.Combine(PhysicalPath.Resolve(_layout.SessionsRootPath), Path.GetRelativePath(_layout.SessionsRootPath, contained));
-            if (!string.Equals(PhysicalPath.PathOf(stream.SafeFileHandle), expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                throw new AgentSessionHistoryException("outside_root");
+            if (stream is FileStream file)
+            {
+                var expected = Path.Combine(PhysicalPath.Resolve(_layout.SessionsRootPath), Path.GetRelativePath(_layout.SessionsRootPath, contained));
+                if (!string.Equals(PhysicalPath.PathOf(file.SafeFileHandle), expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    throw new AgentSessionHistoryException("outside_root");
+            }
             await AgentJournalAttachmentRecordReader.ReadAsync(stream, stamp.Length, token, visit).ConfigureAwait(false);
             return true;
         }, cancellationToken).ConfigureAwait(false);

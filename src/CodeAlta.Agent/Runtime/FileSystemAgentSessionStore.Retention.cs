@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Agent.Runtime;
 
 public sealed partial class FileSystemAgentSessionStore
@@ -10,8 +12,8 @@ public sealed partial class FileSystemAgentSessionStore
     {
         try
         {
-            var file = new FileInfo(_layout.GetSessionFilePath(sessionId, createdAt));
-            return file.Exists ? new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero) : null;
+            var file = ProfileFile.Stat(_layout.GetSessionFilePath(sessionId, createdAt));
+            return file is not null ? new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -33,8 +35,32 @@ public sealed partial class FileSystemAgentSessionStore
         {
             try
             {
-                if (!File.Exists(path)) return;
-                using (var journal = RetentionJournalLease.Open(_layout, sessionId, createdAt))
+                if (ProfileDocuments.For(path) is { } documents)
+                {
+                    if (AgentRuntimePathLayout.NormalizeSegment(sessionId) != sessionId || sessionId is "." or "..")
+                        throw new ArgumentException("Session ID must be an exact ordinary filename segment.", nameof(sessionId));
+                    if (documents.Stat(path) is not { } stamp) return;
+                    if (stamp.LastWriteTimeUtc >= cutoff.UtcDateTime) { result = new("not_expired", false, false); return; }
+
+                    // Capture versions before collecting statistics. The journal and each attachment can
+                    // only be removed if the same version still exists at the instant of deletion.
+                    var prefix = Path.ChangeExtension(path, ".attachments") + Path.DirectorySeparatorChar;
+                    var artifacts = documents.ListMetadata(prefix);
+                    List<ProfileChange> removals = [new(path, null, stamp.Version)];
+                    foreach (var artifact in artifacts)
+                    {
+                        if (ProfileDocuments.For(artifact.Path) != documents) throw new InvalidDataException("Unexpected attachment path.");
+                        removals.Add(new(artifact.Path, null, artifact.Version));
+                    }
+                    var source = new SessionJournalRetirementSource(sessionId, path, stamp.Version, stamp.Length, stamp.LastWriteTimeUtc);
+                    await saveStatistics(source, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!commitWhileProtected(() => { documents.Commit(removals); return true; }))
+                    { result = new("protection_unavailable", false, false); return; }
+                    result = new("ok", true, false) { FreedBytes = stamp.Length + artifacts.Sum(file => file.Length) };
+                }
+                else if (!File.Exists(path)) return;
+                else using (var journal = RetentionJournalLease.Open(_layout, sessionId, createdAt))
                 {
                     if (journal.LastWriteUtc >= cutoff) { result = new("not_expired", false, false); return; }
                     var source = new SessionJournalRetirementSource(sessionId, journal.Path, journal.Identity, journal.Stream.Length, journal.LastWriteUtc);
@@ -79,6 +105,19 @@ public sealed partial class FileSystemAgentSessionStore
     {
         var root = _layout.SessionsRootPath;
         var files = new List<SessionFolderFile>();
+        if (ProfileDocuments.For(root) is { } documents)
+        {
+            foreach (var item in ProfileDirectory.EnumerateMetadata(root))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (item.LastWriteTimeUtc >= cutoff.UtcDateTime || AgentSessionFolderFiles.IsOwnedElsewhere(root, item.Path)
+                    || ProfileDocuments.For(item.Path) != documents) continue;
+                var (owner, kind) = AgentSessionFolderFiles.OwnerOf(root, item.Path);
+                files.Add(new SessionFolderFile(item.Path, owner, kind, item.Length, item.LastWriteTimeUtc));
+            }
+
+            return files;
+        }
         if (!Directory.Exists(root)) return files;
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
         foreach (var info in new DirectoryInfo(root).EnumerateFiles("*", options))
@@ -103,13 +142,23 @@ public sealed partial class FileSystemAgentSessionStore
         {
             await _journalFile.WithPathLockAsync(file.Path, async () =>
             {
-                var info = new FileInfo(file.Path);
-                if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
-                    || new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero) >= cutoff) return;
-                var length = info.Length;
-                if ((info.Attributes & FileAttributes.ReadOnly) != 0) info.Attributes &= ~FileAttributes.ReadOnly;
-                info.Delete();
-                freed = length;
+                if (ProfileFile.IsRemote(file.Path))
+                {
+                    if (ProfileFile.Stat(file.Path) is not { } stamp || stamp.LastWriteTimeUtc >= cutoff.UtcDateTime
+                        || !ProfileFile.TryDelete(file.Path, stamp)) return;
+                    freed = stamp.Length;
+                }
+                else
+                {
+                    var info = new FileInfo(file.Path);
+                    if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
+                        || new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero) >= cutoff) return;
+                    var length = info.Length;
+                    if ((info.Attributes & FileAttributes.ReadOnly) != 0) info.Attributes &= ~FileAttributes.ReadOnly;
+                    info.Delete();
+                    freed = length;
+                }
+
                 if (file.Kind == SessionFolderFileKind.Journal && file.OwnerSessionId is { } sessionId)
                 {
                     if (_sessionFiles.TryGetValue(sessionId, out var known) && string.Equals(known, file.Path, StringComparison.OrdinalIgnoreCase))
@@ -136,7 +185,7 @@ public sealed partial class FileSystemAgentSessionStore
     internal void RemoveEmptyExpiredSessionFolders(DateTimeOffset cutoff, IReadOnlySet<string> keptSessionIds, CancellationToken cancellationToken)
     {
         var root = _layout.SessionsRootPath;
-        if (!Directory.Exists(root)) return;
+        if (ProfileFile.IsRemote(root) || !Directory.Exists(root)) return;
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
         var folders = new DirectoryInfo(root).EnumerateDirectories("*", options).Select(folder => folder.FullName)
             .OrderByDescending(path => path.Length).ToList();

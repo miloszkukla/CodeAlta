@@ -1,5 +1,7 @@
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
+using CodeAlta.Testing;
 
 namespace CodeAlta.Catalog.Tests;
 
@@ -11,6 +13,39 @@ namespace CodeAlta.Catalog.Tests;
 public sealed class SessionListCopyTests
 {
     private static readonly DateTimeOffset CreatedAt = new(2026, 10, 24, 12, 0, 0, TimeSpan.Zero);
+
+    [TestMethod]
+    public async Task DocumentJournals_ListingFindsOtherWritersEvenWhenTheProjectionCacheIsWarm()
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(options.SessionsRoot, documents);
+        var journal = new SessionViewJournalStore(options);
+        var reader = journal.CreateSessionStore();
+        var catalog = journal.CreateJournalCatalog();
+        var first = await CreateSessionAsync(options, "one");
+        Assert.AreEqual(first.SessionId, (await reader.ListSessionsAsync().ToArrayAsync()).Single().SessionId);
+        Assert.IsNotNull(await journal.ReadHeaderAsync(first.SessionId, first.CreatedAt));
+
+        // This writer has no projection cache, so the reader cannot learn about its writes from SQL.
+        var writer = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(options.StateRoot));
+        var summary = (await writer.GetSessionSummaryAsync(first.SessionId))!;
+        await writer.UpsertSessionAsync(summary with { SessionId = "two", Summary = "Added through another client" });
+        var listed = await reader.ListSessionsAsync().ToArrayAsync();
+        Assert.AreEqual(2, listed.Length);
+        Assert.AreEqual("Added through another client", listed.Single(item => item.SessionId == "two").Summary);
+
+        var second = (await catalog.GetAsync("two"))!;
+        await using var opened = await catalog.OpenAsync("two", offset: 2);
+        Assert.IsNotNull(opened);
+        Assert.AreEqual(2L, opened.Position);
+        Assert.AreEqual(documents.Get(second.Path)!.Content.LongLength, opened.Length);
+        Assert.IsTrue(await writer.DeleteSessionAsync("two"));
+        Assert.IsNull(documents.Get(second.Path));
+        Assert.AreEqual(first.SessionId, (await reader.ListSessionsAsync().ToArrayAsync()).Single().SessionId);
+        Assert.IsFalse(Directory.Exists(options.SessionsRoot));
+    }
 
     [TestMethod]
     public async Task AListing_ReadsAgainOnlyTheRowsWrittenSince_AndAllOfThemAfterAnotherWriter()

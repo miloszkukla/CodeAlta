@@ -6,6 +6,7 @@ using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.SessionMoves;
 
@@ -33,7 +34,7 @@ public static class SessionBundle
         ArgumentNullException.ThrowIfNull(manifest);
         var root = Path.GetFullPath(bundleFolder);
         var files = new List<SessionMoveFile>();
-        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        foreach (var path in ProfileDirectory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
             if (relative == SessionMoveManifest.FileName) continue;
@@ -41,7 +42,7 @@ public static class SessionBundle
         }
 
         var written = manifest with { Files = files };
-        await File.WriteAllBytesAsync(Path.Combine(root, SessionMoveManifest.FileName),
+        await ProfileFile.WriteAllBytesAsync(Path.Combine(root, SessionMoveManifest.FileName),
             JsonSerializer.SerializeToUtf8Bytes(written, SessionMoveJsonContext.Default.SessionMoveManifest), cancellationToken).ConfigureAwait(false);
         return written;
     }
@@ -56,8 +57,8 @@ public static class SessionBundle
         var path = Path.Combine(bundleFolder, SessionMoveManifest.FileName);
         try
         {
-            return File.Exists(path)
-                ? JsonSerializer.Deserialize(await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false), SessionMoveJsonContext.Default.SessionMoveManifest)
+            return ProfileFile.Exists(path)
+                ? JsonSerializer.Deserialize(await ProfileFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false), SessionMoveJsonContext.Default.SessionMoveManifest)
                 : null;
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
@@ -88,13 +89,13 @@ public static class SessionBundle
             {
                 var path = Path.GetFullPath(Path.Combine(root, file.Path.Replace('/', Path.DirectorySeparatorChar)));
                 if (!GitWorktreeService.IsWithin(path, root) || !listed.Add(file.Path)) return $"The bundle names the file '{file.Path}' it cannot have.";
-                if (!File.Exists(path)) return $"The file '{file.Path}' of the bundle is missing.";
+                if (!ProfileFile.Exists(path)) return $"The file '{file.Path}' of the bundle is missing.";
                 var actual = await HashFileAsync(path, file.Path, cancellationToken).ConfigureAwait(false);
                 if (actual.Length != file.Length || !string.Equals(actual.Sha256, file.Sha256, StringComparison.OrdinalIgnoreCase))
                     return $"The file '{file.Path}' of the bundle is not the one that was sent.";
             }
 
-            foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            foreach (var path in ProfileDirectory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             {
                 var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
                 if (relative != SessionMoveManifest.FileName && !listed.Contains(relative)) return $"The bundle has the file '{relative}' its manifest does not list.";
@@ -123,11 +124,11 @@ public static class SessionBundle
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         var target = Path.Combine(bundleFolder, relative.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(target)!);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long length = 0;
-        await using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
-        await using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous))
+        await using (var input = ProfileFile.Open(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        await using (var output = ProfileFile.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous))
         {
             var buffer = new byte[BufferSize];
             int read;
@@ -159,7 +160,7 @@ public static class SessionBundle
         if (masker is null || masker.IsEmpty) return await CopyIntoAsync(source, bundleFolder, relative, cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         var target = Path.Combine(bundleFolder, relative.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(target)!);
         await CopyMaskedAsync(source, target, masker, cancellationToken).ConfigureAwait(false);
         return await HashFileAsync(target, relative, cancellationToken).ConfigureAwait(false);
     }
@@ -189,9 +190,9 @@ public static class SessionBundle
     /// <exception cref="OperationCanceledException">The token was canceled.</exception>
     public static async Task CopyFolderAsync(string source, string target, AgentSecretMasker? masker, CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(source)) return;
-        Directory.CreateDirectory(target);
-        foreach (var file in Directory.EnumerateFiles(source))
+        if (!ProfileDirectory.Exists(source)) return;
+        ProfileDirectory.CreateDirectory(target);
+        foreach (var file in ProfileDirectory.EnumerateFiles(source))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var copy = Path.Combine(target, Path.GetFileName(file));
@@ -199,7 +200,7 @@ public static class SessionBundle
             else await CopyMaskedAsync(file, copy, masker, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var folder in Directory.EnumerateDirectories(source))
+        foreach (var folder in ProfileDirectory.EnumerateDirectories(source))
             await CopyFolderAsync(folder, Path.Combine(target, Path.GetFileName(folder)), masker, cancellationToken).ConfigureAwait(false);
     }
 
@@ -216,8 +217,8 @@ public static class SessionBundle
     /// <exception cref="OperationCanceledException">The token was canceled.</exception>
     public static async Task MaskFolderAsync(string folder, AgentSecretMasker? masker, CancellationToken cancellationToken)
     {
-        if (masker is null || masker.IsEmpty || !Directory.Exists(folder)) return;
-        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToArray())
+        if (masker is null || masker.IsEmpty || !ProfileDirectory.Exists(folder)) return;
+        foreach (var file in ProfileDirectory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
             var masked = file + ".masking";
@@ -228,8 +229,8 @@ public static class SessionBundle
 
     private static async Task CopyRawAsync(string source, string target, CancellationToken cancellationToken)
     {
-        await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous);
-        await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous);
+        await using var input = ProfileFile.Open(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous);
+        await using var output = ProfileFile.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous);
         await input.CopyToAsync(output, BufferSize, cancellationToken).ConfigureAwait(false);
     }
 
@@ -246,9 +247,9 @@ public static class SessionBundle
         var extension = Path.GetExtension(source);
         try
         {
-            await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await using var input = ProfileFile.Open(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var reader = new StreamReader(input, StrictUtf8, detectEncodingFromByteOrderMarks: false, BufferSize);
-            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous);
+            await using var output = ProfileFile.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous);
             await using var writer = new StreamWriter(output, StrictUtf8, BufferSize);
             var buffer = new char[BufferSize];
             int read;
@@ -288,7 +289,7 @@ public static class SessionBundle
         }
         catch (DecoderFallbackException)
         {
-            File.Delete(target);
+            ProfileFile.Delete(target);
             await CopyRawAsync(source, target, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -296,7 +297,7 @@ public static class SessionBundle
     // A file with a zero byte in its start is no text (a picture, an archive); the decoding tells the rest.
     private static async Task<bool> LooksLikeTextAsync(string path, CancellationToken cancellationToken)
     {
-        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous);
+        await using var input = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.Asynchronous);
         var start = new byte[8192];
         var read = await input.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
         return start.AsSpan(0, read).IndexOf((byte)0) < 0;
@@ -315,11 +316,11 @@ public static class SessionBundle
         ArgumentNullException.ThrowIfNull(destination);
         var root = Path.GetFullPath(bundleFolder);
         await using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true);
-        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        foreach (var path in ProfileDirectory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entry = archive.CreateEntry(Path.GetRelativePath(root, path).Replace('\\', '/'), CompressionLevel.NoCompression);
-            await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.Asynchronous);
+            await using var input = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.Asynchronous);
             await using var output = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
             await input.CopyToAsync(output, BufferSize, cancellationToken).ConfigureAwait(false);
         }
@@ -357,8 +358,9 @@ public static class SessionBundle
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(bundleFolder);
         ArgumentNullException.ThrowIfNull(limits);
-        var created = !Directory.Exists(bundleFolder);
-        var root = Directory.CreateDirectory(bundleFolder).FullName;
+        var created = !ProfileDirectory.Exists(bundleFolder);
+        var root = Path.GetFullPath(bundleFolder);
+        ProfileDirectory.CreateDirectory(root);
         try
         {
             await using var archive = await ZipArchive.CreateAsync(source, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, cancellationToken).ConfigureAwait(false);
@@ -373,9 +375,9 @@ public static class SessionBundle
                 if (entry.FullName.EndsWith('/')) continue;
                 var path = Path.GetFullPath(Path.Combine(root, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
                 if (!GitWorktreeService.IsWithin(path, root) || path == root) throw new InvalidDataException($"The archive names the path '{entry.FullName}' outside the bundle.");
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
                 await using var input = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
-                await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous);
+                await using var output = ProfileFile.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.Asynchronous);
                 // The lengths the archive gives of its entries are not trusted: the bytes are counted as they come.
                 long length = 0;
                 int read;
@@ -405,12 +407,12 @@ public static class SessionBundle
         {
             if (created)
             {
-                Directory.Delete(root, recursive: true);
+                ProfileDirectory.Delete(root, recursive: true);
                 return;
             }
 
-            foreach (var folder in Directory.EnumerateDirectories(root)) Directory.Delete(folder, recursive: true);
-            foreach (var file in Directory.EnumerateFiles(root)) File.Delete(file);
+            foreach (var folder in ProfileDirectory.EnumerateDirectories(root)) ProfileDirectory.Delete(folder, recursive: true);
+            foreach (var file in ProfileDirectory.EnumerateFiles(root)) ProfileFile.Delete(file);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -420,7 +422,7 @@ public static class SessionBundle
 
     private static async Task<SessionMoveFile> HashFileAsync(string path, string relative, CancellationToken cancellationToken)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
         return new SessionMoveFile(relative, stream.Length, Convert.ToHexStringLower(hash));
     }

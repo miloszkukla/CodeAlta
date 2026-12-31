@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using CodeAlta.Agent.Runtime.Images;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -142,14 +143,14 @@ internal static class AgentAttachedFiles
         {
             if (string.Equals(file.MediaType, TextMediaType, StringComparison.OrdinalIgnoreCase))
             {
-                var info = new FileInfo(file.Path);
-                if (!info.Exists) return new AgentMessagePart.Text(Line(file, "the file no longer exists"));
+                var info = ProfileFile.Stat(file.Path);
+                if (info is null) return new AgentMessagePart.Text(Line(file, "the file no longer exists"));
                 if (info.Length > MaximumBytes) return new AgentMessagePart.Text(Line(file, $"{AgentImagePreparation.FormatBytes(info.Length)}, too large to include"));
                 return new AgentMessagePart.Text(Inline(name, file.Path, file.Path, converted: false));
             }
 
             var converted = ConvertedPath(file.Path);
-            if (File.Exists(converted))
+            if (ProfileFile.Exists(converted))
             {
                 return new AgentMessagePart.Text(Inline(name, file.Path, converted, converted: true));
             }
@@ -176,7 +177,7 @@ internal static class AgentAttachedFiles
         // At most one character more than is given: that one says that the file goes on.
         var buffer = new char[MaximumInlineCharacters + 1];
         int count;
-        using (var reader = new StreamReader(source, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+        using (var reader = new StreamReader(ProfileFile.Open(source, FileMode.Open, FileAccess.Read), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
             count = reader.ReadBlock(buffer, 0, buffer.Length);
         var text = new string(buffer, 0, count);
         var builder = new StringBuilder(Math.Min(text.Length, MaximumInlineCharacters) + 256);
