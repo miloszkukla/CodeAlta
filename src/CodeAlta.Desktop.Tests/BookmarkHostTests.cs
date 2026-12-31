@@ -365,6 +365,44 @@ public sealed class BookmarkHostTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Retention_RechecksABookmarkAddedByAnotherHostAfterRestoration(bool unreadable)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var host = fixture.Host;
+        using var life = new DesktopBookmarks(fixture.Bookmarks, host.RetentionProtection, host.RuntimeService);
+        await life.Loaded.WithinAsync(Patience);
+        var journal = await fixture.Store.GetJournalPathAsync("chat");
+        Assert.IsNotNull(journal);
+        var now = DateTimeOffset.UtcNow;
+        File.SetLastWriteTimeUtc(journal, now.AddMonths(-2).UtcDateTime);
+
+        await using var peer = ApplicationDatabase.Create(host.CatalogOptions);
+        var other = new BookmarkService(peer, new SessionJournalBookmarks(fixture.Store));
+        Assert.IsTrue((await other.AddSessionAsync(new("chat", "A chat", null), null, null)).Created);
+        Assert.IsFalse(host.RetentionProtection.IsSessionKept("chat"), "The startup snapshot has not received the external write.");
+        if (unreadable)
+        {
+            // The schema still has a version, but reading the table will fail.
+            await peer.WriteAsync("bookmarks", async (connection, token) =>
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = "DROP TABLE bookmarks_item;";
+                await command.ExecuteNonQueryAsync(token);
+            });
+        }
+
+        var retention = new SessionRetentionService(host.Commands, host.RuntimeService, host.RetentionProtection, null);
+        var pass = await retention.RunOnceAsync(now, now.AddMonths(-1)).WithinAsync(Patience);
+        Assert.AreEqual(0, pass.Deleted, pass.Reason);
+        Assert.IsTrue(File.Exists(journal));
+        Assert.AreEqual(unreadable ? "partial" : "completed", pass.State, pass.Reason);
+        if (unreadable) Assert.AreEqual("retirement_unconfirmed", pass.Reason);
+        else Assert.HasCount(1, await fixture.Bookmarks.ListAsync());
+    }
+
+    [TestMethod]
     public async Task BookmarksThatCannotBeRead_ProtectEverySession()
     {
         await using var fixture = await Fixture.CreateAsync();

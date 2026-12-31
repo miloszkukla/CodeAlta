@@ -100,6 +100,8 @@ By default, `altacli` shares sessions with CodeAlta Desktop and TUI. The app mar
 
 Bookmarks and plugin tables belong to the selected profile. For example, a bookmark added with `altacli alta bookmark add --session <id>` appears in later runs of `altacli alta bookmark list --all`. With `--isolated` or `--ephemeral`, bookmarks and plugin tables last only for the current run.
 
+If `bookmark add` reports that a session is in use, add the bookmark in the app where the session is open, or close its tab and retry the command after the run ends.
+
 Each run keeps its own session index and scratchpads. `altacli` leaves your profile settings, projects, spaces and agent prompts unchanged. Its agents can still edit the agent prompts of a project.
 
 A session is run by one program at a time: `altacli --resume` of a session that is open in a tab of CodeAlta Desktop, or running there, stops with exit code 5. Close the tab first.

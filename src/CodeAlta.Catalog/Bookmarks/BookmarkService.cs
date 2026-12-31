@@ -37,7 +37,7 @@ public sealed class BookmarkService
     private readonly int _maximum;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    // The bookmarks as the database holds them, read once and again when the file of the database was replaced.
+    // The last snapshot is for change notification. Another process can write to the same database.
     private List<Bookmark>? _bookmarks;
     private int _generation = -1;
     private IReadOnlyCollection<string>? _sessionIds;
@@ -591,20 +591,10 @@ public sealed class BookmarkService
         return result;
     }
 
-    // Reads the bookmarks when they were never read, or when the file of the database was replaced since: it then
-    // came back as a copy, older, or empty. Returns whether bookmarks that were read before were read again.
+    // A CLI write changes neither the local file generation nor the service in another host.
+    // Read before every request, including edits that depend on the current list.
     private async ValueTask<bool> LoadAsync(CancellationToken cancellationToken)
     {
-        // The database says that its file was replaced once it is used: the version of the table is read from it,
-        // which also makes the table in a file that does not have it.
-        await _store.MigrateAsync(cancellationToken).ConfigureAwait(false);
-        // Other clients can edit documents without changing this process's database generation.
-        if (!_store.IsShared && _bookmarks is not null && _generation == _store.Generation)
-        {
-            return false;
-        }
-
-        var replaced = _bookmarks is not null;
         for (var attempt = 0; ; attempt++)
         {
             // Opening the database can itself replace its file: what was read then belongs to the file before.
@@ -617,9 +607,10 @@ public sealed class BookmarkService
             }
 
             bookmarks.Sort(NewestFirst);
-            if (_store.IsShared && _bookmarks is not null && bookmarks.SequenceEqual(_bookmarks)) return false;
-            _bookmarks = bookmarks;
             _generation = generation;
+            if (_bookmarks is not null && bookmarks.SequenceEqual(_bookmarks)) return false;
+            var replaced = _bookmarks is not null;
+            _bookmarks = bookmarks;
             Volatile.Write(ref _sessionIds, SessionsOf(bookmarks));
             return replaced;
         }

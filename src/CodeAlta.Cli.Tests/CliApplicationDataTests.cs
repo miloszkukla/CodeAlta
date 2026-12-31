@@ -23,6 +23,16 @@ public sealed class CliApplicationDataTests
         Assert.IsFalse(File.Exists(catalog.ApplicationDatabasePath));
         Assert.AreNotSame(root.LastHost!.ApplicationDatabase, root.LastHost.SessionViewCatalog.JournalStore.ApplicationDatabase);
 
+        // An open Desktop tab already has this lease. A failed command cannot change its bookmarks.
+        using (var held = new SessionLeaseStore(catalog).TryAcquire(session, new SessionLeaseOwner(SessionLeaseOwner.DesktopKind, "desktop")))
+        {
+            Assert.IsNotNull(held);
+            var busy = await root.RunAsync(provider, ["alta", "--no-plugins", "bookmark", "add", "--session", session]);
+            Assert.AreNotEqual(0, busy.ExitCode);
+            StringAssert.Contains(busy.Stderr, "session.inUse");
+            StringAssert.Contains(busy.Stderr, "CodeAlta Desktop");
+        }
+
         var added = await root.RunAsync(provider,
             ["alta", "--no-plugins", "bookmark", "add", "--session", session, "--label", "Follow up"]);
         Assert.AreEqual(0, added.ExitCode, added.Stdout + added.Stderr);
@@ -48,6 +58,12 @@ public sealed class CliApplicationDataTests
         Assert.AreEqual(0, listed.ExitCode, listed.Stdout + listed.Stderr);
         StringAssert.Contains(listed.Stdout, bookmark.Id);
         StringAssert.Contains(listed.Stdout, "Review tomorrow");
+
+        // The already-open reader sees a subsequent command without a database replacement or a restart.
+        var removed = await root.RunAsync(provider, ["alta", "--no-plugins", "bookmark", "remove", bookmark.Id]);
+        Assert.AreEqual(0, removed.ExitCode, removed.Stdout + removed.Stderr);
+        Assert.IsEmpty(await bookmarks.ListAsync());
+        Assert.IsEmpty(bookmarks.BookmarkedSessionIds!);
         Assert.IsEmpty(CliTestRoot.Files(Path.Combine(root.TempRoot, PrivateApplicationDatabase.DefaultFolderName)));
     }
 

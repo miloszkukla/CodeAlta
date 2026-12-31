@@ -285,6 +285,32 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var session = resolved.Info!.Session;
+        // Resolution checks access and gives the canonical session ID. Take the same lease as automatic
+        // retention before committing, then verify that the journal survived the gap since resolution.
+        IDisposable? lease;
+        try
+        {
+            lease = context.Services.Get<SessionRuntimeService>() is { TakesSessionLeases: true } runtime
+                ? runtime.HoldSession(session.SessionId) : null;
+        }
+        catch (SessionInUseException exception)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "session.inUse", AltaExitCodes.Failure,
+                exception.Message + " Retry the bookmark when the session is free.");
+            return AltaExitCodes.Failure;
+        }
+        catch (SessionLeaseUnavailableException)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "session.leaseUnavailable", AltaExitCodes.Failure,
+                $"The session lease for '{session.SessionId}' is unavailable. No bookmark was added.");
+            return AltaExitCodes.Failure;
+        }
+
+        using var held = lease;
+        if (held is not null && context.Services.Get<SessionViewCatalog>() is { } catalog
+            && await catalog.JournalStore.CreateSessionStore().GetJournalPathAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false) is null)
+            return NotFound(context, "session.notFound", $"Session '{session.SessionId}' has no journal.");
+
         var target = new BookmarkTarget(session.SessionId, session.Title ?? string.Empty, NormalizeOptionalText(session.ProjectRef));
         var createdBy = NormalizeOptionalText(context.Caller.SourceSessionId);
         var result = turn is not null

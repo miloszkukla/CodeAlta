@@ -1021,6 +1021,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                     attachment is null ? credentials.WithoutAsking(recorded: false) : shellConfirmations.SecretsOf(attachment), ShellUseOf(scope)),
                 DefaultSandbox = options.DefaultSandbox,
                 ScratchpadRoot = instructionTemplateProvider.ScratchpadRoot,
+                RetentionBookmarks = new(applicationDatabase),
                 Leases = options.SessionLeaseOwner is { } leaseOwner
                     ? new SessionLeaseRegistry(new SessionLeaseStore(catalogOptions), new SessionLeaseOwner(leaseOwner, Guid.NewGuid().ToString("D")))
                     : null,
