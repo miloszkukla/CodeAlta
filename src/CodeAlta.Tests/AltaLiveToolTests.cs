@@ -1626,9 +1626,13 @@ public sealed partial class AltaLiveToolTests
     // A plugin that sends what the user asked for in a client of its own (the phone of the Mobile plugin) sends a prompt of
     // the user, which the timelines show as theirs; any other prompt of a plugin is recorded as the plugin's.
     [TestMethod]
-    [DataRow(false, AgentPromptProvenance.Plugin)]
-    [DataRow(true, null)]
-    public async Task PluginAltaCommandContribution_SessionSendThroughPluginServicePersistsPromptProvenance(bool onBehalfOfUser, string? expectedProvenance)
+    [DataRow(false, AgentPromptProvenance.Plugin, "prompt-plugin", "plugin-source-session", false)]
+    [DataRow(true, null, "prompt-plugin", "plugin-source-session", false)]
+    [DataRow(true, null, "user:mobile", null, false)]
+    [DataRow(true, null, "builtin:mobile", null, true)]
+    [DataRow(true, null, "builtin:mobile", "plugin-source-session", false)]
+    public async Task PluginAltaCommandContribution_SessionSendThroughPluginServicePersistsPromptProvenance(bool onBehalfOfUser,
+        string? expectedProvenance, string runtimeKey, string? sourceSession, bool personalMobile)
     {
         using var root = TempDirectory.Create();
         var options = new CatalogOptions { GlobalRoot = root.Path };
@@ -1645,7 +1649,7 @@ public sealed partial class AltaLiveToolTests
         var catalog = new FakeAltaPluginCatalog(
             new AltaPluginCommandContribution
             {
-                Plugin = CreatePluginDescriptor("prompt-plugin"),
+                Plugin = CreatePluginDescriptor(runtimeKey),
                 Services = new PluginServicesWithAlta(loopback),
                 Scope = PluginScope.Project,
                 ScopeProjectId = project.Id,
@@ -1669,7 +1673,7 @@ public sealed partial class AltaLiveToolTests
                                     options: new PluginAltaInvocationOptions
                                     {
                                         SourceProjectId = project.Id,
-                                        SourceSessionId = "plugin-source-session",
+                                        SourceSessionId = sourceSession,
                                         WorkingDirectory = project.ProjectPath,
                                         OnBehalfOfUser = onBehalfOfUser,
                                     },
@@ -1697,13 +1701,15 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual(AltaExitCodes.Success, result.ExitCode);
         Assert.AreEqual("plugin prompt", ExtractText(providerRuntime.SentOptions.Single().Input));
         Assert.AreEqual(expectedProvenance, providerRuntime.SentOptions.Single().Provenance);
+        Assert.AreEqual(onBehalfOfUser, providerRuntime.SentOptions.Single().IsRelayed);
+        Assert.AreEqual(personalMobile, providerRuntime.SentOptions.Single().IsPersonalMobile);
         var state = await ReadJournalStateAsync(new SessionViewCatalog(options), targetSessionId!).ConfigureAwait(false);
         var provenance = state.PromptProvenance.Single();
         Assert.IsFalse(provenance.Queued);
         Assert.AreEqual("send", provenance.Kind);
         Assert.AreEqual("plugin", provenance.SubmittedBy?.Kind);
-        Assert.AreEqual("prompt-plugin", provenance.SubmittedBy?.PluginRuntimeKey);
-        Assert.AreEqual("plugin-source-session", provenance.SubmittedBy?.SourceSessionId);
+        Assert.AreEqual(runtimeKey, provenance.SubmittedBy?.PluginRuntimeKey);
+        Assert.AreEqual(sourceSession, provenance.SubmittedBy?.SourceSessionId);
         Assert.AreEqual(onBehalfOfUser, provenance.SubmittedBy?.OnBehalfOfUser);
     }
 

@@ -462,7 +462,7 @@ public sealed partial class SessionPromptSuggestionTests
             },
             CancellationToken.None);
 
-    private sealed class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IAgentProviderSessionCleanup,
+    private class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IAgentProviderSessionCleanup,
         IModelProviderModelCatalog, IAgentProviderPromptPredictions
     {
         public ConcurrentQueue<AgentTurnRequest> Requests { get; } = new();
@@ -480,6 +480,8 @@ public sealed partial class SessionPromptSuggestionTests
 
         public string Reply { get; set; } = "An answer.";
         public Action? OnAnswer { get; set; }
+        public Func<Task>? BeforeAnswerAsync { get; set; }
+        public Func<AgentTurnResponse>? ForegroundAnswer { get; set; }
         public string? ReportedModel { get; set; }
 
         public ModelProviderDescriptor Descriptor { get; set; } = new(new ModelProviderId("fake-suggestions"), "Fake Suggestions") { ProviderType = "openai-responses", DefaultModelId = "fake-model" };
@@ -514,7 +516,9 @@ public sealed partial class SessionPromptSuggestionTests
         public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
         {
             Requests.Enqueue(request);
+            if (!request.IsStandalone && BeforeAnswerAsync is { } before) await before().WithinAsync(TestDeadlines.Hang);
             if (!request.IsStandalone) OnAnswer?.Invoke();
+            if (!request.IsStandalone && ForegroundAnswer is { } answer) return answer();
             var reply = Reply;
             if (request.IsStandalone)
             {

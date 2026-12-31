@@ -30,6 +30,10 @@ public static class SessionPromptProvenance
     public static string? Of(string? dispatchKind, AltaActorProvenance? submittedBy)
         => Of(submittedBy?.PromptProvenance, dispatchKind, submittedBy is { OnBehalfOfUser: true } ? null : submittedBy?.Kind);
 
+    /// <summary>Whether the built-in phone client submitted the prompt for its user, with no calling agent.</summary>
+    public static bool IsPersonalMobile(AltaActorProvenance? actor)
+        => actor is { Kind: "plugin", PluginRuntimeKey: "builtin:mobile", OnBehalfOfUser: true, SourceSessionId: null, SourceAgentId: null };
+
     private static string? OfDispatchKind(string? kind) => kind?.Trim().ToLowerInvariant() switch
     {
         SessionRuntimeService.JobPromptKind => AgentPromptProvenance.BackgroundJob,

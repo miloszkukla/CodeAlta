@@ -122,7 +122,8 @@ public sealed partial class SessionRuntimeService
                 var text = i == 0 ? prompt : thread[i].Question;
                 var answer = thread[i].Answer;
                 events.Add(new AgentRawEvent(provider, forkId, now, AgentSession.UserMessageEventType, AgentSession.SerializeAgentInput(AgentInput.Text(text)), run));
-                events.Add(new AgentContentCompletedEvent(provider, forkId, now, run, AgentContentKind.User, $"user:{Guid.CreateVersion7()}", null, text));
+                events.Add(new AgentContentCompletedEvent(provider, forkId, now, run, AgentContentKind.User, $"user:{Guid.CreateVersion7()}", null, text,
+                    Provenance: AgentPromptProvenance.SideQuestion));
                 events.Add(new AgentRawEvent(provider, forkId, now, AgentSession.AssistantMessageEventType,
                     AgentSession.SerializeLocalMessage(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(answer)])), run));
                 events.Add(new AgentContentCompletedEvent(provider, forkId, now, run, AgentContentKind.Assistant, Guid.CreateVersion7().ToString(), null, answer));

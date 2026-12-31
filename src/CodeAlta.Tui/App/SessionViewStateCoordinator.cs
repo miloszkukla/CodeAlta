@@ -384,6 +384,7 @@ internal sealed class SessionViewStateCoordinator
         => queuedPrompts?.Select(static prompt => new SessionViewQueuedPrompt
         {
             QueueItemId = prompt.QueueItemId,
+            IsSideQuestion = prompt.IsSideQuestion,
             Kind = prompt.Kind,
             Prompt = prompt.Prompt,
             PromptPreview = prompt.PromptPreview,

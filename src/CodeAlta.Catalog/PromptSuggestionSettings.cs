@@ -11,10 +11,13 @@ public enum PromptSuggestionMode
 
     /// <summary>CodeAlta asks for the suggestion in a separate request after the answer.</summary>
     Separate,
+
+    /// <summary>Sample a temporary fork of the current Codex app-server thread.</summary>
+    CodexThread,
 }
 
 /// <summary>The prompt suggestion choices for one turn, read together from the user's session settings.</summary>
-/// <param name="Enabled">Whether the user wants suggestions in either mode.</param>
+/// <param name="Enabled">Whether the user wants suggestions in the selected mode.</param>
 /// <param name="Mode">How to obtain a suggestion.</param>
 /// <param name="Model">A model of the session's provider for separate requests, or null to use the session model.</param>
 public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSuggestionMode Mode, string? Model)
@@ -100,7 +103,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
     internal static string? GetError(CodeAltaSessionSettingsDocument sessions)
     {
         if (sessions.PromptSuggestionMode is { } mode && ParseMode(mode) is null)
-            return "sessions.prompt_suggestion_mode must be inline or separate.";
+            return "sessions.prompt_suggestion_mode must be inline, separate or codex_thread.";
         if (GetModelError(sessions.PromptSuggestionModel) is { } modelError) return modelError;
         if (sessions.PromptSuggestionEffort is { } effort && CodeAltaConfigStore.ParseReasoningEffort(effort) is null or AgentReasoningEffort.Persistent)
             return "sessions.prompt_suggestion_effort must be none, minimal, low, medium, high, xhigh or max.";
@@ -134,6 +137,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
     {
         "inline" => PromptSuggestionMode.Inline,
         "separate" => PromptSuggestionMode.Separate,
+        "codex_thread" => PromptSuggestionMode.CodexThread,
         _ => null,
     };
 
@@ -143,6 +147,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
     {
         PromptSuggestionMode.Inline => "inline",
         PromptSuggestionMode.Separate => "separate",
+        PromptSuggestionMode.CodexThread => "codex_thread",
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 

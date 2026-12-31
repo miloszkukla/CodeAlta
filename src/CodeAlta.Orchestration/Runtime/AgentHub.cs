@@ -331,7 +331,7 @@ public sealed partial class AgentHub : IAsyncDisposable
             }, cancellationToken)).ConfigureAwait(false);
     }
 
-    internal async Task<bool> PredictOnOpenAsync(AgentSessionHandleId handle, AgentRunId runId, CancellationToken token)
+    internal async Task<AgentRunId?> PredictOnOpenAsync(AgentSessionHandleId handle, AgentRunId? runId, CancellationToken token)
     {
         var entry = await AcquireSessionEntryAsync(handle, token).ConfigureAwait(false);
         return await ExecuteReferencedAsync(entry, () => entry.Coordinator.PredictOnOpenAsync(runId, token)).ConfigureAwait(false);
@@ -1186,8 +1186,8 @@ public sealed partial class AgentHub : IAsyncDisposable
             }
         }
 
-        public Task<bool> PredictOnOpenAsync(AgentRunId runId, CancellationToken token)
-            => _session is AgentSession session ? session.PredictOnOpenAsync(runId, token) : Task.FromResult(false);
+        public Task<AgentRunId?> PredictOnOpenAsync(AgentRunId? runId, CancellationToken token)
+            => _session is AgentSession session ? session.PredictOnOpenAsync(runId, token) : Task.FromResult<AgentRunId?>(null);
 
         public async Task<bool> RecordPredictionUsageAsync(AgentSessionUpdateEvent usage, AgentRunId sourceRun)
         {

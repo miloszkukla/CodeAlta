@@ -14,7 +14,7 @@ public sealed partial class SessionRuntimeService
         {
             if (_managedPolicies.Current.SendRefusal is not null
                 || _configStore.LoadGlobalPromptSuggestionSettings() is not
-                    { Enabled: true, Mode: PromptSuggestionMode.Separate, CatchUpSampleRate: > 0 } settings
+                    { Enabled: true, Mode: PromptSuggestionMode.Separate or PromptSuggestionMode.CodexThread, CatchUpSampleRate: > 0 } settings
                 || !TryHoldForWrite(id, out var lease)) return null;
             using (lease)
             {
@@ -24,11 +24,16 @@ public sealed partial class SessionRuntimeService
                         || await CatchUpRefusalAsync(id, token).ConfigureAwait(false) is not null) return null;
                     if (_entries.TryGetValue(id, out var entry))
                     {
-                        if (entry.LastRunId is { } runId && entry.SideForkOpened is not > 0 && !entry.IsTerminated
-                            && _configStore.LoadGlobalPromptSuggestionSettings() == settings)
-                            await _agentHub.PredictOnOpenAsync(entry.SessionHandleId, runId, token).ConfigureAwait(false);
+                        // A reattached coordinator never saw the original run start. Only a durable, unclaimed
+                        // idle entry can authorize a prediction for that run on this attachment.
+                        if (entry.SideForkOpened is not > 0 && !entry.IsTerminated && !entry.HasActiveRun
+                            && !entry.Attachment.IsRetiring && _configStore.LoadGlobalPromptSuggestionSettings() == settings
+                            && await _agentHub.PredictOnOpenAsync(entry.SessionHandleId, entry.LastRunId, token).ConfigureAwait(false) is { } claimed)
+                            entry.RecoveredPredictionRun = claimed;
                         return null;
                     }
+                    // A detached journal has no loaded Codex thread. Never substitute a transcript or consume its claim.
+                    if (settings.Mode == PromptSuggestionMode.CodexThread) return null;
                     var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
                     var page = await store.ReadHistoryTailPageAsync(id, null, token).ConfigureAwait(false);
                     var history = page.Entries.Select(static item => item.Event).ToArray();

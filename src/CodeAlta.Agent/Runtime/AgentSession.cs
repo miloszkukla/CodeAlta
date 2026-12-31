@@ -875,7 +875,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                     linkedCts.Token)
                 .ConfigureAwait(false);
             await AppendUserMessageAsync(options.Input, runId, options.AskId, linkedCts.Token, options.SourceSessionId, options.Provenance,
-                options.IsProviderInitiated, options.IsNonHumanCaller).ConfigureAwait(false);
+                options.IsProviderInitiated, options.IsNonHumanCaller, options.IsRelayed && !options.IsPersonalMobile).ConfigureAwait(false);
 
             _state = _state with
             {
@@ -964,7 +964,8 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                     reasoningEffortOverride: effectiveRunEffort,
                     hasReasoningEffortOverride: true,
                     contextSizeOverride: options.ContextSizeOverride,
-                    isTemporaryModelOverride: isTemporaryOverride);
+                    isTemporaryModelOverride: isTemporaryOverride,
+                    enableThreadSampling: strategy is AgentPromptSuggestionStrategy.Separate { UsesProviderThread: true });
                 var response = await ExecuteTurnWithOverflowRecoveryAsync(
                         turnRequest,
                         runId,
@@ -1025,12 +1026,14 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                         .ConfigureAwait(false);
 
                     var prediction = strategy as AgentPromptSuggestionStrategy.Separate;
-                    var timing = hasAnswer && prediction?.Eligibility is { } eligibility
+                    var timing = hasAnswer && !run.HasNonHumanSteer && !response.IsIncomplete && !response.IsLocalCommand
+                        && prediction?.Eligibility is { } eligibility
                         && eligibility.Allows(options, run.PermissionMode, _options.ProviderBoundary?.IsConfidential == true,
                             _options.BuiltInToolRouter?.IsSandboxed == true, runModelId)
                         ? eligibility.Sample() : PredictionTiming.Skip;
                     var source = timing == PredictionTiming.Skip ? null : new AgentDeferredPrediction(runModelId,
-                        _options.Model ?? _summary.ModelId, response.Usage?.LastOperation?.Model, _state.ProviderTransferEventOffset);
+                        _options.Model ?? _summary.ModelId, response.ReportedModel ?? response.Usage?.LastOperation?.Model,
+                        _state.ProviderTransferEventOffset);
                     var idleEvent = new AgentSessionUpdateEvent(
                         ProviderId,
                         SessionId,
@@ -1040,6 +1043,8 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                         null,
                         Usage: _state.Usage)
                     {
+                        IsLocalCommand = response.IsLocalCommand,
+                        IsIncompleteTurn = response.IsIncomplete,
                         DeferredPrediction = timing == PredictionTiming.OnOpen ? source : null,
                     };
                     await AppendEventsAsync([idleEvent], linkedCts.Token).ConfigureAwait(false);
@@ -2560,6 +2565,8 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
         private readonly TaskCompletionSource<bool> _cancel = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile AgentRunTools? Tools;
         internal volatile bool Relayed;
+        // Only consumed steers affect prediction eligibility. Withdrawal does not restore tool permissions.
+        internal bool HasNonHumanSteer;
         internal ActiveRun(AgentRunId id) { Id = id; CancellationWork = CancelAsync(); }
         internal AgentRunId Id { get; }
         internal CancellationTokenSource Cancellation { get; } = new();
@@ -2939,7 +2946,8 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
         AgentReasoningEffort? reasoningEffortOverride = null,
         bool hasReasoningEffortOverride = false,
         long? contextSizeOverride = null,
-        bool isTemporaryModelOverride = false)
+        bool isTemporaryModelOverride = false,
+        bool enableThreadSampling = false)
     {
         ArgumentNullException.ThrowIfNull(tools);
 
@@ -2953,6 +2961,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
 
         var request = new AgentTurnRequest
         {
+            EnableThreadSampling = enableThreadSampling,
             Provider = Provider,
             ProviderId = ProviderId,
             SessionId = SessionId,
@@ -3138,7 +3147,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
             : null;
 
     private async Task AppendUserMessageAsync(AgentInput input, AgentRunId runId, string? askId, CancellationToken cancellationToken, string? sourceSessionId = null,
-        string? provenance = null, bool providerInitiated = false, bool isNonHumanCaller = false)
+        string? provenance = null, bool providerInitiated = false, bool isNonHumanCaller = false, bool isUntrustedRelay = false)
     {
         // What the host says the prompt is; else what its identity says: a turn the provider started by itself, or the
         // answer to a question. A prompt with neither is one the user typed.
@@ -3172,7 +3181,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
             askId,
             string.IsNullOrWhiteSpace(sourceSessionId) ? null : sourceSessionId.Trim(),
             provenance,
-            isNonHumanCaller);
+            isNonHumanCaller) { IsUntrustedRelay = isUntrustedRelay };
         var events = new List<AgentEvent> { rawEvent, userContent };
         var activatedSkills = CreateUserActivatedSkillStates(input);
         foreach (var activatedSkill in activatedSkills)
@@ -3237,6 +3246,8 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
 
             pendingInputs = [.. _pendingSteerInputs];
             _pendingSteerInputs.Clear();
+            if (_activeRun is { } run && pendingInputs.Exists(static steer => !PredictionEligibilityPolicy.IsHumanInput(steer)))
+                run.HasNonHumanSteer = true;
         }
         finally
         {
@@ -3245,7 +3256,8 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
 
         foreach (var steer in pendingInputs)
         {
-            await AppendUserMessageAsync(steer.Input, runId, askId: null, cancellationToken, steer.SourceSessionId, steer.Provenance, isNonHumanCaller: steer.IsNonHumanCaller).ConfigureAwait(false);
+            await AppendUserMessageAsync(steer.Input, runId, askId: null, cancellationToken, steer.SourceSessionId, steer.Provenance,
+                isNonHumanCaller: steer.IsNonHumanCaller, isUntrustedRelay: steer.IsRelayed && !steer.IsPersonalMobile).ConfigureAwait(false);
         }
 
         return true;

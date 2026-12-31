@@ -2715,7 +2715,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
     // What only `session status` says: what holds a session besides a run (it refuses its deletion, its archiving or its
     // move meanwhile), and the prompt its model suggested, as a frontend shows it.
-    private sealed record SessionStatusFacts(bool TransitionInProgress, bool QueueDrainInProgress, object? HeldElsewhere, string? PromptSuggestion);
+    private sealed record SessionStatusFacts(bool TransitionInProgress, bool QueueDrainInProgress, object? HeldElsewhere, string? PromptSuggestion, string? PromptSuggestionRunId);
 
     private static async Task<SessionStatusFacts?> SessionStatusFactsAsync(AltaCommandContext context, string sessionId)
     {
@@ -2728,7 +2728,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             : state.PromptSuggestion;
         return new(state.CoordinatorTransitionInProgress, state.Entry?.QueueDrainInProgress ?? false,
             holder is null ? null : new { ownerKind = holder.OwnerKind, processId = holder.ProcessId },
-            AgentPromptSuggestionEvent.Normalize(suggestion));
+            AgentPromptSuggestionEvent.Normalize(suggestion),
+            suggestion is null ? null : state.Entry?.PromptSuggestionRunId ?? state.PromptSuggestionRunId);
     }
 
     private static async ValueTask<int> HandleSessionMetricsAsync(AltaCommandContext context, string? sessionId, string? scope)
@@ -4393,6 +4394,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                             Provenance = PromptProvenanceOf(context), WithdrawalId = withdrawalId,
                             IsNonHumanCaller = IsNonHumanCaller(context),
                             IsRelayed = context.Caller.OnBehalfOfUser,
+                            IsPersonalMobile = SessionPromptProvenance.IsPersonalMobile(CreateProvenance(context)),
                         },
                         context.CancellationToken)).ConfigureAwait(false);
                 }
@@ -4432,6 +4434,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                     Provenance = PromptProvenanceOf(context),
                     IsNonHumanCaller = IsNonHumanCaller(context),
                     IsRelayed = context.Caller.OnBehalfOfUser,
+                    IsPersonalMobile = SessionPromptProvenance.IsPersonalMobile(CreateProvenance(context)),
                 },
                 detach ? CancellationToken.None : context.CancellationToken);
 
@@ -7738,6 +7741,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             queuedPromptCount = info.QueuedPromptCount,
             // Written by session status only.
             promptSuggestion = facts?.PromptSuggestion,
+            promptSuggestionRunId = facts?.PromptSuggestionRunId,
             transitionInProgress = facts?.TransitionInProgress,
             queueDrainInProgress = facts?.QueueDrainInProgress,
             heldElsewhere = facts?.HeldElsewhere,

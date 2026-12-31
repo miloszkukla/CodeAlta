@@ -2657,7 +2657,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PromptSuggestionStrategy = () => _configStore.LoadGlobalPromptSuggestionSettings() switch
             {
                 { Enabled: true, Mode: PromptSuggestionMode.Inline } => new AgentPromptSuggestionStrategy.Inline(PromptSuggestionGuidance),
-                { Enabled: true, Mode: PromptSuggestionMode.Separate } settings
+                { Enabled: true, Mode: PromptSuggestionMode.Separate or PromptSuggestionMode.CodexThread } settings
                     when providerBoundary.AllowsStandaloneRequest && _managedPolicies.Current.SendRefusal is null
                         && _agentHub.GetProviderRegistrationVersion(providerKey) == providerVersion
                     => new StandalonePromptPrediction(_agentHub, providerKey, settings, this,
@@ -2985,6 +2985,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sendOptions);
+        if (session.Hidden) sendOptions = sendOptions.WithProvenance(AgentPromptProvenance.SideQuestion);
         if (session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && IsScriptChildBusy(session.SessionId)
             && IsDirectPrompt(session.SessionId, sendOptions.SourceSessionId, sendOptions.Provenance, queueKind: null))
             throw new InvalidOperationException(ScriptChildBusyMessage);
@@ -3075,6 +3076,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         Provenance = sendOptions.Provenance,
                         IsNonHumanCaller = sendOptions.IsNonHumanCaller,
                         IsRelayed = sendOptions.IsRelayed,
+                        IsPersonalMobile = sendOptions.IsPersonalMobile,
                         IsProviderInitiated = sendOptions.IsProviderInitiated,
                         AdditionalTools = sendOptions.AdditionalTools,
                         ModelOverride = sendOptions.ModelOverride,
@@ -3523,6 +3525,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     var item = new SessionViewQueuedPrompt
                     {
                         QueueItemId = "queue-" + Guid.NewGuid().ToString("N"),
+                        IsSideQuestion = session.Hidden || current.ViewState?.SideForkOpened is > 0,
                         Kind = kind,
                         Prompt = prompt,
                         PromptPreview = CreatePromptPreview(string.IsNullOrWhiteSpace(prompt) && images is { Count: > 0 }
@@ -5180,6 +5183,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     }
                 }, external: false);
                 _transitions[sessionId] = work;
+                entry.Detaching = work;
                 ticket = work;
                 launch.TrySetResult();
                 return (Claimed: true, Work: (Task?)work);
@@ -5903,9 +5907,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     var sendOptions = new AgentSendOptions
                     {
                         Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
-                        Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
+                        Provenance = work.Prompt.IsSideQuestion ? AgentPromptProvenance.SideQuestion
+                            : SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
                         IsNonHumanCaller = IsNonHumanActor(work.Prompt.SubmittedBy),
                         IsRelayed = work.Prompt.SubmittedBy?.OnBehalfOfUser == true,
+                        IsPersonalMobile = SessionPromptProvenance.IsPersonalMobile(work.Prompt.SubmittedBy),
                     };
                     if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
                     sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
@@ -6029,6 +6035,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     {
                     var timestamp = DateTimeOffset.UtcNow;
                     item.State = "submitting";
+                    item.IsSideQuestion |= localState.SideForkOpened is > 0;
                     item.SubmittingRuntime = _runtimeInstanceId.ToString("N");
                     item.DrainedAt = timestamp;
                     item.LastError = null;
@@ -6229,6 +6236,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         => new()
         {
             QueueItemId = item.QueueItemId,
+            IsSideQuestion = item.IsSideQuestion,
             Kind = item.Kind,
             Prompt = item.Prompt,
             PromptPreview = item.PromptPreview,
@@ -7423,6 +7431,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         /// <summary>The transition that published this attachment: the request that joins it reuses it as it is.</summary>
         public Task? PublishedBy { get; init; }
+
+        // Only a plain detach leaves this exact attachment as the journal owner through cancellation.
+        public Task? Detaching { get; set; }
+        public AgentRunId? RecoveredPredictionRun { get; set; }
 
         /// <summary>The agent prompt the instructions of this attachment were composed with.</summary>
         public string? ComposedAgentPromptId { get; init; }

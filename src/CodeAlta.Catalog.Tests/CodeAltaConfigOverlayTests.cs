@@ -63,6 +63,20 @@ public sealed class CodeAltaConfigOverlayTests
     }
 
     [TestMethod]
+    public void PromptSuggestions_ThreadSamplingIsExplicitAndSurvivesToggle()
+    {
+        using var fixture = new Fixture(string.Empty, strict: true);
+        var store = fixture.Store;
+        store.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.CodexThread);
+        store.SaveGlobalPromptSuggestions(false);
+        store.SaveGlobalPromptSuggestions(true);
+        Assert.AreEqual("codex_thread", store.LoadGlobal().Sessions?.PromptSuggestionMode);
+        Assert.AreEqual(PromptSuggestionMode.CodexThread, store.LoadGlobalPromptSuggestionSettings().Mode);
+        store.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        Assert.AreEqual(PromptSuggestionMode.Separate, store.LoadGlobalPromptSuggestionMode());
+    }
+
+    [TestMethod]
     public void PromptSuggestions_AreInlineByDefault_AndTheSwitchKeepsModeAndModel()
     {
         using var fixture = new Fixture(string.Empty, strict: true);

@@ -295,7 +295,7 @@ public sealed class CodeAltaSessionSettingsDocument
     [JsonPropertyName("prompt_suggestions")]
     public bool? PromptSuggestions { get; set; }
 
-    /// <summary>Gets or sets how a suggestion is generated, <c>inline</c> by default or <c>separate</c>.</summary>
+    /// <summary>Gets or sets how a suggestion is generated, <c>inline</c> by default, <c>separate</c> or <c>codex_thread</c>.</summary>
     [JsonPropertyName("prompt_suggestion_mode")]
     public string? PromptSuggestionMode { get; set; }
 

@@ -10,6 +10,7 @@ internal abstract record AgentPromptSuggestionStrategy
 
     internal abstract record Separate : AgentPromptSuggestionStrategy
     {
+        internal virtual bool UsesProviderThread => false;
         internal virtual IPredictionEligibilityPolicy Eligibility => PredictionEligibilityPolicy.Default;
 
         internal abstract Task<AgentPredictionResult> PredictAsync(AgentPredictionInput input,
@@ -18,7 +19,11 @@ internal abstract record AgentPromptSuggestionStrategy
 }
 
 internal sealed record AgentPredictionInput(AgentRunId RunId, string? Model, string WorkingDirectory,
-    AgentSessionState State, IReadOnlyList<AgentContentCompletedEvent> Messages, string? SessionModel = null, string? ReportedModel = null);
+    AgentSessionState State, IReadOnlyList<AgentContentCompletedEvent> Messages, string? SessionModel = null, string? ReportedModel = null)
+{
+    // Valid only during the attached session's operation. A registry runtime may own a different connection.
+    internal IAgentProviderThreadSampling? ThreadSampler { get; init; }
+}
 
 internal readonly record struct AgentPredictionResult(string? Suggestion, AgentOperationUsageSnapshot? Usage = null)
 {
@@ -53,7 +58,18 @@ internal sealed class PredictionEligibilityPolicy : IPredictionEligibilityPolicy
 
     // A standalone provider cannot inherit the process host of a sandboxed turn. Never silently run outside it.
     public bool Allows(AgentSendOptions send, string? permissionMode, bool confidential, bool sandboxed, string? model)
-        => !confidential && !sandboxed && !send.IsNonHumanCaller && !send.IsRelayed && !send.IsProviderInitiated
-            && send.SourceSessionId is null && !string.Equals(permissionMode, "plan", StringComparison.OrdinalIgnoreCase)
-            && send.Provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview;
+        => !confidential && !sandboxed && !send.IsProviderInitiated
+            && !string.Equals(permissionMode, "plan", StringComparison.OrdinalIgnoreCase)
+            && IsHumanInput(send.IsNonHumanCaller, send.IsRelayed && !send.IsPersonalMobile, send.SourceSessionId, send.Provenance);
+
+    internal static bool IsHumanInput(AgentSteerOptions steer)
+        => IsHumanInput(steer.IsNonHumanCaller, steer.IsRelayed && !steer.IsPersonalMobile, steer.SourceSessionId, steer.Provenance);
+
+    internal static bool IsHumanInput(AgentContentCompletedEvent message)
+        => !message.ContentId.StartsWith(AgentSessionTurn.ProviderPromptPrefix, StringComparison.Ordinal)
+            && IsHumanInput(message.IsNonHumanCaller, message.IsUntrustedRelay, message.SourceSessionId, message.Provenance);
+
+    private static bool IsHumanInput(bool nonHuman, bool untrustedRelay, string? sourceSessionId, string? provenance)
+        => !nonHuman && !untrustedRelay && sourceSessionId is null
+            && provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview;
 }

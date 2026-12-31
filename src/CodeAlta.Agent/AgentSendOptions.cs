@@ -39,6 +39,10 @@ public sealed class AgentSendOptions
     /// <summary>Whether a client relayed this input on the user's behalf rather than the local composer.</summary>
     public bool IsRelayed { get; init; }
 
+    /// <summary>Whether the host identified its built-in personal phone client. This never grants interactive tool permissions.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsPersonalMobile { get; init; }
+
     /// <summary>
     /// Gets or initializes an optional permission callback for this send.
     /// </summary>
@@ -130,12 +134,19 @@ public sealed class AgentSendOptions
     public AgentSendOptions WithInput(AgentInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        return Copy(input, Provenance);
+    }
+
+    internal AgentSendOptions WithProvenance(string provenance) => Copy(Input, provenance);
+
+    private AgentSendOptions Copy(AgentInput input, string? provenance)
+    {
         return new AgentSendOptions
         {
             Input = input,
             AskId = AskId,
             SourceSessionId = SourceSessionId,
-            Provenance = Provenance,
+            Provenance = provenance,
             OnPermissionRequest = OnPermissionRequest,
             OnUserInputRequest = OnUserInputRequest,
             OnConversationHeld = OnConversationHeld,
@@ -150,6 +161,7 @@ public sealed class AgentSendOptions
             IsProviderInitiated = IsProviderInitiated,
             IsNonHumanCaller = IsNonHumanCaller,
             IsRelayed = IsRelayed,
+            IsPersonalMobile = IsPersonalMobile,
         };
     }
 }

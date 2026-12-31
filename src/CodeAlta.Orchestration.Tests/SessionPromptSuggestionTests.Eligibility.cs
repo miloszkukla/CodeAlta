@@ -219,7 +219,9 @@ public sealed partial class SessionPromptSuggestionTests
     }
 
     [TestMethod]
-    public async Task ReopeningAnAttachedSessionClaimsTheDeferredReplyBeforeDispatch()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ReopeningAnAttachedSessionClaimsTheDeferredReplyBeforeDispatch(bool reattach)
     {
         using var temp = TempDirectory.Create();
         var provider = new AnsweringProvider();
@@ -234,6 +236,12 @@ public sealed partial class SessionPromptSuggestionTests
         var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Open")).SessionId;
         await SendAsync(host, id);
         Assert.HasCount(1, provider.Requests);
+        if (reattach)
+        {
+            Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(id).WithinAsync(TestDeadlines.Hang));
+            var session = await host.RuntimeService.TryGetResumableSessionAsync(id).WithinAsync(TestDeadlines.Hang);
+            await host.RuntimeService.EnsureCoordinatorSessionAsync(session!, Options(provider, temp)).WithinAsync(TestDeadlines.Hang);
+        }
         var offered = FirstSuggestionAsync(host, id);
         await host.Commands.CatchUpExternalTurnsAsync(id).WithinAsync(TestDeadlines.Hang);
         await provider.PredictionStarted.Task.WithinAsync(TestDeadlines.Hang);

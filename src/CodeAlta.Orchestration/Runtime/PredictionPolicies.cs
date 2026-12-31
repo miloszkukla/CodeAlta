@@ -11,7 +11,7 @@ internal sealed record SessionPredictionEligibility(string ProviderKey, PromptSu
 {
     public bool Allows(AgentSendOptions send, string? permissionMode, bool confidential, bool sandboxed, string? model)
         => PredictionEligibilityPolicy.Default.Allows(send, permissionMode ?? EffectiveMode, confidential, sandboxed, model)
-            && Settings is { Enabled: true, Mode: PromptSuggestionMode.Separate }
+            && Settings is { Enabled: true, Mode: PromptSuggestionMode.Separate or PromptSuggestionMode.CodexThread }
             && !Settings.IsExcluded(model) && !Settings.IsExcluded(Settings.ModelFor(ProviderKey));
 
     public bool SampleOnOpen() => Settings.CatchUpSampleRate is { } rate && Random.Shared.NextDouble() < rate;

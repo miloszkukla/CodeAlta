@@ -683,6 +683,7 @@ public sealed partial class SessionViewJournalStore
                 compactQueue.Add(new SessionViewQueuedPrompt
                 {
                     QueueItemId = prompt.QueueItemId,
+                    IsSideQuestion = prompt.IsSideQuestion,
                     Kind = prompt.Kind,
                     Prompt = preview,
                     PromptPreview = preview,

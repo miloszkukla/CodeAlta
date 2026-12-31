@@ -92,7 +92,8 @@ internal sealed class OwnedSessionAskExecution : AgentRunLifecycle
     internal AgentSendOptions Compose(AgentSendOptions options, bool includeTool) => new()
     {
         Input = options.Input, AskId = options.AskId, SourceSessionId = options.SourceSessionId, Provenance = options.Provenance,
-        IsNonHumanCaller = options.IsNonHumanCaller, IsRelayed = options.IsRelayed, IsProviderInitiated = options.IsProviderInitiated,
+        IsNonHumanCaller = options.IsNonHumanCaller, IsRelayed = options.IsRelayed, IsPersonalMobile = options.IsPersonalMobile,
+        IsProviderInitiated = options.IsProviderInitiated,
         OnPermissionRequest = options.OnPermissionRequest,
         OnUserInputRequest = options.OnUserInputRequest,
         OnConversationHeld = options.OnConversationHeld,

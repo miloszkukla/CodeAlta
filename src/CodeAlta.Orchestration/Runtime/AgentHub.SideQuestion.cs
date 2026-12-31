@@ -113,6 +113,37 @@ public sealed partial class AgentHub
             (_, token) => prepare(token), static (_, _) => ValueTask.CompletedTask, cancellationToken, isOverride, prediction: true);
     }
 
+    // A session owns its provider runtime. A new registry runtime would have no access to the loaded thread.
+    internal async Task<(string Text, AgentSessionUsage? Usage, string Model)> SamplePromptPredictionAsync(
+        string providerKey, string model, AgentReasoningEffort? effort, bool isOverride, AgentPredictionInput input,
+        Func<CancellationToken, ValueTask<string?>> prepare, CancellationToken token)
+    {
+        if (input.ThreadSampler is not { } sampler || input.State.ProviderKey != providerKey
+            || string.IsNullOrWhiteSpace(input.State.SessionId) || input.State.ProviderBranch is not null)
+            throw new NotSupportedException("A thread sample requires its original provider session.");
+        if (isOverride)
+        {
+            if (sampler is not IAgentProviderPromptPredictions supported
+                || !supported.KnownPredictionModels(null).Any(item => string.Equals(item.Id, model, StringComparison.OrdinalIgnoreCase)))
+                throw new UnsupportedPredictionModelException();
+        }
+
+        using var slot = _modelProviderRegistry.GetRequestGate(new ModelProviderId(providerKey)) is { } gate
+            ? await gate.AcquireAsync(token).ConfigureAwait(false) : null;
+        var instructions = await prepare(token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(instructions)) return (string.Empty, null, model);
+        token.ThrowIfCancellationRequested();
+        return ReadReply(await sampler.SampleThreadAsync(input.State, instructions, model, effort, token).ConfigureAwait(false),
+            model, prediction: true);
+    }
+
+    private static (string Text, AgentSessionUsage? Usage, string Model) ReadReply(AgentTurnResponse response, string model, bool prediction)
+    {
+        var text = prediction && (response.IsIncomplete || response.IsLocalCommand) ? string.Empty
+            : string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
+        return (text, response.Usage, response.ReportedModel ?? response.Usage?.LastOperation?.Model ?? model);
+    }
+
     private async Task<(string Text, AgentSessionUsage? Usage, string Model)> AskStandaloneAsync(string providerKey,
         string? modelId, AgentReasoningEffort? reasoningEffort, string workingDirectory, string purpose, string systemMessage,
         Func<AgentModelInfo?, CancellationToken, ValueTask<string?>> prompt, Func<string, CancellationToken, ValueTask> onText,
@@ -221,8 +252,7 @@ public sealed partial class AgentHub
             var response = standalone is not null
                 ? await standalone.ExecuteStandaloneTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
                 : await registration.TurnExecutor.ExecuteTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false);
-            var text = string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
-            return (text, response.Usage, response.Usage?.LastOperation?.Model ?? model);
+            return ReadReply(response, model, prediction);
         }
         finally
         {

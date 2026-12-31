@@ -255,6 +255,87 @@ public sealed class PredictionPublisherTests
     }
 
     [TestMethod]
+    [DataRow("local-command")]
+    [DataRow("incomplete")]
+    [DataRow("excluded-model")]
+    public async Task ImportPreservesOutputWithoutPredictingFromAnIneligibleTurn(string kind)
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Import")).SessionId;
+        await SendAsync(host, id);
+        var config = new CodeAltaConfigStore(host.CatalogOptions);
+        config.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, null, null, null, null, ["served-alias"]);
+        var external = ExternalTurn(human: true);
+        var turn = external.Turns.Single() with
+        {
+            IsLocalCommand = kind == "local-command",
+            IsIncomplete = kind == "incomplete",
+            ReportedModel = kind == "excluded-model" ? "served-alias" : null,
+        };
+        provider.External = external with { Turns = [turn] };
+        var attempts = 0;
+        provider.Predict = (_, _) =>
+        {
+            attempts++;
+            return Task.FromResult(ScriptedTurnProvider.Answer("""{"suggestion":"show tests"}"""));
+        };
+
+        Assert.AreEqual("appended", await host.Commands.CatchUpExternalTurnsAsync(id).WithinAsync(TestDeadlines.Hang));
+        Assert.AreEqual(0, attempts);
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        Assert.AreEqual("External answer", (await store.GetSessionSummaryAsync(id))?.Summary);
+        var idle = (await store.ReadEventsAsync(id)).OfType<AgentSessionUpdateEvent>().Last(static item => item.Kind == AgentSessionUpdateKind.Idle);
+        Assert.AreEqual(turn.IsLocalCommand, idle.IsLocalCommand);
+        Assert.AreEqual(turn.IsIncomplete, idle.IsIncompleteTurn);
+        if (!turn.IsLocalCommand && !turn.IsIncomplete) return;
+
+        config.SaveGlobalPromptSuggestions(false);
+        await SendAsync(host, id);
+        var history = await store.ReadEventsAsync(id);
+        var next = history.OfType<AgentSessionUpdateEvent>().Last(static item => item.Kind == AgentSessionUpdateKind.Idle);
+        var context = AgentSession.PredictionHistory(history, next.RunId!.Value);
+        Assert.IsNotEmpty(context);
+        Assert.IsFalse(context.Any(message => message.RunId == idle.RunId));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ServedModelWithoutUsageIsExcludedLiveAndAfterReopening(bool deferred)
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        await File.WriteAllTextAsync(host.CatalogOptions.ConfigPath, $"""
+            [sessions]
+            prompt_suggestion_mode = "separate"
+            prompt_suggestion_sample_rate = {(deferred ? "0.0" : "1.0")}
+            prompt_suggestion_catch_up_sample_rate = 1.0
+            prompt_suggestion_excluded_models = ["served-alias"]
+            """);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Alias")).SessionId;
+        provider.Main = static (_, _) => Task.FromResult(ScriptedTurnProvider.Answer("done") with
+        {
+            Usage = null, ReportedModel = "served-alias", ProviderState = JsonSerializer.SerializeToElement(0),
+        });
+        var attempts = 0;
+        provider.Predict = (_, _) =>
+        {
+            attempts++;
+            return Task.FromResult(ScriptedTurnProvider.Answer("""{"suggestion":"show tests"}"""));
+        };
+        await SendAsync(host, id);
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(id).WithinAsync(TestDeadlines.Hang));
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        var idle = (await store.ReadEventsAsync(id)).OfType<AgentSessionUpdateEvent>().Last(static item => item.Kind == AgentSessionUpdateKind.Idle);
+        Assert.AreEqual(deferred ? "served-alias" : null, idle.DeferredPrediction?.ReportedModel);
+        await host.Commands.CatchUpExternalTurnsAsync(id).WithinAsync(TestDeadlines.Hang);
+        Assert.AreEqual(0, attempts);
+    }
+
+    [TestMethod]
     public async Task ManagedPolicyBlockingSends_AllowsImportWithoutSendingTheExternalTurnForPrediction()
     {
         await using var root = new HeadlessTestRoot();

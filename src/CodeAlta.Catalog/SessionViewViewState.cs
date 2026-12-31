@@ -639,6 +639,10 @@ public sealed class SessionViewQueuedPrompt
     [JsonPropertyName("kind")]
     public string Kind { get; set; } = string.Empty;
 
+    /// <summary>Whether the prompt was queued in a hidden side conversation, even if it is shown before delivery.</summary>
+    [JsonPropertyName("side_question"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsSideQuestion { get; set; }
+
     /// <summary>
     /// Gets or sets the queued prompt text to submit when the queue is drained.
     /// </summary>

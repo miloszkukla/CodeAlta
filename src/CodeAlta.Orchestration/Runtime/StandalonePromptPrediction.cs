@@ -5,8 +5,8 @@ using XenoAtom.Logging;
 
 namespace CodeAlta.Orchestration.Runtime;
 
-// The prediction uses the same provider's standalone execution path as side questions. No registered tools,
-// provider session, continuation handle or journal of the answering turn goes into the request.
+// Both paths share the same eligibility, request gates and output contract. Only an explicitly selected
+// thread sample can reference provider state. A transcript request always starts without a continuation.
 internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderKey, PromptSuggestionSettings Settings,
     SessionRuntimeService Runtime, string? EffectiveMode = null)
     : AgentPromptSuggestionStrategy.Separate
@@ -31,23 +31,28 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
         _ => throw new NotSupportedException("Unknown prediction prompt version."),
     };
 
+    internal override bool UsesProviderThread => Settings.Mode == PromptSuggestionMode.CodexThread;
     internal override IPredictionEligibilityPolicy Eligibility => new SessionPredictionEligibility(ProviderKey, Settings, EffectiveMode);
     internal IPredictionContextProvider Context { get; init; } = TranscriptPredictionContext.Instance;
 
     internal override async Task<AgentPredictionResult> PredictAsync(AgentPredictionInput input,
         Func<bool> isCurrent, CancellationToken cancellationToken)
     {
-        if (!isCurrent() || Hub.SecretMasker is not { } masker) return default;
+        if (!isCurrent() || Hub.SecretMasker is not { } masker || UsesProviderThread && input.ThreadSampler is null) return default;
         var model = Settings.ModelFor(ProviderKey);
         var sessionModel = input.SessionModel ?? Hub.SelectionProviders.FirstOrDefault(descriptor =>
             string.Equals(descriptor.ProviderId.Value, ProviderKey, StringComparison.OrdinalIgnoreCase))?.DefaultModelId;
         var sourceModel = input.Model ?? sessionModel;
-        if (Settings.IsExcluded(sessionModel) || Settings.IsExcluded(sourceModel) || Settings.IsExcluded(input.ReportedModel)
-            || Settings.IsExcluded(model) || !await Runtime.CanPredictAsync(input.State.SessionId, ProviderKey, cancellationToken, model, sourceModel).ConfigureAwait(false)) return default;
+        var target = model ?? sessionModel;
+        var instructions = Instructions(Settings.PromptVersion);
+        if (string.IsNullOrWhiteSpace(target) || Settings.IsExcluded(sessionModel) || Settings.IsExcluded(sourceModel) || Settings.IsExcluded(input.ReportedModel)
+            || Settings.IsExcluded(model) || !await Runtime.CanPredictAsync(input.State.SessionId, ProviderKey, cancellationToken, target, sourceModel).ConfigureAwait(false)) return default;
 
         async ValueTask<string?> PrepareAsync(CancellationToken token)
         {
-            if (!isCurrent() || !await Runtime.CanPredictAsync(input.State.SessionId, ProviderKey, token, model, sourceModel).ConfigureAwait(false)) return null;
+            if (!isCurrent() || !await Runtime.CanPredictAsync(input.State.SessionId, ProviderKey, token, target, sourceModel).ConfigureAwait(false)) return null;
+            // The thread already owns its model context. Do not copy any of that context into a new message.
+            if (UsesProviderThread) return isCurrent() ? instructions : null;
             var transcript = Context.GetTranscript(input, masker);
             return isCurrent() ? masker.MaskText(transcript) : null;
         }
@@ -56,9 +61,11 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
         try
         {
             if (!isCurrent()) return default;
-            var (text, usage, actualModel) = await Hub.AskPromptPredictionAsync(ProviderKey, model ?? sourceModel,
-                Settings.Effort, model is not null, input.State, input.WorkingDirectory, Instructions(Settings.PromptVersion),
-                PrepareAsync, cancellationToken).ConfigureAwait(false);
+            var (text, usage, actualModel) = UsesProviderThread
+                ? await Hub.SamplePromptPredictionAsync(ProviderKey, target, Settings.Effort, model is not null,
+                    input, PrepareAsync, cancellationToken).ConfigureAwait(false)
+                : await Hub.AskPromptPredictionAsync(ProviderKey, target, Settings.Effort, model is not null, input.State,
+                    input.WorkingDirectory, instructions, PrepareAsync, cancellationToken).ConfigureAwait(false);
             var parsed = Parse(text);
             var suggestion = Settings.IsExcluded(actualModel) ? null : parsed?.Suggestion;
             if (LogManager.IsInitialized)

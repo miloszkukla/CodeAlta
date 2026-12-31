@@ -22,7 +22,7 @@ public sealed partial class SessionRuntimeService
                 || _configStore.LoadGlobalPromptSuggestionSettings() is not { Enabled: true, Mode: PromptSuggestionMode.Separate } settings) return;
 
             // A compaction or a turn ending in a tool request must not revive an earlier answer.
-            if (turn.IsCompaction || turn.TriggerText is not null || turn.Messages.Count < 2
+            if (turn.IsCompaction || turn.IsLocalCommand || turn.IsIncomplete || turn.TriggerText is not null || turn.Messages.Count < 2
                 || turn.Messages[0].Role != AgentConversationRole.User || turn.Messages[^1].Role != AgentConversationRole.Assistant
                 || turn.Messages[^1].Parts.LastOrDefault() is not AgentMessagePart.Text final || string.IsNullOrWhiteSpace(final.Value)) return;
 
@@ -37,7 +37,8 @@ public sealed partial class SessionRuntimeService
             var path = new AgentRuntimePathLayout(_catalogOptions.StateRoot).GetSessionFilePath(session.SessionId, session.CreatedAt);
             if (JournalStamp.Read(path) is not { } stamp) return;
             ready(new(session, new AgentPredictionInput(run, session.ModelId, session.WorktreeDirectory ?? session.WorkingDirectory,
-                prepared.State, [.. masked.OfType<AgentContentCompletedEvent>()], SessionModel: session.ModelId), path, stamp, settings));
+                prepared.State, [.. masked.OfType<AgentContentCompletedEvent>()], SessionModel: session.ModelId,
+                ReportedModel: turn.ReportedModel), path, stamp, settings));
         }
         catch (Exception) { /* Predicting is optional. The import is already committed. */ }
     }
