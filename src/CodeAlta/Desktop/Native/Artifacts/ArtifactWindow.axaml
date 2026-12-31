@@ -1,0 +1,74 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CodeAlta.Desktop.Native.ArtifactWindow" x:ClassModifier="internal"
+        Width="1200" Height="790" MinWidth="940" MinHeight="620" WindowStartupLocation="CenterOwner">
+  <Grid x:Name="Surface" ColumnDefinitions="244,*" RowDefinitions="*,Auto">
+    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0" Background="{StaticResource SurfaceBrush}" Padding="14">
+      <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="Artifacts" FontSize="20" FontWeight="SemiBold"/>
+          <Button Grid.Column="1" Content="Close" x:Name="Done" IsCancel="True" Classes="flat" />
+        </Grid>
+        <TextBlock Grid.Row="1" x:Name="ProjectLabel" Classes="muted" TextTrimming="CharacterEllipsis" Margin="0,3,0,16"/>
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="5">
+          <TextBox x:Name="Search" PlaceholderText="Search by title or type" />
+          <Button Grid.Column="1" x:Name="Refresh" Content="↻" ToolTip.Tip="Refresh catalog" />
+        </Grid>
+        <ScrollViewer Grid.Row="3" Margin="0,10">
+          <StackPanel x:Name="Catalog" Spacing="4" />
+        </ScrollViewer>
+        <StackPanel Grid.Row="4" Spacing="7">
+          <Button Content="Open folder…" x:Name="OpenFolder" Classes="flat" />
+          <Separator Margin="0,4"/>
+          <TextBlock Text="NEW ARTIFACT" Classes="label" />
+          <ComboBox x:Name="Types" HorizontalAlignment="Stretch" />
+          <TextBox x:Name="NewTitle" PlaceholderText="Title" />
+          <Button x:Name="Create" Content="Create" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Classes="accent"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <StackPanel x:Name="Empty" Grid.Column="1" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="440">
+      <TextBlock Text="Choose an artifact" FontSize="22" FontWeight="SemiBold"/>
+      <TextBlock Text="Open a folder or create a page, a slide deck, a graphic or a design system in this project." Classes="muted" TextWrapping="Wrap" />
+    </StackPanel>
+    <Grid Grid.Column="1" x:Name="Workspace" IsVisible="False" RowDefinitions="Auto,Auto,Auto,*" Margin="18,14" RowSpacing="12">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+        <StackPanel>
+          <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="Location" Classes="muted" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <Button Grid.Column="1" x:Name="Browse" Content="Open in browser" VerticalAlignment="Center"/>
+        <ComboBox Grid.Column="2" x:Name="Formats" Width="140" VerticalAlignment="Center"/>
+        <Button Grid.Column="3" x:Name="Export" Content="Export…" VerticalAlignment="Center"/>
+      </Grid>
+      <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+        <ComboBox x:Name="Sources" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"/>
+        <Button Grid.Column="1" x:Name="Rename" Content="Details…" />
+        <Button Grid.Column="2" x:Name="Reload" Content="Reload" />
+        <ToggleButton Grid.Column="3" x:Name="ShowPreview" Content="Preview" IsChecked="True"/>
+        <Button Grid.Column="4" x:Name="Save" Content="Save" Classes="accent" IsEnabled="False"/>
+      </Grid>
+      <WrapPanel Grid.Row="2" x:Name="Actions" />
+      <Grid Grid.Row="3" x:Name="Columns" ColumnDefinitions="*,10,*">
+        <Grid RowDefinitions="Auto,*" RowSpacing="7">
+          <TextBlock Classes="label" x:Name="SourceLabel" Text="SOURCE"/>
+          <TextBox x:Name="Editor" Grid.Row="1" FontFamily="{StaticResource CodeFont}" FontSize="13"
+                   AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+                   Padding="12" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        </Grid>
+        <GridSplitter x:Name="Splitter" Grid.Column="1" Width="4" Background="Transparent" ResizeDirection="Columns"/>
+        <Grid x:Name="PreviewArea" Grid.Column="2" RowDefinitions="Auto,*" RowSpacing="7">
+          <TextBlock Classes="label" Text="LIVE PREVIEW  ·  STATIC CONTENT"/>
+          <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" CornerRadius="7">
+            <ScrollViewer Padding="16">
+              <ContentControl x:Name="Preview" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"/>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </Grid>
+    </Grid>
+    <Border Grid.Row="1" Grid.ColumnSpan="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="14,8">
+      <TextBlock x:Name="Message" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" Classes="muted"/>
+    </Border>
+  </Grid>
+</Window>
