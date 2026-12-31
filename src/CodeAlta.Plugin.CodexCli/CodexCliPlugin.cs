@@ -96,7 +96,21 @@ public sealed class CodexCliPlugin : PluginBase
             CreateRuntime = CreateRuntime,
             Account = new CodexCliAccount(this),
             Catalog = new CodexCliCatalog(() => Installer),
+            PrepareAdditionalInstance = PrepareAdditionalInstance,
         };
+    }
+
+    private IReadOnlyDictionary<string, object?> PrepareAdditionalInstance(string providerKey, IReadOnlyDictionary<string, object?> values)
+    {
+        var updates = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (values.GetValueOrDefault(CodexCliSettings.NativeModeKey) is true)
+        {
+            // An omitted native home selects the user's CLI account. A fresh folder also keeps
+            // a reused provider key from picking up a deleted copy's sign-in and threads.
+            updates[CodexCliSettings.HomeKey] = CodexAppServerHome.GetDefault(UserDataDirectory, $"{providerKey}-native-{Guid.NewGuid():N}");
+        }
+
+        return updates;
     }
 
     /// <inheritdoc />

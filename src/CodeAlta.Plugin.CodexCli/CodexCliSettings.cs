@@ -36,7 +36,7 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
     // These options belong to API providers or other CLI adapters. Codex uses its own profile.
     private static readonly string[] UnsupportedNativeSettings =
     [
-        "args", "anthropic_api_key", "api_key", "api_key_env", "api_url", "auth_source", "account_id",
+        "anthropic_api_key", "api_key", "api_key_env", "api_key_secret", "api_url", "auth_source", "account_id",
         "organization_id", "project_id", "project", "location", "models_dev_provider_id", "extra_body", "request",
         "model_request", "network_timeout_seconds", "service_tier", "text_verbosity", "include_encrypted_reasoning",
         "model_discovery", "response_transport", "send_responses_beta_header", "send_installation_id",
@@ -112,6 +112,10 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
         {
             if (settings.Values.ContainsKey(key)) problems.Add($"Native Codex does not support {key}.");
         }
+
+        // The original provider permitted a placeholder args = [] but never forwarded CLI flags.
+        if (settings.Values.TryGetValue("args", out var args) && args is not IReadOnlyList<object?> { Count: 0 })
+            problems.Add("Native Codex does not support args.");
 
         foreach (var key in new[] { CommandKey, HomeKey, "permission_mode", "single_model_id", "models_include_regex" })
         {

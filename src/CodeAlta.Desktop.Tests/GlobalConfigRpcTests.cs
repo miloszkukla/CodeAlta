@@ -1578,6 +1578,55 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    [DataRow("codex-app-server", true)]
+    [DataRow("codex-cli", true)]
+    [DataRow("codex-cli", false)]
+    public async Task DuplicateProvider_IsolatesNativeCodexProfilesAndKeepsManagedDefaults(string type, bool native)
+    {
+        var settings = type == "codex-app-server" ? "" : $"native_mode = {native.ToString().ToLowerInvariant()}\ncodex_home = '~/.codex-work'";
+        await using var fixture = new Fixture($$"""
+            [providers.work]
+            type = "{{type}}"
+            enabled = false
+            command = "custom-codex"
+            {{settings}}
+            [providers.work.env]
+            ACCOUNT_TOKEN = "private-to-work"
+            """);
+        var root = Path.GetDirectoryName(fixture.ConfigPath)!;
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin { UserDataDirectory = root };
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, root, Epoch) { PluginProviderTypes = types };
+
+        string? DuplicateHome()
+        {
+            var result = service.DuplicateProvider(new(Epoch, service.Providers(new(Epoch)).Revision, "work"));
+            Assert.AreEqual("ok", result.Status, result.Message);
+            Assert.AreEqual("work-2", result.Key);
+            var copy = fixture.Store.LoadGlobalExternalProviders().Single(provider => provider.ProviderKey == result.Key);
+            Assert.AreEqual(native, copy.Values["native_mode"]);
+            Assert.AreEqual("custom-codex", copy.Values["command"]);
+            Assert.IsFalse(copy.Values.ContainsKey("env"));
+            return copy.Values.GetValueOrDefault("codex_home") as string;
+        }
+
+        var home = DuplicateHome();
+        if (native)
+        {
+            Assert.IsNotNull(home);
+            Assert.AreEqual(Path.Combine(root, "plugin-data", "codex-cli"), Path.GetDirectoryName(home));
+            StringAssert.StartsWith(Path.GetFileName(home), "work-2-");
+            Assert.IsFalse(Directory.Exists(home));
+            Assert.IsTrue(fixture.Store.RemoveGlobalExternalProvider("work-2"));
+            Assert.AreNotEqual(home, DuplicateHome(), "Reusing a key must not restore a previous copy's account.");
+        }
+        else Assert.IsNull(home);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
     public async Task DuplicateProvider_DuplicatesPluginProviderWithoutSecretsOrSpaces_AndIsolatesAcpDataFolder()
     {
         await using var fixture = new Fixture("""

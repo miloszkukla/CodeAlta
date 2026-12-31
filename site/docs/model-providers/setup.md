@@ -226,7 +226,9 @@ native_mode = true
 
 CodeAlta reads older providers with `type = "codex-app-server"` in native mode automatically. Keep the provider key, command and Codex profile you used for existing sessions. Saving the provider in Settings updates its section to `type = "codex-cli"` and `native_mode = true`.
 
-To limit the models Codex offers, set **Single selectable model** (`single_model_id`) to a model ID or use **Model filter (regular expression)** (`models_include_regex`) to match IDs. If you set both, the model must match the filter.
+To limit the models Codex offers, set **Single selectable model** (`single_model_id`) to a model ID or use **Model filter (regular expression)** (`models_include_regex`) to match IDs. If you set both, the model must match the filter. Saving a switch back to managed mode in Desktop clears these filters.
+
+To add another account, choose **Duplicate**. The copy gets a separate Codex home. Sign in there or choose the profile for that account.
 
 CodeAlta leaves this profile's `config.toml` alone. Only use a profile you trust. Its Codex tools, MCP servers and hooks can run with the permissions you configured there. Keep managed and native providers in separate folders. If you turn native mode off, clear **Codex home** to return to the managed folder. CodeAlta refuses to replace a user-written configuration or use its managed settings in native mode.
 
