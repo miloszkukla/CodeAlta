@@ -31,6 +31,7 @@ public sealed partial record Thread
     public string Preview { get; set; } = string.Empty;
     /// <summary>Canonical project assignment owned by app-server, if any.</summary>
     [JsonPropertyName("projectId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public string? ProjectId { get; set; }
     /// <summary>Session id shared by threads that belong to the same session tree.</summary>
     [JsonPropertyName("sessionId")]
@@ -56,6 +57,9 @@ public sealed partial record Thread
     /// <summary>Whether the app server accepts direct turn input for this loaded thread. `None` means the capability is unavailable, such as for an unloaded stored thread.</summary>
     [JsonPropertyName("canAcceptDirectInput")]
     public bool? CanAcceptDirectInput { get; set; }
+    /// <summary>Optional implementation-specific thread data.</summary>
+    [JsonPropertyName("extra")]
+    public ThreadExtra? Extra { get; set; }
     /// <summary>Source thread id when this thread was created by forking another thread.</summary>
     [JsonPropertyName("forkedFromId")]
     public string? ForkedFromId { get; set; }

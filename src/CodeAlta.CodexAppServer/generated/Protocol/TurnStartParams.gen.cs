@@ -49,7 +49,8 @@ public sealed partial record TurnStartParams
     public SandboxPolicy? SandboxPolicy { get; set; }
     /// <summary>Override the service tier for this turn and subsequent turns.</summary>
     [JsonPropertyName("serviceTier")]
-    public string? ServiceTier { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public CodexOptionalString ServiceTier { get; set; }
     /// <summary>Override the service tier only when this request starts a new turn. Use "default" for standard speed. Omitted or null inherits the thread's tier. Does not change the thread's tier or a turn being steered.</summary>
     [JsonPropertyName("serviceTierForTurn")]
     public string? ServiceTierForTurn { get; set; }

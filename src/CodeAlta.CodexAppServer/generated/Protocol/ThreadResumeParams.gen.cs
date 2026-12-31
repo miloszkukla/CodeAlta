@@ -46,5 +46,6 @@ public sealed partial record ThreadResumeParams
     [JsonPropertyName("sandbox")]
     public SandboxMode? Sandbox { get; set; }
     [JsonPropertyName("serviceTier")]
-    public string? ServiceTier { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public CodexOptionalString ServiceTier { get; set; }
 }

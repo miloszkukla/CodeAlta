@@ -3,7 +3,7 @@
   "experimentalProperties": {
     "ThreadStartParams": ["dynamicTools"],
     "ThreadListParams": ["ancestorThreadId"],
-    "Thread": ["canAcceptDirectInput"],
+    "Thread": ["canAcceptDirectInput", "extra"],
     "CommandExecutionRequestApprovalParams": ["additionalPermissions", "availableDecisions"]
   },
   "requests": {

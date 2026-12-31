@@ -878,7 +878,9 @@ public class CSharpEmitter
         var hasAdditionalProps = schema.AdditionalPropertiesSchema != null &&
                                   schema.AdditionalPropertiesSchema.Type != JsonObjectType.None;
 
-        if (props.Count == 0 && !hasAdditionalProps)
+        // ThreadExtra is explicitly reserved for implementation-specific fields.
+        var keepExtensions = def.Name == "ThreadExtra" && schema.AllowAdditionalProperties;
+        if (props.Count == 0 && !hasAdditionalProps && !keepExtensions)
         {
             sb.AppendLine($"public sealed partial record {def.Name};");
             return sb.ToString();
@@ -895,7 +897,7 @@ public class CSharpEmitter
             sb.AppendLine($"    [JsonExtensionData]");
             sb.AppendLine($"    public Dictionary<string, {valueType}>? AdditionalProperties {{ get; set; }}");
         }
-        else if (schema.AllowAdditionalProperties &&
+        else if (keepExtensions || schema.AllowAdditionalProperties &&
                  schema.ExtensionData?.ContainsKey("additionalProperties") == true &&
                  schema.ExtensionData["additionalProperties"] is bool b && b)
         {
@@ -918,6 +920,13 @@ public class CSharpEmitter
         {
             var isRequired = required.Contains(name);
             var csType = MapPropertyType(propSchema, isRequired, schema, contextNamespace);
+            // Omitting the override inherits the existing tier. Explicit null clears it.
+            if (name == "serviceTier" && ownerTypeName is "ThreadStartParams" or "ThreadResumeParams" or "TurnStartParams")
+            {
+                if (isRequired || propSchema.Type != (JsonObjectType.String | JsonObjectType.Null))
+                    throw new InvalidOperationException($"{ownerTypeName}.serviceTier must be an optional nullable string.");
+                csType = "CodexOptionalString";
+            }
             var csName = ToCsPropertyName(name);
             props.Add(new PropertyInfo(name, csName, csType, isRequired,
                 propSchema.Description));
@@ -1458,6 +1467,11 @@ public class CSharpEmitter
             if (p.JsonName != p.CsName)
                 sb.AppendLine($"{indent}[JsonPropertyName(\"{p.JsonName}\")]");
 
+            if (p.CsType == "CodexOptionalString")
+                sb.AppendLine($"{indent}[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]");
+            else if (p.IsRequired && p.JsonName == "projectId" && p.CsType == "string?")
+                sb.AppendLine($"{indent}[JsonIgnore(Condition = JsonIgnoreCondition.Never)]");
+
             var defaultVal = GetDefaultValue(p.CsType);
             var defaultSuffix = defaultVal != null ? $" = {defaultVal};" : "";
             sb.AppendLine($"{indent}public {p.CsType} {p.CsName} {{ get; set; }}{defaultSuffix}");
@@ -1473,7 +1487,7 @@ public class CSharpEmitter
         // Value types have implicit defaults
         if (csType is "bool" or "int" or "long" or "short" or "uint" or "ulong"
             or "ushort" or "float" or "double" or "decimal" or "byte" or "sbyte"
-            or "char" or "JsonElement")
+            or "char" or "JsonElement" or "CodexOptionalString")
             return null;
         // Other reference types (records, etc.)
         return "default!";

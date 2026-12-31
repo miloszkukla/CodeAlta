@@ -56,6 +56,26 @@ public sealed class CodexAppServerGeneratorTests
     }
 
     [TestMethod]
+    [DataRow("\"string\"", false)]
+    [DataRow("[\"string\",\"null\"]", true)]
+    public async Task Generator_RejectsChangesToServiceTierPresence(string type, bool required)
+    {
+        using var temp = TestTempDirectory.Create();
+        var bundle = Path.Combine(temp.Path, "codex_app_server_protocol.v2.schemas.json");
+        var parameters = Object(("serviceTier", new JsonObject { ["type"] = JsonNode.Parse(type) }));
+        if (!required) parameters.Remove("required");
+        File.WriteAllText(bundle, new JsonObject
+        {
+            ["definitions"] = new JsonObject { ["ThreadStartParams"] = parameters },
+        }.ToJsonString());
+
+        var definitions = await SchemaWalker.LoadDefinitionsAsync(bundle, "Test.Protocol");
+        var emitter = new CSharpEmitter(definitions, "Test.Protocol");
+        var error = Assert.ThrowsExactly<InvalidOperationException>(() => emitter.EmitAll(definitions));
+        StringAssert.Contains(error.Message, "ThreadStartParams.serviceTier");
+    }
+
+    [TestMethod]
     public async Task Generator_EmitsTolerantEnumsAndUnions()
     {
         using var temp = TestTempDirectory.Create();

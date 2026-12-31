@@ -281,6 +281,7 @@ namespace CodeAlta.CodexAppServer.Protocol;
 [JsonSerializable(typeof(ThreadClosedNotification))]
 [JsonSerializable(typeof(ThreadCompactStartParams))]
 [JsonSerializable(typeof(ThreadCompactStartResponse))]
+[JsonSerializable(typeof(ThreadExtra))]
 [JsonSerializable(typeof(ThreadForkParams))]
 [JsonSerializable(typeof(ThreadForkResponse))]
 [JsonSerializable(typeof(ThreadHistoryMode))]

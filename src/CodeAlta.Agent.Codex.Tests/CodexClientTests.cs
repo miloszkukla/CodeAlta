@@ -146,6 +146,38 @@ public sealed class CodexClientTests
     }
 
     [TestMethod]
+    public void RequestIds_PreserveWireTypeAndRejectInvalidTokens()
+    {
+        var numeric = CodexRequestId.Read(JsonElement.Parse("9"));
+        var text = CodexRequestId.Read(JsonElement.Parse("\"9\""));
+        Assert.AreNotEqual(numeric, text);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartArray();
+            numeric.Write(writer);
+            text.Write(writer);
+            writer.WriteEndArray();
+        }
+        Assert.AreEqual("[9,\"9\"]", Encoding.UTF8.GetString(stream.ToArray()));
+        foreach (var invalid in new[] { "null", "1.5", "9223372036854775808" })
+            Assert.ThrowsExactly<JsonException>(() => CodexRequestId.Read(JsonElement.Parse(invalid)));
+    }
+
+    [TestMethod]
+    public async Task TurnStart_ExplicitNullServiceTier_IsSentInFrame()
+    {
+        await using var fixture = new ConnectionFixture();
+        var pending = fixture.Client.TurnStartAsync(new() { ThreadId = "thread", Input = [], ServiceTier = new(null) });
+        using var frame = await fixture.ReadAsync();
+        var parameters = frame.RootElement.GetProperty("params");
+        Assert.AreEqual(JsonValueKind.Null, parameters.GetProperty("serviceTier").ValueKind);
+        Assert.IsFalse(parameters.TryGetProperty("serviceTierForTurn", out _));
+        await fixture.SendAsync("""{"id":1,"result":{"turn":{"id":"turn","status":"inProgress","items":[]}}}""");
+        Assert.AreEqual("turn", (await pending.WithinAsync(TestTime.Seconds(5))).Turn.Id);
+    }
+
+    [TestMethod]
     public async Task TurnStart_StandardSpeedAppliesOnlyToTheCurrentTurn()
     {
         await using var fixture = new ConnectionFixture();

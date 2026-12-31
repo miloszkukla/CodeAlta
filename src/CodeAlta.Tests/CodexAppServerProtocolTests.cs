@@ -2,6 +2,7 @@ using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using CodeAlta.CodexAppServer;
 using CodeAlta.CodexAppServer.Protocol;
 
@@ -61,6 +62,95 @@ public sealed class CodexAppServerProtocolTests
         Assert.IsFalse(json.ContainsKey("baseInstructions"), "CodeAlta adds to the prompt of Codex and never replaces it.");
         Assert.IsFalse(json.ContainsKey("model"));
         Assert.IsFalse(json.ContainsKey("dynamicTools"));
+    }
+
+    [TestMethod]
+    public void ProtocolUnions_RetainSharedAndVariantFieldsWithLateDiscriminators()
+    {
+        var context = CodexProtocolJsonContext.Default;
+        RoundTrip("""{"text":"hello","type":"text"}""", context.UserInput);
+        RoundTrip("""{"text":"answer","id":"item","type":"agentMessage"}""", context.ThreadItem);
+        RoundTrip("""{"serverName":"mcp","threadId":"thread","turnId":"turn","mode":"url","elicitationId":"id","message":"approve","url":"https://example.com"}""",
+            context.McpServerElicitationRequestParams);
+        RoundTrip("\"accept\"", context.CommandExecutionApprovalDecision);
+        RoundTrip("""{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["git","status"]}}""", context.CommandExecutionApprovalDecision);
+
+        static void RoundTrip<T>(string json, JsonTypeInfo<T> info)
+        {
+            var value = JsonSerializer.Deserialize(json, info)!;
+            Assert.IsTrue(JsonElement.DeepEquals(Parse(json), JsonSerializer.SerializeToElement(value, info)), json);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("thread/start")]
+    [DataRow("thread/resume")]
+    [DataRow("turn/start")]
+    public void ServiceTierOverrides_RoundTripOmissionExplicitNullAndValue(string method)
+    {
+        var context = CodexProtocolJsonContext.Default;
+        string? inherited = null;
+        CodexOptionalString[] tiers = [default, inherited, new(null), "priority"];
+        foreach (var tier in tiers)
+        {
+            var json = method switch
+            {
+                "thread/start" => JsonSerializer.SerializeToElement(new ThreadStartParams { ServiceTier = tier }, context.ThreadStartParams),
+                "thread/resume" => JsonSerializer.SerializeToElement(new ThreadResumeParams { ThreadId = "thread", ServiceTier = tier }, context.ThreadResumeParams),
+                _ => JsonSerializer.SerializeToElement(new TurnStartParams { ThreadId = "thread", Input = [], ServiceTier = tier }, context.TurnStartParams),
+            };
+            Assert.AreEqual(tier.IsSpecified, json.TryGetProperty("serviceTier", out var value));
+            if (tier.IsSpecified) Assert.AreEqual(tier.Value, value.GetString());
+            Assert.IsFalse(json.TryGetProperty("serviceTierForTurn", out _));
+            var copy = method switch
+            {
+                "thread/start" => json.Deserialize(context.ThreadStartParams)!.ServiceTier,
+                "thread/resume" => json.Deserialize(context.ThreadResumeParams)!.ServiceTier,
+                _ => json.Deserialize(context.TurnStartParams)!.ServiceTier,
+            };
+            Assert.AreEqual(tier, copy);
+        }
+        Assert.IsFalse(tiers[1].IsSpecified, "An ordinary nullable string assignment must still omit the override.");
+    }
+
+    [TestMethod]
+    [DataRow("true")]
+    [DataRow("42")]
+    [DataRow("[]")]
+    [DataRow("{}")]
+    public void ServiceTierOverrides_RejectInvalidTokens(string json)
+        => Assert.ThrowsExactly<JsonException>(() => JsonSerializer.Deserialize($$"""{"serviceTier":{{json}}}""", CodexProtocolJsonContext.Default.ThreadStartParams));
+
+    [TestMethod]
+    public void ServiceTierOverrides_RejectUnspecifiedStandaloneValues()
+        => Assert.ThrowsExactly<JsonException>(() => JsonSerializer.Serialize(default(CodexOptionalString), CodexProtocolJsonContext.Default.CodexOptionalString));
+
+    [TestMethod]
+    public void Thread_RetainsOpenExtensionDataAndRequiredNullableProjectId()
+    {
+        var info = CodexProtocolJsonContext.Default.Thread;
+        var thread = JsonSerializer.Deserialize("""
+            {"id":"thread","sessionId":"session","cliVersion":"test","createdAt":100,"updatedAt":101,
+             "cwd":"/work","ephemeral":false,"modelProvider":"openai","preview":"","projectId":null,
+             "source":"appServer","status":{"type":"idle"},"turns":[],"extra":{"future":{"value":42}}}
+            """, info)!;
+        Assert.AreEqual(42, thread.Extra!.ExtensionData!["future"].GetProperty("value").GetInt32());
+        var serialized = JsonSerializer.SerializeToElement(thread, info);
+        Assert.AreEqual(JsonValueKind.Null, serialized.GetProperty("projectId").ValueKind);
+        Assert.IsFalse(serialized.TryGetProperty("name", out _));
+        Assert.IsTrue(JsonElement.DeepEquals(Parse("""{"future":{"value":42}}"""), serialized.GetProperty("extra")));
+    }
+
+    [TestMethod]
+    [DataRow("\"opaque-cursor\"")]
+    [DataRow("{\"type\":\"item\",\"itemId\":\"item-1\"}")]
+    public void HistoryItemCursors_RetainOpaqueAndAnchorWireShapes(string json)
+    {
+        var context = CodexProtocolJsonContext.Default;
+        var cursor = JsonSerializer.Deserialize(json, context.ThreadItemsListCursor);
+        var request = new ThreadItemsListParams { ThreadId = "thread", TurnId = "turn", Cursor = cursor };
+        var serialized = JsonSerializer.SerializeToElement(request, context.ThreadItemsListParams);
+        Assert.IsTrue(JsonElement.DeepEquals(Parse(json), serialized.GetProperty("cursor")));
     }
 
     [TestMethod]

@@ -37,7 +37,8 @@ public sealed partial record ThreadStartParams
     [JsonPropertyName("serviceName")]
     public string? ServiceName { get; set; }
     [JsonPropertyName("serviceTier")]
-    public string? ServiceTier { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public CodexOptionalString ServiceTier { get; set; }
     [JsonPropertyName("sessionStartSource")]
     public ThreadStartSource? SessionStartSource { get; set; }
     /// <summary>Optional client-supplied analytics source classification for this thread.</summary>
