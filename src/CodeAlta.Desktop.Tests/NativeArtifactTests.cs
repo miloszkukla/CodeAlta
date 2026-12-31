@@ -63,6 +63,40 @@ public sealed class NativeArtifactTests
     }
 
     [TestMethod]
+    public async Task DeckUndo_RestoresAndReplaysADeletionOnlyOnTheReviewedProjectAndRevision()
+    {
+        using var fixture = new Fixture();
+        var view = await fixture.OpenAsync("slides");
+        Task<ArtifactOperationOutcome> EditAsync(string operation, JsonObject input) =>
+            ArtifactWindow.ApplyAsync(fixture.Artifacts, fixture.Places, view, operation, input);
+        var deck = (await EditAsync("get-deck", new())).Output!.Value;
+        var first = deck.GetProperty("slides")[0];
+        foreach (var key in new[] { "mode", "tone", "transition" }) Assert.IsNotNull(first.GetProperty(key).GetString());
+        var inserted = await EditAsync("insert-slide", new() { ["after"] = first.GetProperty("id").GetString(), ["title"] = "Restorable" });
+        var id = inserted.Output!.Value.GetProperty("slideId").GetString()!;
+        view = view with { Revision = inserted.Revision };
+        var source = ArtifactWindow.ReadSource(view.Folder, "deck.md");
+        var removed = await EditAsync("delete-slides", new() { ["ids"] = new JsonArray(id) });
+        var undo = SlideRevision.Capture(view, id, removed);
+        Assert.IsNotNull(undo);
+        Assert.IsFalse(undo.Matches(view));
+        view = view with { Revision = removed.Revision };
+        Assert.IsTrue(undo.Matches(view));
+        Assert.IsFalse(undo.Matches(view with { ProjectId = "other" }));
+        Assert.IsFalse(undo.Matches(view with { Folder = "other" }));
+        Assert.IsFalse(undo.Matches(view with { FromOutside = true }));
+        var restored = await EditAsync(undo.Operation, JsonNode.Parse(undo.Input)!.AsObject());
+        Assert.AreEqual(source, ArtifactWindow.ReadSource(view.Folder, "deck.md"));
+        var redo = SlideRevision.Capture(view, id, restored, redo: true);
+        Assert.IsNotNull(redo);
+        view = view with { Revision = restored.Revision };
+        Assert.IsTrue(redo.Redo && redo.Matches(view));
+        await EditAsync(redo.Operation, JsonNode.Parse(redo.Input)!.AsObject());
+        Assert.IsFalse(ArtifactWindow.ReadSource(view.Folder, "deck.md").Contains("Restorable", StringComparison.Ordinal));
+        await Assert.ThrowsExactlyAsync<ArtifactConflictException>(() => EditAsync(redo.Operation, JsonNode.Parse(redo.Input)!.AsObject()));
+    }
+
+    [TestMethod]
     public void DesignSystem_RejectsGuideNamesThatWouldOverwriteDesignOrAnotherGuide()
     {
         Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/Overview.md"), "Lowercasing this ID would overwrite DESIGN.md.");

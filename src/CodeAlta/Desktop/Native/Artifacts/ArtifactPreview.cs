@@ -21,20 +21,27 @@ internal static class ArtifactPreview
         </svg>
         """;
 
-    internal static Control Render(string key, string text, bool slide, Action<string>? change)
+    internal static Control Render(string key, string text, bool slide, Action<string>? change, bool light = false)
     {
         if (text.Length > 65536) return Label("Live previews are limited to 64 KiB. Save and open in the browser to see the full artifact.");
         if (slide)
         {
             var content = new StackPanel { Spacing = 18 };
-            content.Children.Add(Label("SLIDE", 12));
-            content.Children.Add(NativeMarkdown.Render(SlideBody(text)));
+            var title = Label("SLIDE", 12);
+            var body = NativeMarkdown.Render(SlideBody(text));
+            if (light && body is StackPanel blocksOfText)
+            {
+                title.Foreground = Brushes.Black;
+                foreach (var block in blocksOfText.Children.OfType<TextBlock>()) block.Foreground = Brushes.Black;
+            }
+            content.Children.Add(title);
+            content.Children.Add(body);
             return new Viewbox
             {
                 Stretch = Stretch.Uniform,
                 Child = new Border
                 {
-                    Background = new SolidColorBrush(Color.Parse("#18233D")), Width = 560, MinHeight = 315,
+                    Background = new SolidColorBrush(Color.Parse(light ? "#FAF9F5" : "#18233D")), Width = 560, MinHeight = 315,
                     Padding = new Thickness(38), Child = content,
                 },
             };

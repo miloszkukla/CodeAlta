@@ -56,7 +56,11 @@ internal sealed record AudiencePage(string Id, string Title, bool Light, double 
                     if (node.LocalName == "img" && node.GetAttribute("src") is { } src && src.StartsWith("../../assets/", StringComparison.Ordinal))
                         picture = src[6..];
                     if (text.Length == 0 && picture is null) continue;
-                    _ = int.TryParse(node.GetAttribute("data-step"), out var step);
+                    var step = 0;
+                    for (var current = node; current is not null && current != root; current = current.ParentElement)
+                    {
+                        if (int.TryParse(current.GetAttribute("data-step"), out var candidate)) step = Math.Max(step, candidate);
+                    }
                     result.Add(new(node.LocalName, text, Math.Clamp(step, 0, 1000), picture));
                 }
             }
@@ -77,6 +81,13 @@ internal sealed class SlidePresentation : Window
     private readonly Button _next = new() { Content = "Next" };
     private readonly List<Bitmap> _pictures = [];
     private readonly List<(Control Item, int Step)> _builds = [];
+    private readonly StackPanel _bar;
+    internal int Page => _page;
+    internal bool Blackout => !_stage.IsVisible;
+    internal string PositionLabel => _count.Text ?? "";
+    internal bool CanGoBack => _previous.IsEnabled;
+    internal bool CanGoForward => _next.IsEnabled;
+    internal event Action? Changed;
     private int _page;
     private int _step;
     private int _lastStep;
@@ -94,7 +105,7 @@ internal sealed class SlidePresentation : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var full = new Button { Content = "Full screen" };
         var finish = new Button { Content = "End show" };
-        var bar = new StackPanel
+        var bar = _bar = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(12),
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -117,7 +128,7 @@ internal sealed class SlidePresentation : Window
                     else Close();
                     break;
                 case Key.F11: ToggleFullScreen(); break;
-                case Key.B: _stage.IsVisible = !_stage.IsVisible; break;
+                case Key.B: ToggleBlackout(); break;
                 case Key.Home: ShowPage(0); break;
                 case Key.End: ShowPage(pages.Count - 1); break;
                 case Key.Left or Key.Up or Key.PageUp: Advance(-1); break;
@@ -129,14 +140,21 @@ internal sealed class SlidePresentation : Window
         var index = pages.ToList().FindIndex(p => p.Id == active);
         ShowPage(Math.Max(index, 0));
 
-        void ToggleFullScreen()
-        {
-            bar.IsVisible = WindowState == WindowState.FullScreen;
-            WindowState = bar.IsVisible ? WindowState.Normal : WindowState.FullScreen;
-        }
     }
 
-    private void Advance(int direction)
+    internal void ToggleFullScreen()
+    {
+        _bar.IsVisible = WindowState == WindowState.FullScreen;
+        WindowState = _bar.IsVisible ? WindowState.Normal : WindowState.FullScreen;
+    }
+
+    internal void ToggleBlackout()
+    {
+        _stage.IsVisible = !_stage.IsVisible;
+        Changed?.Invoke();
+    }
+
+    internal void Advance(int direction)
     {
         _stage.IsVisible = true;
         if (_step + direction >= 0 && _step + direction <= _lastStep)
@@ -148,6 +166,7 @@ internal sealed class SlidePresentation : Window
         {
             ShowPage(_page + direction, atEnd: direction < 0);
         }
+        else Changed?.Invoke();
     }
 
     private void UpdateBuild()
@@ -156,9 +175,10 @@ internal sealed class SlidePresentation : Window
         _count.Text = $"{_page + 1} / {_pages.Count}" + (_lastStep == 0 ? "" : $"   ·   {_step} / {_lastStep}");
         _previous.IsEnabled = _page != 0 || _step > 0;
         _next.IsEnabled = _page != _pages.Count - 1 || _step < _lastStep;
+        Changed?.Invoke();
     }
 
-    private void ShowPage(int index, bool atEnd = false)
+    internal void ShowPage(int index, bool atEnd = false)
     {
         ClearImages();
         _page = index;

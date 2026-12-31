@@ -7,7 +7,7 @@ using Avalonia.Media;
 namespace CodeAlta.Desktop.Native;
 
 /// <summary>A bounded, per-preview edit history. The owner discards it whenever the authored source changes.</summary>
-internal sealed class SvgDrawing
+internal sealed partial class SvgDrawing
 {
     internal const int MaximumShapes = 180;
     private const int HistoryLimit = 32;
@@ -59,17 +59,22 @@ internal sealed class SvgDrawing
     // Only simple absolute coordinates can be written back without losing transforms or relative units.
     private static bool IsShape(XElement shape)
     {
-        if (shape.Name.LocalName is not ("rect" or "circle" or "ellipse") || shape.Attribute("transform") is not null) return false;
+        if (shape.Attribute("transform") is not null || shape.Name.Namespace != shape.Parent?.Name.Namespace) return false;
+        if (shape.Name.LocalName is not ("rect" or "circle" or "ellipse" or "line" or "polygon" or "polyline" or "text")) return false;
+        if (shape.Name.LocalName == "text" && (shape.Nodes().Any(n => n is not XText) || shape.Value.Length > 512 ||
+            shape.Attribute("rotate") is not null || shape.Attribute("dx") is not null || shape.Attribute("dy") is not null ||
+            shape.Attribute("text-anchor")?.Value is not (null or "start"))) return false;
+        if (shape.Name.LocalName is "polygon" or "polyline" && ReadPoints(shape) is null) return false;
         foreach (var attribute in shape.Attributes())
         {
-            if (attribute.Name.LocalName is not ("x" or "y" or "cx" or "cy" or "r" or "rx" or "ry" or "width" or "height")) continue;
+            if (attribute.Name.LocalName is not ("x" or "y" or "cx" or "cy" or "r" or "rx" or "ry" or "width" or "height" or "x1" or "x2" or "y1" or "y2" or "font-size")) continue;
             if (!double.IsFinite(Number(attribute.Value, double.NaN))) return false;
         }
         return true;
     }
 
     private static double Number(string? value, double fallback = 0) =>
-        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) && Math.Abs(number) <= 100000
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && ValidNumber(number)
             ? number : fallback;
 
     private static double Dimension(string? value, int fallback) => Math.Clamp(Number(value, fallback), 1, 10000);
@@ -77,6 +82,17 @@ internal sealed class SvgDrawing
     internal Rect Bounds(XElement shape)
     {
         double Read(string name) => Number(shape.Attribute(name)?.Value);
+        if (ReadPoints(shape) is { } points)
+        {
+            var left = points.Min(p => p.X);
+            var top = points.Min(p => p.Y);
+            return new Rect(left - View.X, top - View.Y, Math.Max(1, points.Max(p => p.X) - left), Math.Max(1, points.Max(p => p.Y) - top));
+        }
+        if (shape.Name.LocalName == "text")
+        {
+            var size = SizeOfText(shape);
+            return new Rect(Read("x") - View.X, Read("y") - View.Y - size, size * Math.Max(1, shape.Value.Length * .62), size * 1.3);
+        }
         if (shape.Name.LocalName == "rect")
             return new Rect(Read("x") - View.X, Read("y") - View.Y, Math.Max(0, Read("width")), Math.Max(0, Read("height")));
         var rx = Math.Max(0, Read(shape.Name.LocalName == "circle" ? "r" : "rx"));
@@ -94,7 +110,36 @@ internal sealed class SvgDrawing
     internal bool SetBounds(Rect bounds)
     {
         if (Selected is not { } shape || bounds.Width <= 0 || bounds.Height <= 0) return false;
+        var left = bounds.X + View.X;
+        var top = bounds.Y + View.Y;
+        if (!new[] { left, top, bounds.Width, bounds.Height }.All(ValidNumber))
+        {
+            Restore();
+            throw new InvalidOperationException("Keep coordinates and sizes within 100,000 units.");
+        }
         void Set(string name, double value) => shape.SetAttributeValue(name, Math.Round(value, 3));
+        if (ReadPoints(shape) is { } points)
+        {
+            var old = Bounds(shape);
+            var moved = points.Select(p => new Point(
+                left + (p.X - View.X - old.X) * bounds.Width / old.Width,
+                top + (p.Y - View.Y - old.Y) * bounds.Height / old.Height)).ToArray();
+            if (shape.Name.LocalName == "line")
+            {
+                Set("x1", moved[0].X);
+                Set("y1", moved[0].Y);
+                Set("x2", moved[1].X);
+                Set("y2", moved[1].Y);
+            }
+            else shape.SetAttributeValue("points", string.Join(" ", moved.Select(p => FormattableString.Invariant($"{p.X:0.###},{p.Y:0.###}"))));
+            return Save(SelectedIndex);
+        }
+        if (shape.Name.LocalName == "text")
+        {
+            Set("x", left);
+            Set("y", top + SizeOfText(shape));
+            return Save(SelectedIndex);
+        }
         if (shape.Name.LocalName == "rect")
         {
             Set("x", bounds.X + View.X);
@@ -125,10 +170,24 @@ internal sealed class SvgDrawing
 
     internal bool Add(string kind)
     {
-        if (!CanAdd || kind is not ("circle" or "ellipse" or "rect")) return false;
+        if (!CanAdd || kind is not ("circle" or "ellipse" or "rect" or "line" or "polygon" or "text")) return false;
         var shape = new XElement(_root.Name.Namespace + kind, new XAttribute("fill", "#ffcb79"));
         var side = Math.Min(View.Width, View.Height) / 4;
         var width = kind == "circle" ? side : side * 1.4;
+        if (kind == "line")
+        {
+            shape.SetAttributeValue("stroke", "#90adff");
+            shape.SetAttributeValue("stroke-width", Math.Max(.25, side / 24));
+            shape.SetAttributeValue("x2", 10);
+            shape.SetAttributeValue("y2", 10);
+            shape.Attribute("fill")!.Remove();
+        }
+        else if (kind == "polygon") shape.SetAttributeValue("points", "0,10 5,0 10,10");
+        else if (kind == "text")
+        {
+            shape.Value = "Label";
+            shape.SetAttributeValue("font-size", Math.Max(1, side / 3));
+        }
         _root.Add(shape);
         SelectLast();
         return SetBounds(new Rect((View.Width - width) / 2, (View.Height - side) / 2, width, side));
@@ -166,6 +225,11 @@ internal sealed class SvgDrawing
 
     private bool Save(int index)
     {
+        if (Selected is { } selected && selected.Parent is not null && !IsShape(selected))
+        {
+            Restore();
+            throw new InvalidOperationException("The edited layer exceeds the supported coordinate range.");
+        }
         var markup = _root.ToString(SaveOptions.DisableFormatting);
         if (_before.Length + markup.Length + _after.Length > 65536)
         {

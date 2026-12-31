@@ -12,7 +12,8 @@ namespace CodeAlta.Desktop.Native;
 
 internal sealed partial class ArtifactWindow
 {
-    private sealed record Part(string Key, string Label, string? Layout = null, bool Skipped = false, string? Notes = null)
+    private sealed record Part(string Key, string Label, string? Layout = null, bool Skipped = false, string? Notes = null,
+        string? Mode = null, string? Tone = null, string? Transition = null)
     {
         public override string ToString() => Label;
     }
@@ -29,6 +30,7 @@ internal sealed partial class ArtifactWindow
         var view = opened.View ?? throw new InvalidOperationException($"Could not open artifact ({opened.Status}). Choose a folder with an artifact manifest.");
         ReleaseView();
         _view = view;
+        if (_history?.Matches(view) != true) _history = null;
         _delay.Stop();
         Empty.IsVisible = false;
         Workspace.IsVisible = true;
@@ -58,7 +60,8 @@ internal sealed partial class ArtifactWindow
                 var skipped = slide.GetProperty("skipped").GetBoolean();
                 var label = $"{_parts.Count + 1}   {(skipped ? "[Hidden] " : "")}{slide.GetProperty("title").GetString() ?? id}";
                 _parts.Add(new(id, label, slide.GetProperty("layout").GetString(), skipped,
-                    slide.TryGetProperty("notesMarkdown", out var notes) ? notes.GetString() : null));
+                    slide.TryGetProperty("notesMarkdown", out var notes) ? notes.GetString() : null,
+                    slide.GetProperty("mode").GetString(), slide.GetProperty("tone").GetString(), slide.GetProperty("transition").GetString()));
             }
         }
         else
@@ -186,16 +189,19 @@ internal sealed partial class ArtifactWindow
                     finally { _binding = false; }
                     text = Editor.Text ?? "";
                     SetDirty(text != _saved);
-                });
+                }, light: _part.Mode == "light");
         }
         catch (Exception ex) { Preview.Content = new TextBlock { Text = ex.Message, TextWrapping = TextWrapping.Wrap }; }
     }
 
-    private Task<ArtifactOperationOutcome> OperateAsync(string operation, JsonObject input)
+    private async Task<ArtifactOperationOutcome> OperateAsync(string operation, JsonObject input)
     {
         var view = _view ?? throw new InvalidOperationException("No artifact selected.");
         if (!_canEdit) throw new InvalidOperationException("This artifact is read-only.");
-        return Task.Run(() => ApplyAsync(_host.Artifacts.InSpace(_project.SpaceId), _host.ArtifactPlaces, view, operation, input));
+        var result = await Task.Run(() => ApplyAsync(_host.Artifacts.InSpace(_project.SpaceId), _host.ArtifactPlaces, view, operation, input));
+        if (view.TypeId == "slides" && _part is { } part && operation is not ("get-deck" or "get-slide-source") && result.Revision != view.Revision)
+            _history = SlideRevision.Capture(view, part.Key, result);
+        return result;
     }
 
     internal static async Task<ArtifactOperationOutcome> ApplyAsync(ArtifactService artifacts, ArtifactPlaces places,

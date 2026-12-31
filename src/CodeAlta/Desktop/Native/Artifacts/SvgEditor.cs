@@ -7,7 +7,7 @@ using Avalonia.Media;
 namespace CodeAlta.Desktop.Native;
 
 /// <summary>All geometry is measured in the viewBox's units. Dragging only changes the draft at pointer release.</summary>
-internal sealed class SvgEditor
+internal sealed partial class SvgEditor
 {
     private readonly SvgDrawing _drawing;
     private readonly Action<string>? _change;
@@ -18,7 +18,7 @@ internal sealed class SvgEditor
     private readonly WrapPanel _commands = new();
     private readonly Border _outline;
     private readonly Border _grip;
-    private readonly List<Shape> _visuals = [];
+    private readonly List<Control> _visuals = [];
     private readonly List<(Button Button, Func<bool> Enabled)> _buttons = [];
     private bool _updating;
     private bool _acting;
@@ -62,7 +62,7 @@ internal sealed class SvgEditor
                     return false;
                 }
                 return drawing.SetFill(hex);
-            });
+            }, () => drawing.Selected is { } current && current.Name.LocalName != "line");
             Command("Undo", () => drawing.Step(-1), () => drawing.CanUndo);
             Command("Redo", () => drawing.Step(1), () => drawing.CanRedo);
             Command("Lower", () => drawing.Order(-1), () => drawing.SelectedIndex > 0);
@@ -72,8 +72,12 @@ internal sealed class SvgEditor
             Command("+ Rectangle", () => drawing.Add("rect"), () => drawing.CanAdd);
             Command("+ Circle", () => drawing.Add("circle"), () => drawing.CanAdd);
             Command("+ Ellipse", () => drawing.Add("ellipse"), () => drawing.CanAdd);
+            Command("+ Triangle", () => drawing.Add("polygon"), () => drawing.CanAdd);
+            Command("+ Line", () => drawing.Add("line"), () => drawing.CanAdd);
+            Command("+ Text", () => drawing.Add("text"), () => drawing.CanAdd);
             Content.Children.Add(_hint);
             Content.Children.Add(_commands);
+            Content.Children.Add(_inspector);
         }
         Redraw();
     }
@@ -95,9 +99,7 @@ internal sealed class SvgEditor
         var labels = new List<string>();
         foreach (var element in _drawing.Layers)
         {
-            Shape shape = element.Name.LocalName == "rect" ? new Rectangle() : new Ellipse();
-            var paint = element.Attribute("fill")?.Value ?? "black";
-            shape.Fill = Color.TryParse(paint, out var color) ? new SolidColorBrush(color) : Brushes.Transparent;
+            var shape = Layer(element);
             var bounds = _drawing.Bounds(element);
             Position(shape, bounds);
             if (_change is not null) EnableDrag(shape, _visuals.Count, resize: false);
@@ -120,12 +122,14 @@ internal sealed class SvgEditor
         _updating = true;
         _picker.SelectedIndex = _drawing.SelectedIndex;
         _updating = false;
-        _outline.IsVisible = _grip.IsVisible = _drawing.Selected is not null;
+        _outline.IsVisible = _drawing.Selected is not null;
+        _grip.IsVisible = _drawing.Selected is { } current && current.Name.LocalName != "text";
         _fill.Text = _drawing.Selected?.Attribute("fill")?.Value;
-        _fill.IsEnabled = _drawing.Selected is not null;
+        _fill.IsEnabled = _drawing.Selected is { } selected && selected.Name.LocalName != "line";
+        Inspect();
         foreach (var (button, enabled) in _buttons) button.IsEnabled = enabled();
         if (_drawing.Selected is { } shape) ShowBounds(_drawing.Bounds(shape));
-        else _hint.Text = "Add a shape or edit the SVG source. This canvas supports simple rectangles, circles and ellipses.";
+        else _hint.Text = "No editable layers. Add a shape or edit the SVG source.";
     }
 
     private void ShowBounds(Rect rect)
@@ -134,7 +138,8 @@ internal sealed class SvgEditor
         Position(_outline, rect);
         Canvas.SetLeft(_grip, Math.Clamp(rect.Right - _grip.Width / 2, 0, _surface.Width - _grip.Width));
         Canvas.SetTop(_grip, Math.Clamp(rect.Bottom - _grip.Height / 2, 0, _surface.Height - _grip.Height));
-        _hint.Text = $"{rect.Width:0.#} × {rect.Height:0.#}   ·   Drag to move, use the corner to resize, or nudge with arrow keys.";
+        var size = _grip.IsVisible ? $"{rect.Width:0.#} × {rect.Height:0.#}   ·   Drag a corner to resize." : "Use Position and style to edit text.";
+        _hint.Text = $"{size} Drag to move or nudge with arrow keys.";
     }
 
     private static void Position(Control element, Rect rect)
@@ -168,6 +173,7 @@ internal sealed class SvgEditor
         {
             if (e.Key == Key.Z) Edit(() => _drawing.Step(e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 1 : -1));
             else if (e.Key == Key.Y) Edit(() => _drawing.Step(1));
+            else if (e.Key == Key.D) Edit(_drawing.Duplicate);
             else e.Handled = false;
         }
         else if (e.Key == Key.Delete) Edit(_drawing.Remove);

@@ -22,6 +22,7 @@ internal sealed partial class ArtifactWindow
             {
                 "insert-slide" => result.Output?.GetProperty("slideId").GetString(),
                 "duplicate-slides" => result.Output?.GetProperty("createdIds")[0].GetString(),
+                "delete-slides" => _parts[index + 1 < _parts.Count ? index + 1 : index - 1].Key,
                 _ => part.Key,
             };
             await OpenAsync(view.Folder, active);
@@ -34,6 +35,7 @@ internal sealed partial class ArtifactWindow
         });
 
         AddAction("Present", () => PresentAsync(part));
+        AddAction("Presenter view", () => PresentAsync(part, presenter: true));
         AddAction("+ Slide", () => EditAsync("insert-slide", new() { ["after"] = part.Key, ["title"] = "New slide" }));
         AddAction("Duplicate", () => EditAsync("duplicate-slides", new() { ["ids"] = new JsonArray(part.Key) }));
         if (index > 0) AddAction("Earlier", () => MoveAsync(index - 1));
@@ -50,6 +52,24 @@ internal sealed partial class ArtifactWindow
                 await MoveAsync(destination.SelectedIndex);
         });
         AddAction("Speaker notes", () => NotesAsync(part));
+        AddAction("Appearance…", async () =>
+        {
+            if (await AppearanceAsync(part) is { } input) await EditAsync("set-slide", input);
+        });
+        if (_parts.Any(other => other != part && !other.Skipped))
+        {
+            AddAction("Delete slide…", async () =>
+            {
+                var confirm = new TextBlock
+                {
+                    Text = $"Delete {part.Label} and its speaker notes? If this slide uses a separate Markdown file, the file will be deleted too.",
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                if (await LibraryWindow.AskAsync(this, "Delete slide?", confirm, "Delete"))
+                    await EditAsync("delete-slides", new() { ["ids"] = new JsonArray(part.Key) });
+            });
+        }
+        if (_history is { } history) AddAction(history.Redo ? "Redo deck edit" : "Undo deck edit", () => ReplayAsync(history));
         if (part.Skipped || _parts.Any(p => p != part && !p.Skipped))
             AddAction(part.Skipped ? "Show slide" : "Hide slide", () => EditAsync("set-slide", new() { ["id"] = part.Key, ["skip"] = !part.Skipped }));
 
@@ -124,7 +144,7 @@ internal sealed partial class ArtifactWindow
         if (await dialog.ShowDialog<bool>(this)) await OpenAsync(view.Folder, part.Key);
     }
 
-    private async Task PresentAsync(Part part)
+    private async Task PresentAsync(Part part, bool presenter = false)
     {
         if (_dirty || _view is not { TypeId: "slides" } view || !_canEdit) return;
         await CheckPlaceAsync(_host.ArtifactPlaces, view);
@@ -136,7 +156,9 @@ internal sealed partial class ArtifactWindow
             if (_views.FindAudienceSnapshot(id) is not { } snapshot || snapshot.OwnerViewToken != view.Token || snapshot.Revision != view.Revision)
                 throw new InvalidOperationException("The deck changed. Reload it before presenting.");
             var pages = AudiencePage.Freeze(snapshot, show);
-            await new SlidePresentation(pages, snapshot, part.Key).ShowDialog(this);
+            if (presenter)
+                await new SlidePresenter(pages, snapshot, show.Slides!, part.Key).ShowDialog(this);
+            else await new SlidePresentation(pages, snapshot, part.Key).ShowDialog(this);
         }
         finally { await _rpc.PresentStopAsync(new(_epoch, id)); }
     }
