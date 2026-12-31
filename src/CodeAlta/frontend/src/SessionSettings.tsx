@@ -88,14 +88,17 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
             onChange={event => saveSuggestion({ enabled: event.currentTarget.checked })} />
         </Field>
         <Field setting="sessions.prompt_suggestion_mode" label={t("Suggestion mode")} htmlFor="settings-prompt-suggestion-mode"
-          notice={<p className="settings-field-help">{t("A separate request sends recent messages to the same provider after the reply and may incur extra charges.")}</p>}>
+          notice={<p className="settings-field-help">{suggestions.mode === "codex_thread"
+            ? t("Codex CLI samples a temporary copy of the active thread, including tool results. Requires a compatible app-server and may incur extra charges.")
+            : t("A separate request sends recent messages to the same provider after the reply and may incur extra charges.")}</p>}>
           <HTMLSelect id="settings-prompt-suggestion-mode" value={suggestions.mode} disabled={busy || !suggestions.enabled}
             onChange={event => saveSuggestion({ mode: event.currentTarget.value })}>
             <option value="inline">{t("With the reply")}</option>
             <option value="separate">{t("Separate request")}</option>
+            <option value="codex_thread">{t("Codex thread")}</option>
           </HTMLSelect>
         </Field>
-        {suggestions.mode === "separate" && <Field setting="sessions.prompt_suggestion_model" label={t("Suggestion model")} htmlFor="settings-prompt-suggestion-model"
+        {suggestions.mode !== "inline" && <Field setting="sessions.prompt_suggestion_model" label={t("Suggestion model")} htmlFor="settings-prompt-suggestion-model"
           notice={<p className="settings-field-help">{t("Enter a model ID from the same provider or leave blank to use the session model.")}</p>}>
           <InputGroup id="settings-prompt-suggestion-model" key={suggestions.model} defaultValue={suggestions.model ?? ""} placeholder={t("Session model")}
             maxLength={256} disabled={busy || !suggestions.enabled} fill
@@ -112,7 +115,7 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
               event.currentTarget.blur();
             }} />
         </Field>}
-        {suggestions.mode === "separate" && suggestions.models && <SeparateSuggestionFields suggestions={suggestions}
+        {suggestions.mode !== "inline" && suggestions.models && <SeparateSuggestionFields suggestions={suggestions}
           disabled={busy || !suggestions.enabled} save={saveSuggestion} />}
       </Card>}
       {listing && listing.beforeCommit !== null && <Card className="appearance-settings" aria-labelledby="settings-session-review-title">

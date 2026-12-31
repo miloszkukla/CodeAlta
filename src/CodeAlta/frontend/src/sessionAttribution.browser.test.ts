@@ -62,6 +62,10 @@ test("separate suggestions show a cost warning and remember their model across c
     await page.type("fast-model");
     await page.key("Enter", 13);
     await page.until(`${model}.defaultValue === 'fast-model' && !${mode}.disabled`, "the model saved");
+    await choose("codex_thread");
+    await page.until(`${mode}.value === 'codex_thread' && !${mode}.disabled &&
+      document.body.textContent.includes('temporary copy of the active thread')`, "the Codex context choice");
+    assert.equal(await page.evaluate(`${model}.value`), "fast-model");
     await choose("inline");
     await page.until(`${model} === null`, "the model hidden");
     await choose("separate");
@@ -73,7 +77,8 @@ test("separate suggestions show a cost warning and remember their model across c
     await page.click("#settings-prompt-suggestions + .bp6-control-indicator");
     await page.until(`${mode}.disabled && ${model}.disabled`, "suggestions off");
     assert.deepEqual(await page.evaluate("attributionFixture.suggestionChanges.map(({enabled, mode, model}) => [enabled, mode, model])"), [
-      [null, "separate", null], [null, null, "fast-model"], [null, "inline", null], [null, "separate", null], [null, null, ""], [false, null, null],
+      [null, "separate", null], [null, null, "fast-model"], [null, "codex_thread", null],
+      [null, "inline", null], [null, "separate", null], [null, null, ""], [false, null, null],
     ]);
     assert.deepEqual(page.problems, []);
   }, options);

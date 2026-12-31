@@ -503,7 +503,7 @@
       "kind": "boolean", "default": true, "owner": "host", "agents": "read", "applies": "nextPrompt" },
     { "id": "sessions.prompt_suggestion_mode", "page": "sessions", "section": "Prompt suggestions", "label": "Suggestion mode",
       "help": "A separate request sends recent messages to the same provider after the reply and may incur extra charges.", "keywords": ["prediction", "inline", "separate request"],
-      "kind": "choice", "choices": [{ "value": "inline", "label": "With the reply" }, { "value": "separate", "label": "Separate request" }],
+      "kind": "choice", "choices": [{ "value": "inline", "label": "With the reply" }, { "value": "separate", "label": "Separate request" }, { "value": "codex_thread", "label": "Codex thread" }],
       "default": "inline", "owner": "host", "agents": "read", "applies": "nextPrompt" },
     { "id": "sessions.prompt_suggestion_model", "page": "sessions", "section": "Prompt suggestions", "label": "Suggestion model",
       "help": "Enter a model ID from the same provider or leave blank to use the session model.", "keywords": ["prediction", "separate request"],

@@ -298,7 +298,7 @@ On Desktop and Node, `SessionRuntimeService` selects an `AgentPromptSuggestionSt
 the user writes in, including a child the user created. Turning suggestions off or delegating to a sub-agent selects
 no strategy. An attached session picks up changes on its next run.
 
-- **Inline** adds a paragraph to the session instructions asking for a final `<next_prompt>` line. In either mode
+- **Inline** adds a paragraph to the session instructions asking for a final `<next_prompt>` line. In all modes
   the session strips this tag and `<session_title>` from the timeline, journal content events, parent notifications
   and plugin events. The raw assistant message keeps both tags. Only inline mode uses the tagged suggestion.
 - **Separate** leaves prediction instructions out of the main request. After a successful turn reaches idle,
@@ -310,12 +310,26 @@ no strategy. An attached session picks up changes on its next run.
   `IPredictionContextProvider` extracts typed user text and completed answers for the source run and recent history.
   It reapplies the current secret masker before truncation and checks the outgoing transcript after the provider wait.
   A separate response must contain a JSON object with a single-line suggestion or an explicit null.
-  Accepting a suggestion fills an editable draft. Sending the draft takes a separate action.
+  The transcript includes only runs with a successful idle event. Local commands, incomplete turns and
+  runs with non-human input are excluded as a unit. Mobile acting for its user retains its existing relay
+  permissions. Only the built-in Mobile identity qualifies those relayed prompts as human.
+- **Codex thread** shares the eligibility, sampling, capacity and output rules of separate requests.
+  The foreground connection opts into experimental methods when it opens. The session lends its attached
+  `IAgentProviderThreadSampling` to the prediction for the lifetime of the operation. The Codex CLI adapter
+  sends [thread/sample](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/thread_sample.rs)
+  with the loaded thread ID, expected latest turn ID and prediction instructions. Codex forks the current
+  model context temporarily, intercepts tool attempts and returns one response. The fork inherits provider
+  context and service settings. It cannot selectively mask or remove earlier turns. CodeAlta skips sampling
+  on restricted histories, incompatible connections or mismatched turn IDs. It never resumes a thread or
+  substitutes a transcript request. Cancellation targets the sample request ID alone.
 
-`StandalonePromptPrediction` calls `AgentHub.AskPromptPredictionAsync` on the same provider. The hub limits predictions
-to four at a time and also takes the provider's ordinary request slot. The request has a new identity, no continuation,
-tools or native memory, and fast mode off. Overrides require an exact catalog match. Codex CLI uses a fresh ephemeral
-thread because sampling the original thread can inherit its tools and unfiltered conversation.
+`StandalonePromptPrediction` selects `AgentHub.AskPromptPredictionAsync` for text excerpts or
+`AgentHub.SamplePromptPredictionAsync` for a native fork. The hub limits predictions to four at a time
+and also takes the provider's ordinary request slot. A provider-specific override precedes the global
+prediction model and the session model. Overrides require an exact catalog match. The foreground
+turn override and reported model remain subject to exclusions even when usage is absent.
+A transcript request has a new identity, no continuation, tools or native memory, and fast mode off.
+For this mode Codex CLI uses a fresh ephemeral thread.
 The OpenAI API adapters request standard service. Automatic requests skip stream retries and keep reported
 usage on filtered, truncated and empty terminal responses. The journal counts `prompt-prediction` operations in
 aggregate totals even if settings change or a new turn supersedes the result. The original provider and journal
@@ -323,14 +337,15 @@ must still match. Foreground usage, recovery, compaction and per-turn statistics
 
 `AgentSession` cancels a pending prediction on a new run, abort or disposal. `IPredictionPublisher` serializes
 publication with provider changes and external imports on the session actor. It checks the original attachment,
-provider and run, then rechecks settings and cancellation. The desktop's explicit catch-up can predict the last
+provider and run, then rechecks space, settings and cancellation. A plain detach joins the pending operation
+and may still accept its usage before releasing that journal. A transfer cannot. The desktop's explicit catch-up can predict the last
 newly imported human turn under the same policies. An explicit positive catch-up rate can also defer a local turn
 the live sampler skipped. On open, the actor checks the latest idle event in the attachment’s history or
 a bounded journal tail and records a claim before sampling. Opens cannot retry an abstention, a failed request or an
 unmarked old turn. The actor validates the journal revision and provider state before publishing the result.
 Polls and the catch-up before sending never start predictions.
 
-Both modes emit `AgentPromptSuggestionEvent` after idle and store the result in the summary with the run it answers
+All modes emit `AgentPromptSuggestionEvent` after idle and store the result in the summary with the run it answers
 (`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`). The run ID lets a frontend distinguish identical
 text suggested for different turns. The event stays out of conversation history.
 

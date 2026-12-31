@@ -323,10 +323,13 @@ In **Settings > Sessions > Prompt suggestions**, choose a **Suggestion mode** fo
 
 - **With the reply** (default) works with every provider. The model includes a suggestion in the same response, and CodeAlta removes it from the answer you read.
 - **Separate request** asks the same provider in the background after a reply. **The provider can charge for this request even when it suggests nothing.** Opening a session can also trigger a suggestion for a newly imported reply. Reopening the same reply never repeats a request, even if the provider suggested nothing.
+- **Codex thread** asks Codex CLI to predict on a temporary copy of its active thread. It can use the context Codex already has, including tool results. The sample cannot run tools or add messages to the thread. This mode requires a compatible Codex app-server and can incur provider charges. If you enable it during a session, you may need to reopen the session and send another prompt to establish a compatible connection. CodeAlta skips the suggestion if the thread is unavailable or has changed.
 
-For a separate request, leave **Suggestion model** blank to use the session model. **Provider overrides** take precedence over this setting. Enter the key from **Providers** and an exact model ID. If the provider cannot confirm an override, CodeAlta skips the request. **Reasoning effort** applies to suggestions alone. Use **Excluded models** to skip requests for a listed session model, one-turn override, model reported by the provider or suggestion model.
+For either background mode, leave **Suggestion model** blank to use the session model. A model chosen for just one turn applies only to that turn. **Provider overrides** take precedence over this setting. Enter the key from **Providers** and an exact model ID. If the provider cannot confirm an override, CodeAlta skips the request. **Reasoning effort** applies to suggestions alone. Use **Excluded models** to skip requests for a listed session model, one-turn override, model reported by the provider or suggestion model.
 
-The provider gets excerpts from recent prompts and replies. CodeAlta masks known secrets again before sending and leaves out attachments, tool results and reasoning. Excerpts can include replies where the provider declined a request. It skips separate requests for [confidential sessions](../plugins/pseudonymizer.md), sandboxed turns, Plan mode, hidden side conversations and prompts sent by agents. Your managed send policy and the session’s space still apply. Only providers that support isolated predictions can run them. ACP and Copilot Direct support **With the reply** only.
+**Separate request** sends excerpts from recent prompts and completed replies. CodeAlta masks known secrets again before sending and leaves out attachments, tool results, reasoning, failed or interrupted turns and local command output. **Codex thread** uses the existing provider context directly. If a conversation contains a private side question or an untrusted relay that CodeAlta cannot remove from the copy, it skips the prediction.
+
+CodeAlta skips background predictions for [confidential sessions](../plugins/pseudonymizer.md), sandboxed turns, Plan mode, hidden side conversations and prompts sent by agents. Your managed send policy and the session’s space still apply. Only providers that support isolated predictions can run them. ACP and Copilot Direct support **With the reply** only.
 
 For a [remote session](../fleet/sessions.md), enable suggestions on both computers. Choose the mode and model on the computer running the session, whether it runs CodeAlta Desktop or CodeAlta Node. If suggestions do not appear, [check for updates](../fleet/operations.md#update-all-your-machines).
 
@@ -345,7 +348,7 @@ prompt_suggestion_prompt_version = 1  # Use 2 to ask for a more conservative sug
 
 If you omit the catch-up rate, imported replies use the live rate. Setting a positive catch-up rate also lets CodeAlta try a local reply that live sampling skipped. For example, set the live rate to `0.0` and the catch-up rate to `1.0` to request a suggestion only when you reopen a session. This applies to new replies and can incur the same provider charge.
 
-To switch back, set `prompt_suggestion_mode = "inline"`. To turn off both modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
+For a temporary Codex fork, set `prompt_suggestion_mode = "codex_thread"`. This requires a loaded thread, so opening a detached or imported journal alone cannot trigger a sample. To switch back, set `prompt_suggestion_mode = "inline"`. To turn off suggestions in all modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
 
 Sub-agents never get suggestions, and CodeAlta TUI shows none.
 
