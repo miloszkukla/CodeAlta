@@ -187,6 +187,39 @@ public sealed class PluginOrchestrationBridgeTests
     }
 
     [TestMethod]
+    public async Task NativeChildTurn_RestoresToolsInItsProjectAndWorktreeWithoutOtherBeforeRunHooks()
+    {
+        var registry = new PluginContributionRegistry();
+        var activator = new PluginRuntimeActivator(registry);
+        var activation = new PluginActivationOptions { HostInfo = CreateHeadlessHostInfo() };
+        await using var toolsPlugin = (await activator.ActivateAsync(CreateDiscovered<ScopeCapturePlugin>(), null, null, activation)).ActivePlugin!;
+        await using var ordinary = (await activator.ActivateAsync(CreateDiscovered<RunAugmentationFixturePlugin>(), null, null, activation)).ActivePlugin!;
+        var plugin = (ScopeCapturePlugin)toolsPlugin.Instance!;
+        var bridge = new PluginOrchestrationBridge(new PluginContributionAdapterService(registry), () => [toolsPlugin, ordinary])
+        {
+            LoadedToolsOf = static (_, _) => throw new AssertFailedException("The view already has the child's loaded tools."),
+        };
+        var options = new SessionExecutionOptions
+        {
+            ProviderId = new ModelProviderId("local"), WorkingDirectory = Path.Combine(Path.GetTempPath(), "project"),
+            WorkspaceDirectory = Path.Combine(Path.GetTempPath(), "worktree"),
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
+        };
+        _ = await bridge.AugmentAttachmentAsync(options, "project", "child");
+        Assert.IsNull(plugin.LastProjectPath, "An attachment must not start MCP servers.");
+        var tools = await bridge.NativeChildTurnToolsAsync(options, "project", "child", null, ["mcp:tiny/echo"], default);
+        Assert.AreEqual(options.WorkingDirectory, plugin.LastProjectPath);
+        Assert.AreEqual(options.WorkspaceDirectory, plugin.LastWorkspaceDirectory);
+        Assert.AreEqual("child", plugin.LastSessionId);
+        var echo = tools.Single();
+        Assert.AreEqual("mcp__tiny__echo", echo.Spec.Name);
+        async Task<bool> Invoke(string id) => (await echo.Handler(
+            new AgentToolInvocation(options.ProviderId, id, "call", echo.Spec.Name, JsonSerializer.SerializeToElement(new { })), default)).Success;
+        Assert.IsTrue(await Invoke("child"));
+        Assert.IsFalse(await Invoke("root"));
+    }
+
+    [TestMethod]
     public async Task AugmentRunAsync_PropagatesWorktreeWorkspaceAndGlobalScopeFromSessionExecutionPolicy()
     {
         var registry = new PluginContributionRegistry();
@@ -342,16 +375,23 @@ public sealed class PluginOrchestrationBridgeTests
 
     public sealed class ScopeCapturePlugin : PluginBase
     {
+        public override bool ProvidesNativeChildTools => true;
+        public string? LastSessionId { get; private set; }
         public string? LastProjectPath { get; private set; }
         public string? LastWorkspaceDirectory { get; private set; }
         public bool LastIsGlobalScope { get; private set; }
 
         public override ValueTask<PluginBeforeAgentRunResult?> OnBeforeAgentRunAsync(PluginBeforeAgentRunContext context, CancellationToken cancellationToken = default)
         {
+            LastSessionId = context.SessionId;
             LastProjectPath = context.ProjectPath;
             LastWorkspaceDirectory = context.WorkspaceDirectory;
             LastIsGlobalScope = context.IsGlobalScope;
-            return ValueTask.FromResult<PluginBeforeAgentRunResult?>(null);
+            return ValueTask.FromResult<PluginBeforeAgentRunResult?>(context.LoadedTools.Contains("mcp:tiny/echo") ? new()
+            {
+                AdditionalTools = [new(new("mcp__tiny__echo", "Echo", JsonSerializer.SerializeToElement(new { })),
+                    static (_, _) => Task.FromResult(new AgentToolResult(true, [])))],
+            } : null);
         }
     }
 

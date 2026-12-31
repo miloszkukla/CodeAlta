@@ -283,6 +283,12 @@ public abstract class PluginBase : IAsyncDisposable
     }
 
     /// <summary>
+    /// Gets whether a built-in plugin prepares tools for provider-created child turns in
+    /// <see cref="OnBeforeAgentRunAsync"/>. These turns have no host prompt. Only tool contributions apply.
+    /// </summary>
+    public virtual bool ProvidesNativeChildTools => false;
+
+    /// <summary>
     /// A hook called before an agent run starts: it adds tools, messages or prompt text for the run, or cancels it.
     /// </summary>
     /// <param name="context">The before-run context.</param>

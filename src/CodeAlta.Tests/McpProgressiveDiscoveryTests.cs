@@ -97,6 +97,7 @@ public sealed partial class McpRuntimeServiceTests
         using var project = TempDirectory.Create();
         WriteTinyServerConfig(project.Path, "tiny", logPath: null);
         await using var plugin = new McpPlugin(null, _home.Path);
+        Assert.IsTrue(plugin.ProvidesNativeChildTools, "The host must prepare the native child's MCP scope before activation.");
         var owner = Guid.NewGuid();
         var policy = new AgentSessionToolPolicy(new AgentSessionCreateOptions
         {

@@ -275,8 +275,10 @@ Native sessions reject CodeAlta sandbox hosts, confidential providers and read-o
 The adapter opts into the experimental protocol at initialization. It exposes CodeAlta tools as dynamic
 tools and journals native thread and turn identities, tool outcomes and background terminals. The runtime
 keeps the owning process while child sessions or background work remain active. Child views share their
-parent's connection. Each child turn binds its own plugin tools, disabled tools and hooks through the same
-policy as a root session. The user can observe a child and interrupt its current turn. Recovery checks the
+parent's connection. Each child turn applies current tool grants and disabled tools in the child's project
+and worktree. Only built-in plugins that opt in through `ProvidesNativeChildTools` run their preparation
+hook. MCP uses this hook to restore tools the child loaded earlier, including after a restart.
+The user can observe a child and interrupt its current turn. Recovery checks the
 profile, thread, parent and conversation before continuing. It accepts a legacy serialization only when
 the entire saved conversation prefix matches its digest. Approval requests from Codex
 require a user decision even when CodeAlta tools would be approved automatically.

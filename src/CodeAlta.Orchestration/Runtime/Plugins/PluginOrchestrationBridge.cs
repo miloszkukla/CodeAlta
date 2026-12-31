@@ -241,7 +241,8 @@ public sealed partial class PluginOrchestrationBridge
         bool isRun,
         IReadOnlyList<PluginSystemPromptContribution> promptContributions,
         CancellationToken cancellationToken,
-        bool interactive = false)
+        bool interactive = false,
+        IReadOnlyList<string>? nativeChildLoads = null)
     {
         ArgumentNullException.ThrowIfNull(executionOptions);
         ArgumentNullException.ThrowIfNull(input);
@@ -292,10 +293,14 @@ public sealed partial class PluginOrchestrationBridge
             PromptText = ExtractText(input),
             Input = input,
             ActiveToolNames = activeTools.Select(static tool => tool.Spec.Name).Where(name => disabled?.Contains(name) != true).ToArray(),
-            LoadedTools = isRun && LoadedToolsOf is { } loadedToolsOf && !string.IsNullOrWhiteSpace(effectiveOptions.SessionId)
+            LoadedTools = nativeChildLoads ?? (isRun && LoadedToolsOf is { } loadedToolsOf && !string.IsNullOrWhiteSpace(effectiveOptions.SessionId)
                 ? await loadedToolsOf(effectiveOptions.SessionId, cancellationToken).ConfigureAwait(false)
-                : [],
+                : []),
         };
+        // A provider-created child has no host prompt. Restore its tools without firing ordinary run callbacks
+        // (UI, browser, external plugins) or composing instructions the provider cannot consume.
+        if (nativeChildLoads is not null)
+            activePlugins = [.. activePlugins.Where(static plugin => plugin.Origin.Kind == PluginOriginKind.BuiltIn && plugin.Instance?.ProvidesNativeChildTools == true)];
         var hooks = isRun
             ? await _adapter.BeforeAgentRunAsync(activePlugins, beforeTemplate, effectiveOptions, cancellationToken).ConfigureAwait(false)
             : new PluginBeforeAgentRunAdapterResult { Result = PluginBeforeAgentRunResult.Empty };
@@ -315,6 +320,7 @@ public sealed partial class PluginOrchestrationBridge
             if (names.Add(tool.Spec.Name))
                 activeTools.Add(new PluginTool(this, effectiveOptions, tool, null, hooks.ToolOwners[index], sandboxServers).Wrap());
         }
+        if (nativeChildLoads is not null) return new PluginAgentRunAugmentation { Tools = activeTools };
         // The parts the prompt-submit hooks gave this prompt come first, as the terminal host composes them.
         var temporary = promptContributions.Count == 0 ? before.TemporaryPromptContributions
             : [.. promptContributions, .. before.TemporaryPromptContributions];
@@ -526,6 +532,16 @@ public sealed partial class PluginOrchestrationBridge
         ArgumentNullException.ThrowIfNull(executionOptions);
         var augmentation = await BuildAugmentationAsync(executionOptions, new AgentInput([]), ScopeOf(executionOptions, projectId, sessionId, spaceId), isRun: false, [], cancellationToken).ConfigureAwait(false);
         return augmentation.ApplyTo(executionOptions);
+    }
+
+    internal async Task<IReadOnlyList<AgentToolDefinition>> NativeChildTurnToolsAsync(
+        SessionExecutionOptions options, string? projectId, string sessionId, string? spaceId,
+        IReadOnlyList<string> loadedTools, CancellationToken cancellationToken)
+    {
+        var augmentation = await BuildAugmentationAsync(options, new AgentInput([]), ScopeOf(options, projectId, sessionId, spaceId),
+            isRun: true, [], cancellationToken, nativeChildLoads: loadedTools).ConfigureAwait(false);
+        if (augmentation.CancelReason is { } reason) throw new InvalidOperationException(reason);
+        return augmentation.Tools ?? [];
     }
 
     private static PluginAdapterOperationOptions ScopeOf(

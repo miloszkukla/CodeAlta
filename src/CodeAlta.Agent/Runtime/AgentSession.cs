@@ -1637,22 +1637,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 CreateToolResultDetails(toolCall, withoutApp, _summary.ExecutionDirectory, toolDiff));
             // The tools the call loaded into the session are journaled with it, in a form no provider owns, so that a
             // resumed session, whatever its provider, loads them again.
-            AgentRawEvent? rawToolLoadEvent = null;
-            if (run.RunTools.TakeLoaded() is { Count: > 0 } loaded && loaded.Except(_state.LoadedTools, StringComparer.Ordinal).ToArray() is { Length: > 0 } newlyLoaded)
-            {
-                _state = _state with
-                {
-                    LoadedTools = [.. _state.LoadedTools, .. newlyLoaded],
-                    UpdatedAt = DateTimeOffset.UtcNow,
-                };
-                rawToolLoadEvent = new AgentRawEvent(
-                    ProviderId,
-                    SessionId,
-                    DateTimeOffset.UtcNow,
-                    ToolLoadEventType,
-                    JsonSerializer.SerializeToElement(new AgentToolLoadRecord(newlyLoaded), AgentJsonSerializerContext.Default.AgentToolLoadRecord),
-                    run.RunId);
-            }
+            var rawToolLoadEvent = TakeToolLoadEvent(run.RunTools, ProviderId, SessionId, run.RunId, ref _state);
 
             var events = new List<AgentEvent>(6);
             if (rawToolCallUpdateEvent is not null) events.Add(rawToolCallUpdateEvent);
@@ -6389,9 +6374,20 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         };
     }
 
+    // Called under the session's journal writer. Only references persist, never tool closures or grants.
+    internal static AgentRawEvent? TakeToolLoadEvent(AgentRunTools tools, ModelProviderId providerId, string sessionId, AgentRunId runId, ref AgentSessionState state)
+    {
+        if (tools.TakeLoaded() is not { Count: > 0 } loaded
+            || loaded.Except(state.LoadedTools, StringComparer.Ordinal).ToArray() is not { Length: > 0 } newlyLoaded) return null;
+        var now = DateTimeOffset.UtcNow;
+        state = state with { LoadedTools = [.. state.LoadedTools, .. newlyLoaded], UpdatedAt = now };
+        return new AgentRawEvent(providerId, sessionId, now, ToolLoadEventType,
+            JsonSerializer.SerializeToElement(new AgentToolLoadRecord(newlyLoaded), AgentJsonSerializerContext.Default.AgentToolLoadRecord), runId);
+    }
+
     // The tools the session loaded: those of its state, then those its journal records, so that a session whose state
     // was written before a load, or copied by a fork, still has them.
-    private static AgentSessionState RebuildLoadedToolsState(AgentSessionState state, IReadOnlyList<AgentEvent> history)
+    internal static AgentSessionState RebuildLoadedToolsState(AgentSessionState state, IReadOnlyList<AgentEvent> history)
     {
         var loaded = new List<string>(state.LoadedTools ?? []);
         foreach (var rawEvent in history.OfType<AgentRawEvent>())

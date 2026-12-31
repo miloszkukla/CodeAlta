@@ -289,6 +289,9 @@ public class AgentSessionCreateOptions
     // Bind dynamic plugin tools to this run's session and grants, even when the attachment is reused.
     internal Func<string, CancellationToken, ValueTask<AgentPluginToolWrapper>>? CreatePluginToolWrapperAsync { get; init; }
 
+    // A native child already holds its latest state. Restore its tools only after admission to the new turn.
+    internal Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<AgentToolDefinition>>>? PrepareNativeToolsAsync { get; init; }
+
     /// <summary>
     /// Gets or initializes what decides, at each request of the session, whether it is confidential, and gives the boundary
     /// its requests then pass through before the provider (<see cref="CodeAlta.Agent.Runtime.IAgentProviderBoundary"/>).

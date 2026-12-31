@@ -8,6 +8,54 @@ namespace CodeAlta.Agent.Codex.Tests;
 public sealed class CodexNativeChildToolTests
 {
     [TestMethod]
+    public async Task ChildRestoresOnlyKeptToolsOnTheNextNativeTurn()
+    {
+        var loads = new List<string[]>();
+        var transient = Tool("transient", (_, _) => Task.FromResult(Result("first turn only")));
+        var echo = Tool("mcp__tiny__echo", (_, _) => Task.FromResult(Result("restored")));
+        var activate = Tool("alta", (call, _) =>
+        {
+            call.RunTools!.Add([transient, echo]);
+            call.RunTools.KeepLoaded(["mcp:tiny/echo"]);
+            return Task.FromResult(Result("loaded"));
+        });
+        await using var fixture = new CodexNativeChildFixture((binding, _, _) => Task.FromResult(new AgentSessionCreateOptions
+        {
+            SessionId = binding.SessionId, WorkingDirectory = binding.WorkingDirectory,
+            PrepareNativeToolsAsync = (loaded, _) =>
+            {
+                loads.Add(loaded.ToArray());
+                return Task.FromResult<IReadOnlyList<AgentToolDefinition>>(loaded.Contains("mcp:tiny/echo") ? [activate, echo] : [activate]);
+            },
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
+        }));
+        await fixture.StartAsync();
+        await fixture.AttachAsync("child", "thread-1", "turn-1", "first");
+        var child = await fixture.WaitForViewAsync("child");
+        var activation = await fixture.Server.ToolAsync("activate", "activate", "first", "alta",
+            new JsonObject { ["args"] = new JsonArray("mcp", "activate", "tiny/echo") }, "child");
+        Assert.AreEqual("loaded", Output(activation));
+        var state = await fixture.Core.Store.GetStateAsync(child.SessionId);
+        CollectionAssert.AreEqual(new[] { "mcp:tiny/echo" }, state!.LoadedTools.ToArray());
+        await fixture.FinishChildAsync("child", "first", "first completed");
+        await fixture.WaitForHistoryAsync(child, events => events.OfType<AgentSessionUpdateEvent>().Any(e => e.Kind == AgentSessionUpdateKind.Idle));
+        await fixture.Server.StartNativeTurnAsync("second", "child");
+        var listed = Output(await fixture.Server.ToolAsync("list", "list", "second", "list_tools", [], "child"));
+        var result = await fixture.Server.ToolAsync("echo", "echo", "second", "call_tool", Call(echo.Spec.Name), "child");
+        await fixture.FinishChildAsync("child", "second", "second completed");
+        await fixture.FinishRootAsync();
+
+        Assert.IsEmpty(loads[0]);
+        CollectionAssert.AreEqual(new[] { "mcp:tiny/echo" }, loads[1]);
+        StringAssert.Contains(listed, echo.Spec.Name);
+        Assert.IsFalse(listed.Contains("transient", StringComparison.Ordinal));
+        Assert.AreEqual("restored", Output(result));
+        var history = await child.GetHistoryAsync();
+        Assert.AreEqual(1, history.OfType<AgentRawEvent>().Count(e => e.BackendEventType == "local.toolLoad"));
+        fixture.AssertPassiveViews();
+    }
+
+    [TestMethod]
     public async Task ChildActivatesAndCallsMcpToolsWithinTheSameTurnUnderItsOwnHostPolicy()
     {
         var owner = Guid.NewGuid();

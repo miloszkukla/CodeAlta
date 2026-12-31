@@ -120,6 +120,9 @@ public sealed partial class McpPlugin : PluginBase
         secrets.Mask(value);
     }
 
+    /// <inheritdoc />
+    public override bool ProvidesNativeChildTools => true;
+
     /// <summary>Gets whether the host shows the views of MCP Apps: the servers are told, and the calls of their tools carry their view.</summary>
     public bool ShowsApps { get; }
 

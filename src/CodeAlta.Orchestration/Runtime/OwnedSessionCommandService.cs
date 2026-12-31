@@ -191,19 +191,22 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(reviewPermissions);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _runtime = runtime;
-        _runtime.NativeTools = async (binding, parent, project, token) =>
+        _runtime.NativeTools = async (binding, parent, project, loadedTools, token) =>
         {
             var spaces = SessionTools is null ? null : await _runtime.GetSpaceFilterAsync(parent.SpaceId, project, token).ConfigureAwait(false);
             var tools = ToolsFor(binding.SessionId, project, binding.WorkingDirectory, binding.ProviderKey, parent.ModelId, parent.Options, spaces);
             if (Plugins is null) return tools;
             var options = new SessionExecutionOptions
             {
-                ProviderId = new(binding.ProviderKey), ProviderKey = binding.ProviderKey, WorkingDirectory = parent.WorkingDirectory,
+                ProviderId = new(binding.ProviderKey), ProviderKey = binding.ProviderKey, Model = parent.ModelId,
+                WorkingDirectory = project?.ProjectPath ?? parent.WorkingDirectory,
                 IsGlobalSession = project is null, WorkspaceDirectory = binding.WorkingDirectory, SessionOptions = parent.Options,
                 ProjectRoots = project is null ? [] : [project.ProjectPath], Tools = tools,
                 OnPermissionRequest = _runtime.Permissions.OwnedDefaultPermissionHandler, OnUserInputRequest = _runtime.Permissions.OwnedDefaultUserInputHandler,
             };
             var spaceId = (await _runtime.ResolveSpaceAsync(parent.SpaceId, project, token).ConfigureAwait(false)).Id;
+            if (loadedTools is not null)
+                return await Plugins.NativeChildTurnToolsAsync(options, project?.Id, binding.SessionId, spaceId, loadedTools, token).ConfigureAwait(false);
             return (await Plugins.AugmentAttachmentAsync(options, project?.Id, binding.SessionId, spaceId, token).ConfigureAwait(false)).Tools ?? [];
         };
         _projects = projects;

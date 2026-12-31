@@ -25,7 +25,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
     private Task? _projector;
     private IDisposable? _registration;
     private IDisposable? _backgroundRegistration;
-    private AgentSessionState _state = context.State;
+    private AgentSessionState _state = AgentSession.RebuildLoadedToolsState(context.State, context.History);
 
     public AgentNativeSessionBinding Binding => binding;
     public bool CanControl => !_lifetime.IsCancellationRequested && engine.IsConnected;
@@ -105,7 +105,9 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
         try
         {
             var policy = new AgentSessionToolPolicy(options, binding.WorkingDirectory, context.SecretMasker);
-            var available = policy.Prepare(options.Tools ?? []);
+            var definitions = options.PrepareNativeToolsAsync is { } restore
+                ? await restore(_state.LoadedTools, execution.Token).ConfigureAwait(false) : options.Tools ?? [];
+            var available = policy.Prepare(definitions);
             var tools = await policy.CreateRunToolsAsync(SessionId, AgentToolBridge.CreateDefinitionMap(available), native: true, execution.Token).ConfigureAwait(false);
             engine.AttachRun(new(SessionId, runId, async (request, ct) =>
             {
@@ -238,12 +240,13 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
         result = context.SecretMasker?.MaskResult(result) ?? result;
         var message = new AgentConversationMessage(AgentConversationRole.Tool, [new AgentMessagePart.ToolResult(call.CallId, result)]);
         await AppendMessageAsync(message, [new AgentRawEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, "local.toolMessage", SerializeMessage(message), run),
-            new AgentActivityEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, run, AgentActivityKind.ToolCall, result.Success ? AgentActivityPhase.Completed : AgentActivityPhase.Failed, call.CallId, null, call.Name, result.Error)], token).ConfigureAwait(false);
+            new AgentActivityEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, run, AgentActivityKind.ToolCall, result.Success ? AgentActivityPhase.Completed : AgentActivityPhase.Failed, call.CallId, null, call.Name, result.Error)], token, (run, tools)).ConfigureAwait(false);
         // Only a committed observed result can cross the reply boundary.
         await engine.AfterToolAsync(call, result, token).ConfigureAwait(false);
     }
 
-    private async ValueTask AppendMessageAsync(AgentConversationMessage message, IReadOnlyList<AgentEvent> events, CancellationToken token)
+    private async ValueTask AppendMessageAsync(AgentConversationMessage message, List<AgentEvent> events, CancellationToken token,
+        (AgentRunId Id, AgentRunTools Tools)? toolRun = null)
     {
         await _canonicalGate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -252,7 +255,12 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
             AgentConversationMessage[] snapshot;
             try
             {
+                // The following conversation checkpoint persists the updated state before replying to Codex.
+                var candidate = _state;
+                if (toolRun is { } run && AgentSession.TakeToolLoadEvent(run.Tools, ProviderId, SessionId, run.Id, ref candidate) is { } load)
+                    events.Add(load);
                 await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, SessionId, events, token).ConfigureAwait(false);
+                _state = candidate;
                 _conversation.Add(message);
                 snapshot = _conversation.ToArray();
             }

@@ -7,7 +7,8 @@ namespace CodeAlta.Orchestration.Runtime;
 
 public sealed partial class SessionRuntimeService
 {
-    internal Func<AgentNativeSessionBinding, SessionViewDescriptor, ProjectDescriptor?, CancellationToken, Task<IReadOnlyList<AgentToolDefinition>>>? NativeTools { get; set; }
+    // Null loads prepare a passive attachment. An empty list is the first actual native turn.
+    internal Func<AgentNativeSessionBinding, SessionViewDescriptor, ProjectDescriptor?, IReadOnlyList<string>?, CancellationToken, Task<IReadOnlyList<AgentToolDefinition>>>? NativeTools { get; set; }
     private readonly CodeAlta.Core.IO.FilePathLocks _nativeHistoryLocks = new();
     private readonly ConcurrentDictionary<(string Session, string Run), SessionPermissionService.OwnedPermissionExecution> _nativePermissions = new();
 
@@ -17,7 +18,7 @@ public sealed partial class SessionRuntimeService
         AttachedAsync = AttachNativeChildAsync,
         PrepareTurnAsync = async (binding, run, token) =>
         {
-            var (_, project, prepared) = await PrepareNativeChildAsync(binding, token).ConfigureAwait(false);
+            var (root, project) = await RequireNativeChildContextAsync(binding, token).ConfigureAwait(false);
             if (!_entries.TryGetValue(binding.SessionId, out var entry) || entry.NativeBinding != binding || entry.Attachment.IsRetiring)
                 throw new InvalidOperationException("The original native child attachment is unavailable.");
             // The child shares Codex's process, but its host tools and plugin grants belong to this session and turn.
@@ -37,7 +38,8 @@ public sealed partial class SessionRuntimeService
                 return new AgentSessionCreateOptions
                 {
                     SessionId = binding.SessionId, ParentSessionId = binding.ParentSessionId, ProviderKey = binding.ProviderKey,
-                    WorkingDirectory = binding.WorkingDirectory, ProjectRoots = prepared.ProjectRoots, Model = session.ModelId, Tools = prepared.Tools,
+                    WorkingDirectory = binding.WorkingDirectory, ProjectRoots = project is null ? [] : [project.ProjectPath], Model = session.ModelId,
+                    PrepareNativeToolsAsync = NativeTools is { } prepare ? (loaded, ct) => prepare(binding, root, project, loaded, ct) : null,
                     DisabledBuiltInTools = disabled, DisabledToolPatterns = GetDisabledToolPatterns(binding.SessionId),
                     ToolInterceptor = interceptor,
                     CreatePluginToolWrapperAsync = ToolPlugins is { } plugins
@@ -73,7 +75,7 @@ public sealed partial class SessionRuntimeService
         return !sandbox.IsSandboxed;
     }
 
-    private async Task<(SessionViewDescriptor Root, ProjectDescriptor? Project, AgentSessionCreateOptions Options)> PrepareNativeChildAsync(
+    private async Task<(SessionViewDescriptor Root, ProjectDescriptor? Project)> RequireNativeChildContextAsync(
         AgentNativeSessionBinding binding, CancellationToken token)
     {
         if (binding.ParentTurnId is null) throw new InvalidOperationException("The native spawning turn is unproven.");
@@ -85,10 +87,17 @@ public sealed partial class SessionRuntimeService
         var project = projects.SingleOrDefault(item => item.Id == parent.ProjectRef);
         if (parent.ProjectRef is not null && project is not { Archived: false })
             throw new InvalidOperationException("The original native session's project is unavailable.");
-        return (parent, project, new AgentSessionCreateOptions
+        return (parent, project);
+    }
+
+    private async Task<(SessionViewDescriptor Root, AgentSessionCreateOptions Options)> PrepareNativeChildAsync(
+        AgentNativeSessionBinding binding, CancellationToken token)
+    {
+        var (parent, project) = await RequireNativeChildContextAsync(binding, token).ConfigureAwait(false);
+        return (parent, new AgentSessionCreateOptions
         {
             SessionId = binding.SessionId, ParentSessionId = binding.ParentSessionId, ProviderKey = binding.ProviderKey, WorkingDirectory = binding.WorkingDirectory,
-            ProjectRoots = project is null ? [] : [project.ProjectPath], Tools = NativeTools is { } prepare ? await prepare(binding, parent, project, token).ConfigureAwait(false) : [],
+            ProjectRoots = project is null ? [] : [project.ProjectPath], Tools = NativeTools is { } prepare ? await prepare(binding, parent, project, null, token).ConfigureAwait(false) : [],
             OnPermissionRequest = Permissions.OwnedDefaultPermissionHandler, OnUserInputRequest = Permissions.OwnedDefaultUserInputHandler,
         });
     }
@@ -96,7 +105,7 @@ public sealed partial class SessionRuntimeService
     private async Task AttachNativeChildAsync(IAgentSession view, AgentSessionSummary summary, CancellationToken token)
     {
         var binding = summary.NativeBinding ?? throw new InvalidOperationException("The native view has no durable binding.");
-        var (parent, _, options) = await PrepareNativeChildAsync(binding, token).ConfigureAwait(false);
+        var (parent, options) = await PrepareNativeChildAsync(binding, token).ConfigureAwait(false);
         var handle = await _agentHub.GetNativeHandleAsync(binding.SessionId, token).ConfigureAwait(false);
         var descriptor = new SessionViewDescriptor
         {
