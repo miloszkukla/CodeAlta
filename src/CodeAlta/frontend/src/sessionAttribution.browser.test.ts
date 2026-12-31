@@ -84,6 +84,35 @@ test("separate suggestions show a cost warning and remember their model across c
   }, options);
 });
 
+test("separate suggestions require explicit consent for hosted web search in Codex threads", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const mode = "document.querySelector('#settings-prompt-suggestion-mode')";
+    const search = "document.querySelector('#settings-prompt-suggestion-allow-web-search')";
+    const toggle = "#settings-prompt-suggestion-allow-web-search + .bp6-control-indicator";
+    const choose = (value: string) => page.evaluate(`${mode}.value = '${value}'; ${mode}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.until(`${mode}?.value === 'inline'`, "inline mode");
+    assert.equal(await page.evaluate(`${search} === null`), true);
+    await choose("codex_thread");
+    await page.until(`${search}?.checked === false && !${search}.disabled`, "web search off by default");
+    assert.equal(await page.evaluate("document.body.textContent.includes('hosted web search enabled')"), true);
+    await page.click(toggle);
+    await page.until(`${search}.checked && !${search}.disabled`, "consent saved");
+    await choose("separate");
+    await page.until(`${search} === null && !${mode}.disabled`, "consent hidden for transcript requests");
+    await choose("codex_thread");
+    await page.until(`${search}?.checked && !${search}.disabled`, "previous consent retained");
+    await page.click(toggle);
+    await page.until(`!${search}.checked && !${search}.disabled`, "consent withdrawn");
+    await page.click("#settings-prompt-suggestions + .bp6-control-indicator");
+    await page.until(`${mode}.disabled && ${search}.disabled`, "suggestions off");
+    assert.deepEqual(await page.evaluate("attributionFixture.suggestionChanges.map(({enabled, mode, allowWebSearch}) => [enabled, mode, allowWebSearch])"), [
+      [null, "codex_thread", null], [null, null, true], [null, "separate", null], [null, "codex_thread", null],
+      [null, null, false], [false, null, null],
+    ]);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("separate suggestions have independent effort, provider overrides and exclusions", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     const mode = "document.querySelector('#settings-prompt-suggestion-mode')";

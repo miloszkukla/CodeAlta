@@ -16,10 +16,12 @@ test("a word of the label finds a setting before a word of its help or of its pa
 });
 
 test("every word must be found, in any text of the setting", () => {
-  const choices = ["sessions.prompt_suggestion_mode", "sessions.prompt_suggestion_model", "sessions.prompt_suggestion_effort",
+  const choices = ["sessions.prompt_suggestion_mode", "sessions.prompt_suggestion_allow_web_search",
+    "sessions.prompt_suggestion_model", "sessions.prompt_suggestion_effort",
     "sessions.prompt_suggestion_models", "sessions.prompt_suggestion_excluded_models"];
   assert.deepEqual(ids("suggest prompt"), ["sessions.prompt_suggestions", ...choices]);
   assert.deepEqual(ids("prediction"), choices);
+  assert.deepEqual(ids("codex web suggestion"), ["sessions.prompt_suggestion_allow_web_search"]);
   assert.ok(!ids("suggest worktree").length);
 });
 

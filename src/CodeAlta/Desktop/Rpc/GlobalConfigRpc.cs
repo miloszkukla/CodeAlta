@@ -344,7 +344,7 @@ internal sealed partial class GlobalConfigService
                 if (request.Mode is not null && mode is null)
                     return GlobalConfigPromptSuggestionSettingsResponse.Of("invalid", _store.LoadGlobalPromptSuggestionSettings());
                 _store.SaveGlobalPromptSuggestionSettings(request.Enabled, mode, request.Model, request.Effort,
-                    request.ProviderKey, request.ProviderModel, request.ExcludedModels);
+                    request.ProviderKey, request.ProviderModel, request.ExcludedModels, request.AllowWebSearch);
             }
             catch (ArgumentException exception)
             {
@@ -1460,8 +1460,10 @@ internal sealed record GlobalConfigAttributionSettingsResponse(string Status, bo
 /// <param name="ProviderKey">The key of a provider to override.</param>
 /// <param name="ProviderModel">The model for that provider, empty to clear its override.</param>
 /// <param name="ExcludedModels">Model IDs to skip, empty to clear the list.</param>
+/// <param name="AllowWebSearch">Whether to sample Codex threads that enable provider-hosted web search.</param>
 internal sealed record GlobalConfigSavePromptSuggestionSettingsRequest(string? ExpectedEpoch, bool? Enabled, string? Mode = null,
-    string? Model = null, string? Effort = null, string? ProviderKey = null, string? ProviderModel = null, IReadOnlyList<string>? ExcludedModels = null);
+    string? Model = null, string? Effort = null, string? ProviderKey = null, string? ProviderModel = null, IReadOnlyList<string>? ExcludedModels = null,
+    bool? AllowWebSearch = null);
 
 /// <summary>One provider-specific model for separate suggestions.</summary>
 internal sealed record GlobalConfigPromptSuggestionModel(string ProviderKey, string Model);
@@ -1474,6 +1476,9 @@ internal sealed record GlobalConfigPromptSuggestionSettingsResponse(string Statu
 {
     /// <summary>Gets the effort for a separate request, empty for the provider default.</summary>
     public string Effort { get; init; } = "";
+
+    /// <summary>Whether Codex samples may inherit web search.</summary>
+    public bool AllowWebSearch { get; init; }
 
     /// <summary>Gets provider-specific model overrides.</summary>
     public IReadOnlyList<GlobalConfigPromptSuggestionModel> Models { get; init; } = [];
@@ -1488,6 +1493,7 @@ internal sealed record GlobalConfigPromptSuggestionSettingsResponse(string Statu
         => new(status, settings.Enabled, PromptSuggestionSettings.NameOf(settings.Mode), settings.Model)
         {
             Effort = settings.EffortName,
+            AllowWebSearch = settings.AllowWebSearch,
             Models = settings.Models.IsEmpty ? [] : [.. settings.Models.Select(static pair => new GlobalConfigPromptSuggestionModel(pair.Key, pair.Value))],
             ExcludedModels = settings.ExcludedModels.IsEmpty ? Array.Empty<string>() : settings.ExcludedModels,
         };

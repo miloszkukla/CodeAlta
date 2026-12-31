@@ -14,7 +14,7 @@ const defaultExternalWritingInstruction = "When you write in an external system 
 const held = { coAuthor: true, coAuthorTrailer: defaultCoAuthorTrailer, externalWriting: true, externalWritingInstruction: defaultExternalWritingInstruction };
 const state = { saved: [] as GlobalConfigSaveAttributionSettingsRequest[] };
 const suggestions = { status: "ok", enabled: true, mode: "inline", model: null as string | null, message: null,
-  effort: "", models: [] as { providerKey: string; model: string }[], excludedModels: [] as string[] };
+  allowWebSearch: false, effort: "", models: [] as { providerKey: string; model: string }[], excludedModels: [] as string[] };
 const suggestionChanges: GlobalConfigSavePromptSuggestionSettingsRequest[] = [];
 const reply = (status = "ok", message: string | null = null): GlobalConfigAttributionSettingsResponse =>
   ({ status, ...held, defaultCoAuthorTrailer, defaultExternalWritingInstruction, message });
@@ -28,6 +28,7 @@ const api = {
     suggestionChanges.push(request);
     if (request.enabled != null) suggestions.enabled = request.enabled;
     if (request.mode != null) suggestions.mode = request.mode;
+    if (request.allowWebSearch != null) suggestions.allowWebSearch = request.allowWebSearch;
     if (request.model != null) suggestions.model = request.model || null;
     if (request.effort != null) suggestions.effort = request.effort;
     if (request.excludedModels != null) suggestions.excludedModels = [...request.excludedModels];

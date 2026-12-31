@@ -28,6 +28,9 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
     /// <summary>Gets the effort for a separate request. Null uses the provider default.</summary>
     public AgentReasoningEffort? Effort { get; init; }
 
+    /// <summary>Whether to allow a Codex sample to inherit provider-hosted web search from the thread.</summary>
+    public bool AllowWebSearch { get; init; }
+
     /// <summary>Gets the fraction of eligible replies that request a separate suggestion.</summary>
     public double SampleRate { get; init; } = 1;
 
@@ -61,7 +64,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
     /// <summary>Compares snapshots by value so rereading an unchanged file keeps in-flight predictions valid.</summary>
     public bool Equals(PromptSuggestionSettings other)
         => Enabled == other.Enabled && Mode == other.Mode && Model == other.Model && Effort == other.Effort && SampleRate.Equals(other.SampleRate)
-            && CatchUpSampleRate == other.CatchUpSampleRate && PromptVersion == other.PromptVersion
+            && AllowWebSearch == other.AllowWebSearch && CatchUpSampleRate == other.CatchUpSampleRate && PromptVersion == other.PromptVersion
             && Models.AsSpan().SequenceEqual(other.Models.AsSpan(), EqualityComparer<KeyValuePair<string, string>>.Default)
             && ExcludedModels.AsSpan().SequenceEqual(other.ExcludedModels.AsSpan());
 
@@ -73,6 +76,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
         hash.Add(Mode);
         hash.Add(Model);
         hash.Add(Effort);
+        hash.Add(AllowWebSearch);
         hash.Add(SampleRate);
         hash.Add(CatchUpSampleRate);
         hash.Add(PromptVersion);
@@ -90,6 +94,7 @@ public readonly record struct PromptSuggestionSettings(bool Enabled, PromptSugge
         return new(enabled, ParseMode(sessions.PromptSuggestionMode) ?? PromptSuggestionMode.Inline, sessions.PromptSuggestionModel)
         {
             Effort = CodeAltaConfigStore.ParseReasoningEffort(sessions.PromptSuggestionEffort),
+            AllowWebSearch = sessions.PromptSuggestionAllowWebSearch == true,
             SampleRate = sessions.PromptSuggestionSampleRate ?? 1,
             CatchUpSampleRate = sessions.PromptSuggestionCatchUpSampleRate,
             PromptVersion = sessions.PromptSuggestionPromptVersion ?? 1,

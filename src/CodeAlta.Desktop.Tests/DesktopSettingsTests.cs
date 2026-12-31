@@ -169,6 +169,14 @@ public sealed class DesktopSettingsTests
             Assert.AreEqual(original, reset.Value!.Value.GetString(), id);
         }
 
+        const string search = "sessions.prompt_suggestion_allow_web_search";
+        Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync(search, Value("true"), null, Agent, CancellationToken.None)).Status);
+        Assert.IsFalse((await fixture.Settings.GetAsync(search, null, CancellationToken.None)).Value!.Value.GetBoolean());
+        var consent = await fixture.Settings.SetAsync(search, Value("true"), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.IsTrue(consent.Value!.Value.GetBoolean());
+        var revoked = await fixture.Settings.SetAsync(search, null, null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.IsFalse(revoked.Value!.Value.GetBoolean());
+
         const string exclusions = "sessions.prompt_suggestion_excluded_models";
         var values = Value("[\"large\"]");
         Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync(exclusions, values, null, Agent, CancellationToken.None)).Status);

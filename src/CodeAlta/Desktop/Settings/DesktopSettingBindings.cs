@@ -153,6 +153,8 @@ internal static class DesktopSettingBindings
             value => config.UpdateOtherTools(tools => (tools.Shared ??= new()).Skills = value));
 
         Bool("sessions.prompt_suggestions", config.LoadGlobalPromptSuggestions, config.SaveGlobalPromptSuggestions);
+        Bool("sessions.prompt_suggestion_allow_web_search", () => config.LoadGlobalPromptSuggestionSettings().AllowWebSearch,
+            value => config.SaveGlobalPromptSuggestionSettings(null, null, null, null, null, null, null, value));
         Add("sessions.prompt_suggestion_mode", () => SettingValues.Of(PromptSuggestionSettings.NameOf(config.LoadGlobalPromptSuggestionMode())),
             value => PromptSuggestionSettings.ParseMode(value.GetString()) is { } mode ? Do(() => config.SaveGlobalPromptSuggestionMode(mode)) : "Unknown suggestion mode.");
         Add("sessions.prompt_suggestion_model", () => SettingValues.Of(config.LoadGlobalPromptSuggestionModel() ?? ""),

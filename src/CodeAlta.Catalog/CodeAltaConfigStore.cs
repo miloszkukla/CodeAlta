@@ -2118,6 +2118,12 @@ public sealed partial class CodeAltaConfigStore
     public void SaveGlobalPromptSuggestionSettings(bool? enabled, PromptSuggestionMode? mode, string? model)
         => SaveGlobalPromptSuggestionSettings(enabled, mode, model, null, null, null, null);
 
+    /// <summary>Updates suggestion choices without changing web search consent.</summary>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings(bool?,PromptSuggestionMode?,string)" path="/exception"/>
+    public void SaveGlobalPromptSuggestionSettings(bool? enabled, PromptSuggestionMode? mode, string? model, string? effort,
+        string? providerKey, string? providerModel, IReadOnlyList<string>? excludedModels)
+        => SaveGlobalPromptSuggestionSettings(enabled, mode, model, effort, providerKey, providerModel, excludedModels, null);
+
     /// <summary>Changes suggestion settings atomically. Null values preserve the corresponding entries.</summary>
     /// <param name="enabled">Whether to offer suggestions.</param>
     /// <param name="mode">How to generate them.</param>
@@ -2126,15 +2132,16 @@ public sealed partial class CodeAltaConfigStore
     /// <param name="providerKey">A provider whose override to change.</param>
     /// <param name="providerModel">The override for that provider, empty to remove it.</param>
     /// <param name="excludedModels">Model IDs to skip, empty to clear the list.</param>
+    /// <param name="allowWebSearch">Whether to sample threads with web search enabled.</param>
     /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings(bool?,PromptSuggestionMode?,string)" path="/exception"/>
     public void SaveGlobalPromptSuggestionSettings(bool? enabled, PromptSuggestionMode? mode, string? model, string? effort,
-        string? providerKey, string? providerModel, IReadOnlyList<string>? excludedModels)
+        string? providerKey, string? providerModel, IReadOnlyList<string>? excludedModels, bool? allowWebSearch)
     {
         ThrowIfReadOnly();
         ThrowIfUserConfigIgnored();
         if ((providerKey is null) != (providerModel is null) || providerKey is not null && !PromptSuggestionSettings.ValidProvider(providerKey))
             throw new ArgumentException("Supply a provider key and model ID together. An empty model ID removes the override.");
-        if (enabled is null && mode is null && model is null && effort is null && providerKey is null && excludedModels is null) return;
+        if (enabled is null && mode is null && model is null && effort is null && providerKey is null && excludedModels is null && allowWebSearch is null) return;
         if (PromptSuggestionSettings.GetModelError(model) is { } error) throw new ArgumentException(error, nameof(model));
         var modeName = mode is { } choice ? PromptSuggestionSettings.NameOf(choice) : null;
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
@@ -2144,6 +2151,7 @@ public sealed partial class CodeAltaConfigStore
         if (modeName is not null) sessions.PromptSuggestionMode = modeName;
         if (model is not null) sessions.PromptSuggestionModel = model;
         if (effort is not null) sessions.PromptSuggestionEffort = NormalizeModel(effort);
+        if (allowWebSearch is not null) sessions.PromptSuggestionAllowWebSearch = allowWebSearch;
         if (excludedModels is not null) sessions.PromptSuggestionExcludedModels = [.. excludedModels];
         if (providerKey is not null)
         {
@@ -2154,7 +2162,7 @@ public sealed partial class CodeAltaConfigStore
         }
 
         // An invalid hand-written prediction setting must not prevent the user from switching suggestions off.
-        var onlyDisabling = enabled == false && mode is null && model is null && effort is null && providerKey is null && excludedModels is null;
+        var onlyDisabling = enabled == false && mode is null && model is null && effort is null && providerKey is null && excludedModels is null && allowWebSearch != true;
         if (!onlyDisabling && PromptSuggestionSettings.GetError(sessions) is { } problem) throw new ArgumentException(problem);
         Save(_options.ConfigPath, document);
     }
@@ -3365,6 +3373,7 @@ public sealed partial class CodeAltaConfigStore
                 sessions.PromptSuggestionMode = mode == PromptSuggestionMode.Inline ? null : PromptSuggestionSettings.NameOf(mode);
             sessions.PromptSuggestionModel = NormalizeModel(sessions.PromptSuggestionModel);
             sessions.PromptSuggestionEffort = NormalizeModel(sessions.PromptSuggestionEffort)?.ToLowerInvariant();
+            if (sessions.PromptSuggestionAllowWebSearch != true) sessions.PromptSuggestionAllowWebSearch = null;
             if (sessions.PromptSuggestionSampleRate == 1) sessions.PromptSuggestionSampleRate = null;
             if (sessions.PromptSuggestionPromptVersion == 1) sessions.PromptSuggestionPromptVersion = null;
             if (sessions.PromptSuggestionModels is { } overrides)
@@ -3379,7 +3388,7 @@ public sealed partial class CodeAltaConfigStore
             if (sessions.ClaudeCodeConversations is not false) sessions.ClaudeCodeConversations = null;
             if (sessions.ArchivePolicies is { Count: 0 }) sessions.ArchivePolicies = null;
             if (sessions is { Title: null, PromptSuggestions: null, PromptSuggestionMode: null, PromptSuggestionModel: null,
-                PromptSuggestionEffort: null, PromptSuggestionSampleRate: null, PromptSuggestionCatchUpSampleRate: null,
+                PromptSuggestionEffort: null, PromptSuggestionAllowWebSearch: null, PromptSuggestionSampleRate: null, PromptSuggestionCatchUpSampleRate: null,
                 PromptSuggestionPromptVersion: null, PromptSuggestionModels: null, PromptSuggestionExcludedModels: null,
                 ClaudeCodeConversations: null, ArchivePolicies: null })
             {

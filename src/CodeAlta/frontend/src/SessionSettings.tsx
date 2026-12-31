@@ -53,7 +53,7 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
   const suggestions = listing?.promptSuggestions;
   const saveSuggestion = (change: Partial<Omit<GlobalConfigSavePromptSuggestionSettingsRequest, "expectedEpoch">>) =>
     mutate(() => api.savePromptSuggestionSettings({ expectedEpoch: epoch, enabled: null, mode: null, model: null,
-      effort: null, providerKey: null, providerModel: null, excludedModels: null, ...change },
+      effort: null, providerKey: null, providerModel: null, excludedModels: null, allowWebSearch: null, ...change },
       { timeoutMilliseconds: 30_000 }), "Saved.");
   // Saves one attribution choice; the others stay as the file has them.
   const saveAttribution = (change: AttributionChange) =>
@@ -98,6 +98,12 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
             <option value="codex_thread">{t("Codex thread")}</option>
           </HTMLSelect>
         </Field>
+        {suggestions.mode === "codex_thread" && <Field setting="sessions.prompt_suggestion_allow_web_search" label={t("Allow web search for suggestions")}
+          htmlFor="settings-prompt-suggestion-allow-web-search"
+          notice={<p className="settings-field-help">{t("If a Codex thread has hosted web search enabled, suggestions inherit it. CodeAlta skips suggestions for those threads unless you turn this on.")}</p>}>
+          <Switch id="settings-prompt-suggestion-allow-web-search" className="settings-checkbox" checked={suggestions.allowWebSearch}
+            disabled={busy || !suggestions.enabled} onChange={event => saveSuggestion({ allowWebSearch: event.currentTarget.checked })} />
+        </Field>}
         {suggestions.mode !== "inline" && <Field setting="sessions.prompt_suggestion_model" label={t("Suggestion model")} htmlFor="settings-prompt-suggestion-model"
           notice={<p className="settings-field-help">{t("Enter a model ID from the same provider or leave blank to use the session model.")}</p>}>
           <InputGroup id="settings-prompt-suggestion-model" key={suggestions.model} defaultValue={suggestions.model ?? ""} placeholder={t("Session model")}

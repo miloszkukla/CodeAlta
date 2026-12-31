@@ -307,6 +307,10 @@ public sealed class CodeAltaSessionSettingsDocument
     [JsonPropertyName("prompt_suggestion_effort")]
     public string? PromptSuggestionEffort { get; set; }
 
+    /// <summary>Gets or sets whether to sample a Codex thread that permits provider-hosted web search.</summary>
+    [JsonPropertyName("prompt_suggestion_allow_web_search")]
+    public bool? PromptSuggestionAllowWebSearch { get; set; }
+
     /// <summary>Gets or sets the fraction of eligible replies that request a separate suggestion, from zero to one.</summary>
     [JsonPropertyName("prompt_suggestion_sample_rate")]
     public double? PromptSuggestionSampleRate { get; set; }

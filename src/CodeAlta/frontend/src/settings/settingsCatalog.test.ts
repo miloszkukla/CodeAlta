@@ -43,6 +43,12 @@ test("space Adaptive opens New sessions and is read-only for agents", () => {
   assert.equal(spaceSettingSections[setting.id], "newSessions");
 });
 
+test("only the user can opt in to hosted web search for Codex thread suggestions", () => {
+  const setting = builtInSettings.find(entry => entry.id === "sessions.prompt_suggestion_allow_web_search")!;
+  assert.deepEqual([setting.page, setting.section, setting.kind, setting.defaultValue, setting.agents],
+    ["sessions", "Prompt suggestions", "boolean", false, "read"]);
+});
+
 test("the settings the window keeps are exactly those its bindings name", () => {
   const kept = builtInSettings.filter(entry => entry.owner === "window").map(entry => entry.id).sort();
   assert.deepEqual(kept, [...windowSettingIds].sort());
@@ -51,7 +57,7 @@ test("the settings the window keeps are exactly those its bindings name", () => 
 test("what protects the user is read only for agents", () => {
   const protectedIds = ["permissions.default_mode", "permissions.created_sessions", "permissions.confirm_session_delete", "permissions.confirm_project_archive",
     "sessions.prompt_suggestions", "sessions.prompt_suggestion_mode", "sessions.prompt_suggestion_model", "sessions.prompt_suggestion_effort",
-    "sessions.prompt_suggestion_models", "sessions.prompt_suggestion_excluded_models",
+    "sessions.prompt_suggestion_models", "sessions.prompt_suggestion_excluded_models", "sessions.prompt_suggestion_allow_web_search",
     "permissions.confirm_plugin_stop", "tools.disabled", "review.before_commit", "sandbox.all_sessions", "code_mode.mode", "mcp_host.server", "mcp_host.tailnet",
     "general.reconnect_remote_control", "general.deep_links", "storage.clear_scratchpad_on_startup", "storage.session_retention.enabled", "storage.session_retention.amount",
     "storage.session_retention.unit", "search.semantic", "search.model", "external_writing.attribution", "external_writing.instruction"];

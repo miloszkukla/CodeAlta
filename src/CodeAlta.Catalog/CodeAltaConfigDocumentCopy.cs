@@ -59,6 +59,7 @@ internal static class CodeAltaConfigDocumentCopy
             {
                 Title = sessions.Title, PromptSuggestions = sessions.PromptSuggestions,
                 PromptSuggestionMode = sessions.PromptSuggestionMode, PromptSuggestionModel = sessions.PromptSuggestionModel,
+                PromptSuggestionAllowWebSearch = sessions.PromptSuggestionAllowWebSearch,
                 PromptSuggestionEffort = sessions.PromptSuggestionEffort, PromptSuggestionSampleRate = sessions.PromptSuggestionSampleRate,
                 PromptSuggestionCatchUpSampleRate = sessions.PromptSuggestionCatchUpSampleRate, PromptSuggestionPromptVersion = sessions.PromptSuggestionPromptVersion,
                 PromptSuggestionModels = Copy(sessions.PromptSuggestionModels, static model => model),

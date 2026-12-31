@@ -77,6 +77,26 @@ public sealed class CodeAltaConfigOverlayTests
     }
 
     [TestMethod]
+    public void PromptSuggestions_WebSearchRequiresExplicitConsentAndRevocationChangesTheSnapshot()
+    {
+        using var fixture = new Fixture(string.Empty, strict: true);
+        var store = fixture.Store;
+        store.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.CodexThread);
+        var original = store.LoadGlobalPromptSuggestionSettings();
+        Assert.IsFalse(original.AllowWebSearch);
+        store.SaveGlobalPromptSuggestionSettings(null, null, null, null, null, null, null, true);
+        var enabled = store.LoadGlobalPromptSuggestionSettings();
+        Assert.IsTrue(enabled.AllowWebSearch);
+        Assert.AreNotEqual(original, enabled);
+        StringAssert.Contains(File.ReadAllText(store.ConfigPath), "prompt_suggestion_allow_web_search = true");
+        store.SaveGlobalPromptSuggestionModel("other");
+        Assert.IsTrue(store.LoadGlobalPromptSuggestionSettings().AllowWebSearch);
+        store.SaveGlobalPromptSuggestionSettings(null, null, "", null, null, null, null, false);
+        Assert.AreEqual(original, store.LoadGlobalPromptSuggestionSettings());
+        Assert.IsFalse(File.ReadAllText(store.ConfigPath).Contains("prompt_suggestion_allow_web_search", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public void PromptSuggestions_AreInlineByDefault_AndTheSwitchKeepsModeAndModel()
     {
         using var fixture = new Fixture(string.Empty, strict: true);
