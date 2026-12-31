@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, emulatePlatformScript, endBrowser, selectAllInput, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
@@ -19,6 +19,7 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
+  { name: "a prompt suggestion is editable and one Enter never sends it", mac: false, permission: false, outside: false, removed: false, options: false, prediction: true },
   { name: "quoting a selection inserts a Markdown blockquote into the prompt with the caret below it", mac: false, permission: false, outside: false, removed: false, options: false, quote: true },
   { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
   { name: "composer sends, enqueues and explicitly steers on Windows", mac: false, permission: false, outside: false, removed: false, options: false },
@@ -37,7 +38,7 @@ const scenarios = [
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
   { name: "Monaco prompt handles fast / rollover, position-0 /+space, #+space and configurable trigger delay", mac: false, permission: false, outside: false, removed: false, options: false, popups: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false, prediction = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -63,7 +64,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     const policy = audio ? JSON.parse(await readFile(new URL("../../neoastra.json", import.meta.url), "utf8")).assets.csp : null;
     const csp = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : "";
     await writeFile(page, `<!doctype html><html><head><meta charset="utf-8">${csp}<link rel="stylesheet" href="style.css"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>`);
-    browser = spawn(edge!, [...browserBaseArgs, "--allow-file-access-from-files",
+    browser = spawn(edge!, [...browserBaseArgs, "--host-resolver-rules=MAP * ~NOTFOUND",
       `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type?: string; webSocketDebuggerUrl?: string }[];
@@ -71,9 +72,23 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     assert.ok(tab?.webSocketDebuggerUrl);
     socket = new WebSocket(tab.webSocketDebuggerUrl);
     await new Promise<void>((resolve, reject) => { socket!.addEventListener("open", () => resolve(), { once: true }); socket!.addEventListener("error", reject, { once: true }); });
+    // Keep this fixture in memory like the other desktop browser tests. Some managed browsers disallow file URLs.
+    const origin = "https://composer.invalid";
+    const assets = new Map([
+      [origin + "/fixture.html", { type: "text/html", body: await readFile(page, "base64") }],
+      [origin + "/fixture.js", { type: "text/javascript", body: await readFile(join(root, "fixture.js"), "base64") }],
+      [origin + "/style.css", { type: "text/css", body: await readFile(join(root, "style.css"), "base64") }],
+    ]);
     const exceptions: string[] = [];
     socket.addEventListener("message", event => {
       const value = JSON.parse(String(event.data));
+      if (value.method === "Fetch.requestPaused") {
+        const { requestId, request } = value.params;
+        const asset = assets.get(request.url);
+        void (asset ? command("Fetch.fulfillRequest", { requestId, responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: asset.type }], body: asset.body })
+          : command("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })).catch(() => {});
+      }
       if (value.method === "Runtime.exceptionThrown") exceptions.push(value.params.exceptionDetails.exception?.description ?? value.params.exceptionDetails.text);
       if (value.method === "Runtime.consoleAPICalled" && value.params.type === "error")
         exceptions.push(value.params.args.map((arg: { description?: string; value?: unknown }) => arg.description ?? arg.value).join(" "));
@@ -122,6 +137,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     // agent. With one of them left as the machine of the test has it, the editor waits for the shortcuts of another system.
     await command("Page.addScriptToEvaluateOnNewDocument", { source: `${emulatePlatformScript(mac)}
       window.promptText=()=>(document.querySelector('#session-prompt .view-lines')?.textContent??'').replaceAll('\\u00a0',' ');
+      ${prediction ? "window.fixtureSuggestion='run the tests';" : ""}
       ${side ? "localStorage.setItem('codealta.desktop.timeline.emphasis.v1',JSON.stringify({enabled:true,types:{prompt:{dim:true,opacity:50,hoverOpacity:50},answer:{dim:true,opacity:60,hoverOpacity:60}}}));" : ""}
       ${permission ? "window.fixturePermission={effort:'max',mode:null,status:'ok',calls:[]};" : ""}
       ${outside ? "window.fixtureOutsideSpace=true;" : ""}
@@ -132,8 +148,32 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       ${gone ? "window.fixtureGone={listed:false,reads:0,gate:null};" : ""}` });
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
     await command("Emulation.setDeviceMetricsOverride", { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href });
+    await command("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    const navigation = await command("Page.navigate", { url: origin + "/fixture.html" });
+    assert.equal(navigation.errorText, undefined);
     assert.equal(await wait(`!!document.querySelector('#session-prompt') && ${idle}`), true, exceptions.join("\n"));
+
+    if (prediction) {
+      const shown = "document.querySelector('#session-prompt')?.getAttribute('aria-description') === 'run the tests'";
+      for (const [name, virtual] of [["Tab", 9], ["ArrowRight", 39], ["Enter", 13]] as const) {
+        assert.equal(await wait(shown), true);
+        await evaluate("document.querySelector('#session-prompt').focus()");
+        await key(name, name, virtual);
+        assert.equal(await wait("promptText() === 'run the tests'"), true);
+        assert.deepEqual(await sends(), []);
+        if (name !== "Enter") await evaluate("fixture.promptModel().setValue('')");
+      }
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, autoRepeat: true });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      assert.deepEqual(await sends(), [], "holding Enter cannot submit the text");
+      await command("Input.insertText", { text: " again" });
+      assert.equal(await wait("promptText() === 'run the tests again'"), true);
+      await enter();
+      assert.equal(await wait("fixture.sendCalls.length === 1"), true);
+      assert.deepEqual(await sends(), ["run the tests again"]);
+      assert.deepEqual(exceptions, []);
+      return;
+    }
 
     if (popups) {
       const dialog = "document.querySelector('dialog[open].reference-palette')";

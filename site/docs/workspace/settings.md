@@ -37,13 +37,9 @@ Settings opens with the focus in **Search settings**, at the top of its pages. T
 Agents know the settings of CodeAlta: ask one where a setting is, what it does, or to change it. An agent shows you a setting by opening Settings on it, and changes one only when you ask.
 
 - When an agent changes a setting, a toast names it, with **Show** and **Undo**.
+- Only you can enable, disable or configure [prompt suggestions](../sessions/readme.md#prompt-suggestions). Separate requests can incur charges.
 - Agents never change what protects you: the permission modes, the confirmations, the tools turned off, **Review changes before commit**, the sandbox, Code Mode, the CodeAlta MCP server, Remote Control, storage cleanup and search by meaning. They show you those, and you change them.
 - A list of items, such as the MCP servers, the prompts or the windows, is changed with its own commands, as before.
-
-<figure class="alta-figure my-4" style="max-width: 48rem;">
-  <img src="{{site.basepath}}/img/alta-desktop-settings-agent-change.webp" alt="A toast saying the agent of a session changed Suggest the next prompt to Off, with Show and Undo, over Settings open on Sessions where Suggest the next prompt glows" loading="lazy">
-  <figcaption class="small text-secondary mt-2">A setting an agent changed: the toast with <strong>Show</strong> and <strong>Undo</strong>, and Settings open on the setting, which glows.</figcaption>
-</figure>
 
 The zoom of the window is in the title bar, before the theme switch: click it, or use `Ctrl+-`, `Ctrl+=` and `Ctrl+0`. It is kept for the next start.
 

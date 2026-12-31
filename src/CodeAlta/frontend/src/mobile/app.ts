@@ -1148,16 +1148,24 @@ export function startMobile(window: Window & typeof globalThis) {
     }
     if (was !== !!suggestion) padComposer();
   }
-  // A tap writes the suggestion in the box, to change or send: it never sends.
-  suggestionChip.addEventListener("click", () => {
+  // A tap or a space on the phone keyboard fills an empty draft for editing.
+  function takeSuggestion() {
     const id = composerFor, suggestion = suggestionText.textContent ?? "";
-    if (!id || suggestionChip.hidden || !suggestion) return;
+    if (!id || suggestionChip.hidden || !suggestion || promptBox.value) return;
     promptBox.value = suggestion;
     drafts.set(id, suggestion);
     grow();
     showComposer();
     promptBox.focus();
     promptBox.setSelectionRange(suggestion.length, suggestion.length);
+  }
+  suggestionChip.addEventListener("click", takeSuggestion);
+  // Soft keyboards may send no useful keydown. Only consume a single typed space, never pasted or composed text.
+  promptBox.addEventListener("beforeinput", event => {
+    if (event.defaultPrevented || !event.cancelable || event.isComposing || event.inputType !== "insertText"
+      || event.data !== " " || promptBox.value || suggestionChip.hidden) return;
+    event.preventDefault();
+    takeSuggestion();
   });
 
   function showAsk() {

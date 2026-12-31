@@ -92,11 +92,16 @@ test("a prompt answers the suggestion shown when it was sent, not one a fast run
   assert.deepEqual(few.accepted("c"), later);
 });
 
-test("Tab and the right arrow take a suggestion, alone", () => {
-  const key = { key: "Tab", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, isComposing: false, keyCode: 9 };
+test("Tab, Right Arrow and Enter take a suggestion once, without modifiers", () => {
+  const key = { key: "Tab", repeat: false, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, isComposing: false, keyCode: 9 };
   assert.equal(takesPromptSuggestion(key), true);
   assert.equal(takesPromptSuggestion({ ...key, key: "ArrowRight", keyCode: 39 }), true);
-  assert.equal(takesPromptSuggestion({ ...key, key: "Enter", keyCode: 13 }), false);
+  assert.equal(takesPromptSuggestion({ ...key, key: "Enter", keyCode: 13 }), true);
+  for (const name of ["Tab", "ArrowRight", "Enter"]) {
+    assert.equal(takesPromptSuggestion({ ...key, key: name, repeat: true }), false);
+    assert.equal(takesPromptSuggestion({ ...key, key: name, isComposing: true }), false);
+    assert.equal(takesPromptSuggestion({ ...key, key: name, metaKey: true }), false);
+  }
   assert.equal(takesPromptSuggestion({ ...key, shiftKey: true }), false);
   assert.equal(takesPromptSuggestion({ ...key, ctrlKey: true }), false);
   assert.equal(takesPromptSuggestion({ ...key, key: "ArrowRight", altKey: true }), false);

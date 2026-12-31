@@ -1815,7 +1815,7 @@ ${value}` : value);
           : checkingModel ? t("Checking the models of {provider}…", { provider: activeChoices?.providerName ?? activeChoices?.current?.providerKey ?? t("the provider") })
           : !invalidEpoch && (sendFailure || spaceProblem) ? sendFailure || spaceProblem
           : !invalidEpoch && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
-          : !invalidEpoch && compactFailure ? t(compactFailure.key, compactFailure.parameters) : t(invalidEpoch ? "Reload required." : pending ? "Exact-request waiter pending" : currentLive && !liveConnected ? "Run status unavailable" : draft.editGeneration !== null ? "Draft edited..." : suggestion ? "Tab or → takes the suggestion" : "Prompt ready");
+          : !invalidEpoch && compactFailure ? t(compactFailure.key, compactFailure.parameters) : t(invalidEpoch ? "Reload required." : pending ? "Exact-request waiter pending" : currentLive && !liveConnected ? "Run status unavailable" : draft.editGeneration !== null ? "Draft edited..." : suggestion ? "Tab, → or Enter takes the suggestion" : "Prompt ready");
         return <span className="composer-foreground-status" title={foregroundText ?? undefined} data-tone={stopShown || !composerBusy && !compacting && (invalidEpoch || sendFailure || compactFailure || spaceProblem) || !compacting && !invalidEpoch && pluginOutcome?.cancelled ? "danger"
           : !compacting && !invalidEpoch && pluginOutcome ? "notice" : undefined}>
           {stopShown ? <AppIcon name="error" size={14} /> : composerBusy || compacting || checkingModel ? <ActivitySpinner size={14} /> : <AppIcon name={invalidEpoch || sendFailure || compactFailure || spaceProblem || pluginOutcome?.cancelled ? "error" : pluginOutcome ? "plugin" : "prompt"} size={14} />}
@@ -1841,8 +1841,13 @@ ${value}` : value);
       onChange: editText, onCompositionStart: () => { inputRevision.current++; }, shell: shell.mode && !pending,
       placeholder: !pending && shell.editor.placeholder || suggestion || undefined, showKeys: true, suggested: !shell.mode && !!suggestion, onKeyDown: event => {
         if (shell.keyDown(event)) return;
-        if (!shell.mode && suggestion && takesPromptSuggestion({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-          metaKey: event.metaKey, isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) {
+        // A held Enter must never send or append newlines to the suggestion it just accepted.
+        if (!shell.mode && event.key === "Enter" && event.repeat && !event.shiftKey && !event.altKey
+          && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          event.preventDefault(); event.stopPropagation();
+          return;
+        }
+        if (!shell.mode && suggestion && !promptInput.current?.value && !event.defaultPrevented && takesPromptSuggestion(event.nativeEvent)) {
           event.preventDefault(); event.stopPropagation();
           editText(suggestion);
           // The prompt goes on after what was taken.

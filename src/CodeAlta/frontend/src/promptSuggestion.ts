@@ -83,8 +83,8 @@ function answeredPromptSuggestion(suggestion: PromptSuggestion, answered: string
   return suggestion.runId && mark.runId ? suggestion.runId === mark.runId : suggestion.text === mark.text;
 }
 
-/** Whether a key takes the suggestion that is shown: Tab or the right arrow, alone, as in Claude Code. */
-export function takesPromptSuggestion(event: { key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; isComposing: boolean; keyCode: number }): boolean {
-  return (event.key === "Tab" || event.key === "ArrowRight") && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey
+/** A deliberate key copies the shown suggestion to the editable draft. */
+export function takesPromptSuggestion(event: { key: string; repeat: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; isComposing: boolean; keyCode: number }): boolean {
+  return !event.repeat && (event.key === "Tab" || event.key === "ArrowRight" || event.key === "Enter") && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey
     && !event.isComposing && event.keyCode !== 229;
 }

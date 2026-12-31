@@ -213,7 +213,8 @@ const props = {
   runtimeReader: createRuntimeStateReader(async request => !attached
     ? { status: "ok", hostEpoch: request.expectedHostEpoch, sessionId: request.sessionId, entry: null, runtimeInstanceId: runtime, coordinatorTransitionInProgress: false }
     : ({ status: "ok", hostEpoch: request.expectedHostEpoch, sessionId: request.sessionId,
-    entry: { attachmentGeneration: "12", activeRunId: run, isRetiring: false, isTerminated: false, backgroundTasks: background, queueDrainInProgress: draining,
+    entry: { promptSuggestion: (window as Window & { fixtureSuggestion?: string }).fixtureSuggestion ?? null,
+      attachmentGeneration: "12", activeRunId: run, isRetiring: false, isTerminated: false, backgroundTasks: background, queueDrainInProgress: draining,
       providerId: "fixture-provider", providerKey: "fixture-provider", modelId: null, reasoningEffort: null, agentPromptId: null,
       // An idle attachment can have a next-turn prompt selection: normal Send consumes it.
       pendingAgentPromptId: "default", activity: null,

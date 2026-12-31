@@ -49,6 +49,18 @@ test("the phone offers the suggested next prompt as a chip that fills the box, n
     await type("");
     await waitFor(chipShown, "back once the box is empty again");
 
+    // A soft keyboard can report Space only through beforeinput.
+    const space = (inputType: string, composing: boolean) => evaluate(`document.getElementById("prompt").dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: ${JSON.stringify(inputType)}, data: " ", isComposing: ${composing} }))`);
+    assert.equal(await space("insertFromPaste", false), true);
+    assert.equal(await space("insertText", true), true);
+    assert.equal(await space("insertText", false), false);
+    assert.equal(await evaluate('document.getElementById("prompt").value'), long);
+    assert.equal(prompts().length, 0);
+    assert.equal(await space("insertText", false), true, "Space is ordinary input once editing");
+    await type("");
+    await waitFor(chipShown, "back after clearing the accepted suggestion");
+
     // A turn that runs hides it; the next turn brings its own.
     push({ live: "running", kind: "writing", line: "Writing…", suggestion: null });
     await waitFor(`!(${chipShown})`, "hidden while a turn runs");

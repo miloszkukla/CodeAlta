@@ -315,16 +315,18 @@ Only you can change these two settings, globally or for a space. A provider can 
 
 After a reply, CodeAlta Desktop may suggest what to write next, such as `run the tests`. The suggestion appears in the empty prompt.
 
-- Press `Tab` or `→` to insert it. You can edit it before pressing `Enter` to send.
-- Typing hides the suggestion. Clear the prompt to see it again. Once you send a new prompt, CodeAlta discards any late suggestion for the previous reply.
-- On the phone, tap the chip above the prompt in the [Mobile plugin](../plugins/mobile.md#on-the-phone) to insert the suggestion.
+- Press `Tab`, `→` or `Enter` to put it in the prompt. Edit it if you like, then press `Enter` to send.
+- Typing hides the suggestion. Clear the prompt to see it again. Sending a new prompt discards late suggestions for the previous reply.
+- On the phone, tap the chip above the prompt in the [Mobile plugin](../plugins/mobile.md#on-the-phone) or type a space in the empty box.
 
-Suggestions are on by default. In **Settings > Sessions > Prompt suggestions**, choose a **Suggestion mode** for your next turn.
+In **Settings > Sessions > Prompt suggestions**, choose a **Suggestion mode** for your next turn. Only you can change these settings.
 
 - **With the reply** (default) works with every provider. The model includes a suggestion in the same response, and CodeAlta removes it from the answer you read.
-- **Separate request** asks the same provider in the background after the reply. **This extra request may incur charges.** Leave **Suggestion model** blank to use the session model, or enter another model ID from that provider.
+- **Separate request** asks the same provider in the background after a reply. **The provider can charge for this request even when it suggests nothing.** CodeAlta also checks for a suggestion when opening the session imports a new reply from an external conversation. Simply reopening a saved reply never repeats a request.
 
-The separate request includes excerpts from your recent prompts and the assistant's replies. It omits attachments, tool results and reasoning, and has no tools. CodeAlta skips it in [confidential sessions](../plugins/pseudonymizer.md) and with providers that cannot answer standalone requests.
+For a separate request, leave **Suggestion model** blank to use the session model. **Provider overrides** take precedence over this setting. Enter the key from **Providers** and an exact model ID. If the provider cannot confirm an override, CodeAlta skips the request. **Reasoning effort** applies to suggestions alone. Use **Excluded models** to skip requests when either model is on your list.
+
+The provider gets excerpts from recent prompts and replies, without attachments, tool results, reasoning or tools. CodeAlta skips separate requests for [confidential sessions](../plugins/pseudonymizer.md), sandboxed turns, Plan mode and questions in the side panel. Only providers that support isolated predictions can run them. ACP and Copilot Direct support **With the reply** only.
 
 For a [remote session](../fleet/sessions.md), enable suggestions on both computers. Choose the mode and model on the computer running the session, whether it runs CodeAlta Desktop or CodeAlta Node. If suggestions do not appear, [check for updates](../fleet/operations.md#update-all-your-machines).
 
@@ -335,9 +337,13 @@ To opt into separate requests in `~/.alta/config.toml`, use the following settin
 prompt_suggestions = true
 prompt_suggestion_mode = "separate"
 prompt_suggestion_model = ""  # Use the session model
+prompt_suggestion_effort = "low"  # Omit for the provider default
+prompt_suggestion_sample_rate = 1.0  # Fraction of eligible replies, from 0 to 1
+prompt_suggestion_catch_up_sample_rate = 0.0  # Skip imported replies
+prompt_suggestion_prompt_version = 1  # Use 2 to ask for a more conservative suggestion
 ```
 
-To switch back, set `prompt_suggestion_mode = "inline"`. To turn off both modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
+If you omit the catch-up rate, it follows the rate for live replies. To switch back, set `prompt_suggestion_mode = "inline"`. To turn off both modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
 
 Sub-agents never get suggestions, and CodeAlta TUI shows none.
 
