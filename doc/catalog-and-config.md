@@ -97,6 +97,12 @@ to preserve byte offsets. Each append currently rewrites the journal. Binary dat
 attachment on its owning document and is checked against its length and SHA-256 on read. Other
 collections include `CodeAltaProfileItems`, `CodeAltaProjects`, `CodeAltaArtifacts` and `CodeAltaAttachments`.
 
+`CodeAltaPluginSql` holds the [SQL plugin database](#sql-plugin-compatibility) head and page
+documents. RQL can inspect page revisions and lengths. SQL rows are encoded inside the pages.
+Point all clients of a profile at the same RavenDB node and use a non-sharded database. A lagging
+replica can return stale pages, and the head and all changed pages must commit together.
+The built-in Statistics plugin keeps using native documents in `CodeAltaRecords`.
+
 `CodeAltaProtected` holds encrypted values. `CODEALTA_RAVENDB_KEY_FILE` supplies the 32-byte root
 key from outside the database. The provider uses AES-256-GCM with a new nonce on each write and
 binds the ciphertext to the scoped document ID. A marker authenticates the key at startup. Protected
