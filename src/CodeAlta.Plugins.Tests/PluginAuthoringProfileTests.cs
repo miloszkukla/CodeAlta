@@ -80,7 +80,7 @@ public sealed class PluginAuthoringProfileTests
         Assert.IsTrue(neutralProps.Contains("<CodeAltaPluginAuthoringProfile>Neutral</CodeAltaPluginAuthoringProfile>", StringComparison.Ordinal));
         Assert.IsTrue(terminalProps.Contains("<CodeAltaPluginAuthoringProfile>Terminal</CodeAltaPluginAuthoringProfile>", StringComparison.Ordinal));
         Assert.IsTrue(neutralProps.Contains("<CodeAltaPluginAuthoringPolicyVersion>1</CodeAltaPluginAuthoringPolicyVersion>", StringComparison.Ordinal));
-        Assert.IsTrue(neutralProps.Contains("<CodeAltaPluginHostApiVersion>1.0.0</CodeAltaPluginHostApiVersion>", StringComparison.Ordinal));
+        Assert.IsTrue(neutralProps.Contains("<CodeAltaPluginHostApiVersion>2.0.0</CodeAltaPluginHostApiVersion>", StringComparison.Ordinal));
         Assert.AreNotEqual(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(neutralProps))), Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(terminalProps))));
         Assert.AreEqual(neutralProps, Render(PluginAuthoringProfile.Neutral).Single(file => file.FileName == "Directory.Build.props").Content);
     }

@@ -141,81 +141,68 @@ public sealed class PluginRuntimeEndToEndTests
 
     [TestMethod]
     [TestCategory("RequiresDotNet10FileBuild")]
-    public async Task SourcePluginKeepsItsTablesInTheApplicationDatabase()
+    public async Task SourcePluginKeepsTypedRecordsAcrossActivations()
     {
         using var temp = new TestTempDirectory();
-        var root = new PluginRoot { RootPath = temp.Path, Scope = PluginScope.Global };
-        var packageDirectory = Path.Combine(temp.Path, "notes-db");
-        Directory.CreateDirectory(packageDirectory);
-        File.WriteAllText(Path.Combine(packageDirectory, "plugin.cs"), """
+        var folder = Directory.CreateDirectory(Path.Combine(temp.Path, "typed-notes"));
+        File.WriteAllText(Path.Combine(folder.FullName, "plugin.cs"), """
+            using System.Text.Json.Serialization;
+            using CodeAlta.Core.Storage;
             using CodeAlta.Plugins.Abstractions;
-            using Microsoft.Data.Sqlite;
 
-            [Plugin("notes-db", DisplayName = "Notes DB")]
-            public sealed class NotesDbPlugin : PluginBase
+            internal sealed record Note(string Text, int Visits);
+
+            [JsonSerializable(typeof(Note))]
+            internal sealed partial class NoteJsonContext : JsonSerializerContext;
+
+            [Plugin("typed-notes")]
+            public sealed class TypedNotesPlugin : PluginBase
             {
+                private string _message = "";
+
                 public override async ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
                 {
-                    var database = Context.Services.Database;
-                    await database.MigrateAsync(1, async (connection, from, to, token) =>
-                    {
-                        await using var command = connection.CreateCommand();
-                        command.CommandText = $"CREATE TABLE {database.TablePrefix}notes (id INTEGER PRIMARY KEY, text TEXT);";
-                        await command.ExecuteNonQueryAsync(token);
-                    }, cancellationToken);
-                    await database.WriteAsync(async (connection, token) =>
-                    {
-                        await using var command = connection.CreateCommand();
-                        command.CommandText = $"INSERT INTO {database.TablePrefix}notes (text) VALUES ($text);";
-                        command.Parameters.AddWithValue("$text", "written by a source plugin");
-                        await command.ExecuteNonQueryAsync(token);
-                    }, cancellationToken);
+                    IPluginDatabase db = Context.Services.Database;
+                    var notes = db.Collection("notes", NoteJsonContext.Default.Note);
+                    var previous = await notes.GetAsync("welcome", cancellationToken);
+                    var next = new Note("Welcome", (previous?.Value.Visits ?? 0) + 1);
+                    var version = await notes.PutAsync("welcome", next, previous?.Version ?? "", cancellationToken);
+                    var saved = await notes.GetAsync("welcome", cancellationToken);
+                    if (saved is null || saved.Id != "welcome" || saved.Value != next ||
+                        string.IsNullOrEmpty(version) || saved.Version != version)
+                        throw new InvalidOperationException("The saved note or its version did not round-trip.");
+                    var match = await notes.QueryAsync([new ProfileFilter(nameof(Note.Visits), next.Visits)], cancellationToken);
+                    if (match.Count != 1 || match[0] != saved) throw new InvalidOperationException("The saved note was not queryable.");
+                    _message = $"{saved.Value.Text} {saved.Value.Visits}";
+                }
+
+                public override IEnumerable<PluginCommandContribution> GetCommands()
+                {
+                    yield return Command.Prompt("note", "Show the saved note.",
+                        (_, _) => ValueTask.FromResult(PluginCommandResult.Message(_message)));
                 }
             }
             """);
-        var generation = await new PluginRootBuildFileGenerator().GenerateAsync(root, new PluginRootBuildFileOptions
-        {
-            CodeAltaExeFolder = AppContext.BaseDirectory,
-            GlobalJsonContent = """
-            {
-              "sdk": { "version": "11.0.100", "rollForward": "latestMinor", "allowPrerelease": false }
-            }
-            """,
-            PackageVersions = LoadPluginPackageVersions(),
-        });
-        Assert.IsTrue(generation.Succeeded, string.Join(Environment.NewLine, generation.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-        var package = new SourcePluginDiscoveryService().Discover(root).Single();
-        var buildResult = await new PluginBuildService(new PluginBuildManifestStore(Path.Combine(temp.Path, ".cache"), "codealta-test", "sdk-test"))
-            .BuildAsync(new PluginBuildRequest { Package = package, ForceRebuild = true });
-        AssertIfFileBasedBuildIsUnsupported(buildResult);
-        Assert.IsTrue(buildResult.Succeeded, BuildFailureMessage(buildResult));
-        // Build once, then activate the same assembly on both storage backends.
+        var (package, build) = await BuildSourceAsync(temp);
         foreach (var documents in new[] { false, true })
         {
             await using var host = CodeAlta.Catalog.PrivateApplicationDatabase.Create(temp.Path, inMemory: documents);
-            var application = host.Database;
-            var loadResult = new PluginAssemblyLoader().Load(buildResult);
-            Assert.IsTrue(loadResult.Succeeded, string.Join(Environment.NewLine, loadResult.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-            var discoveredType = new PluginTypeDiscoveryService().Discover(loadResult).Single();
-            var activation = await new PluginRuntimeActivator(new PluginContributionRegistry()).ActivateAsync(
-                discoveredType,
-                package,
-                loadResult.LoadContext,
-                new PluginActivationOptions { HostInfo = CreateHostInfo(temp.Path), ApplicationDatabase = application });
-
-            Assert.IsTrue(activation.Succeeded, string.Join(Environment.NewLine, activation.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-            var prefix = PluginDatabase.CreateTablePrefix(discoveredType.Descriptor.RuntimeKey);
-            var owner = PluginDatabase.GetOwner(discoveredType.Descriptor.RuntimeKey);
-            var text = await application.ReadAsync(owner, async (connection, token) =>
+            foreach (var expected in new[] { "Welcome 1", "Welcome 2" })
             {
-                await using var command = connection.CreateCommand();
-                command.CommandText = $"SELECT text FROM {prefix}notes;";
-                return (string?)await command.ExecuteScalarAsync(token);
-            });
-            Assert.AreEqual("written by a source plugin", text);
-            Assert.AreEqual(1, await application.GetVersionAsync(owner));
-            await activation.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
-            Assert.AreEqual(!documents, File.Exists(application.DatabasePath));
+                // Reload the assembly so the second activation must use the persisted record.
+                var load = new PluginAssemblyLoader().Load(build);
+                Assert.IsTrue(load.Succeeded, string.Join(Environment.NewLine, load.Diagnostics.Select(item => item.Message)));
+                var type = new PluginTypeDiscoveryService().Discover(load).Single();
+                var registry = new PluginContributionRegistry();
+                var activation = await new PluginRuntimeActivator(registry).ActivateAsync(type, package, load.LoadContext,
+                    new PluginActivationOptions { HostInfo = CreateHostInfo(temp.Path), ApplicationDatabase = host.Database });
+                Assert.IsTrue(activation.Succeeded, string.Join(Environment.NewLine, activation.Diagnostics.Select(item => item.Message)));
+                await using var active = activation.ActivePlugin!;
+                var (result, diagnostics) = await ExecuteSingleCommandAsync(registry, new PluginContributionAdapterService(registry), active);
+                Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(item => item.Message)));
+                Assert.AreEqual(expected, result.UserMessage);
+            }
+            Assert.AreEqual(!documents, File.Exists(host.Database.DatabasePath));
         }
     }
 
@@ -445,7 +432,7 @@ public sealed class PluginRuntimeEndToEndTests
         {
             ApplicationName = "CodeAlta.Tests",
             Version = "1.0.0",
-            HostApiVersion = "1.0.0",
+            HostApiVersion = PluginAuthoringPolicy.HostApiVersion,
             UserDataDirectory = tempPath,
             IsHeadless = true,
         };

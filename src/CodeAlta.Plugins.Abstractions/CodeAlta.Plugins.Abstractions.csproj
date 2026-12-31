@@ -26,6 +26,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Plugins" />
     <InternalsVisibleTo Include="CodeAlta.Plugin.Statistics" />
+    <InternalsVisibleTo Include="CodeAlta.Plugin.Statistics.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Plugins.Tests" />
   </ItemGroup>
 </Project>

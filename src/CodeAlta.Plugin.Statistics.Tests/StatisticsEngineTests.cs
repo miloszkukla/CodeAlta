@@ -1,6 +1,8 @@
+using System.Text.Json.Serialization.Metadata;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.History;
 using CodeAlta.Plugin.Statistics.Store;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Statistics.Tests;
 
@@ -926,7 +928,7 @@ public sealed class StatisticsEngineTests
     }
 
     /// <summary>The database of the plugin, which can be made to fail: a disk that is not there when the application starts.</summary>
-    private sealed class FailingDatabase(CodeAlta.Plugins.Abstractions.IPluginDatabase inner) : CodeAlta.Plugins.Abstractions.IPluginDatabase
+    private sealed class FailingDatabase(IPluginStorage inner) : IPluginStorage
     {
         public bool Failing { get; set; }
 
@@ -940,7 +942,15 @@ public sealed class StatisticsEngineTests
 
         public string TablePrefix => inner.TablePrefix;
 
-        public ValueTask MigrateAsync(int version, CodeAlta.Plugins.Abstractions.PluginDatabaseMigration migrate, CancellationToken cancellationToken = default)
+        public PluginDocumentScope? DocumentScope => inner.DocumentScope;
+
+        PluginCollection<T> IPluginDatabase.Collection<T>(string name, JsonTypeInfo<T> typeInfo)
+            => inner.Collection(name, typeInfo);
+
+        public ValueTask<IReadOnlyList<string?>> CommitAsync(IReadOnlyList<PluginRecordChange> changes, CancellationToken cancellationToken = default)
+            => inner.CommitAsync(changes, cancellationToken);
+
+        public ValueTask MigrateAsync(int version, PluginDatabaseMigration migrate, CancellationToken cancellationToken = default)
             => Failing ? throw new IOException("The disk is not there.") : inner.MigrateAsync(version, migrate, cancellationToken);
 
         public ValueTask<T> ReadAsync<T>(Func<Microsoft.Data.Sqlite.SqliteConnection, CancellationToken, ValueTask<T>> read, CancellationToken cancellationToken = default)

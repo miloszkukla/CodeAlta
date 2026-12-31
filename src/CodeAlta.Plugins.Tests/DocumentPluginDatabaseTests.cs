@@ -1,7 +1,5 @@
 using CodeAlta.Catalog;
 using CodeAlta.Core.Storage;
-using CodeAlta.Plugins.Abstractions;
-using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Plugins.Tests;
 
@@ -9,412 +7,53 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class DocumentPluginDatabaseTests
 {
     [TestMethod]
-    public async Task SqliteCallbacks_RoundTripParametersAndMultiPageBlobsWithoutALocalDatabase()
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        const string key = "Sample:Sample.Plugin";
-        IPluginDatabase plugin = new PluginDatabase(application.Database, key);
-        Assert.IsTrue(plugin.HasDatabase);
-        var table = plugin.TablePrefix + "items";
-        await plugin.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection,
-            $"CREATE TABLE {table} (name TEXT PRIMARY KEY, payload BLOB NOT NULL, note TEXT);", token));
-
-        const string name = "L'été ☀";
-        var payload = new byte[131_073];
-        new Random(42).NextBytes(payload);
-        await plugin.WriteAsync(async (connection, token) =>
-        {
-            using var command = new SqliteCommand($"""
-                INSERT INTO {table} VALUES ($name, $payload, $note)
-                ON CONFLICT(name) DO UPDATE SET payload = excluded.payload;
-                """, connection);
-            command.Parameters.AddWithValue("$name", name);
-            var bytes = command.Parameters.Add("$payload", SqliteType.Blob);
-            bytes.Value = Array.Empty<byte>();
-            command.Parameters.AddWithValue("$note", DBNull.Value);
-            command.Prepare();
-            Assert.AreEqual(1, await command.ExecuteNonQueryAsync(token));
-            bytes.Value = payload;
-            Assert.AreEqual(1, await command.ExecuteNonQueryAsync(token));
-        });
-
-        IPluginDatabase reopened = new PluginDatabase(application.Database, key);
-        var result = await reopened.ReadAsync(async (connection, token) =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = $"SELECT name, payload, note FROM {table} WHERE name = $name;";
-            command.Parameters.AddWithValue("$name", name);
-            using var reader = await command.ExecuteReaderAsync(token);
-            Assert.IsTrue(await reader.ReadAsync(token));
-            Assert.AreEqual(name, reader.GetString(0));
-            Assert.IsTrue(reader.IsDBNull(2));
-            var content = reader.GetFieldValue<byte[]>(1);
-            Assert.IsFalse(await reader.ReadAsync(token));
-            return content;
-        });
-
-        CollectionAssert.AreEqual(payload, result);
-        CollectionAssert.AreEqual(new[] { table }, (await application.Database.ListTablesAsync(reopened.TablePrefix)).ToArray());
-        Assert.IsFalse(File.Exists(application.Database.DatabasePath));
-        Assert.IsEmpty(Directory.GetFiles(application.Directory, "*.sqlite3*"));
-    }
-
-    [TestMethod]
-    public async Task Migration_RollsBackSchemaAndDataTogetherAndRecordsOnlySuccessfulVersions()
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var plugin = await CreateCounterAsync(application.Database);
-        await Assert.ThrowsExactlyAsync<SqliteException>(async () =>
-            await plugin.MigrateAsync(2, (connection, _, _, token) => ExecuteAsync(connection, """
-                CREATE TABLE sample_notes (text TEXT);
-                UPDATE sample_counter SET n = 99;
-                INSERT INTO missing_table VALUES (1);
-                """, token)));
-
-        Assert.AreEqual(1, await application.Database.GetVersionAsync("plugin:sample"));
-        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
-        CollectionAssert.AreEqual(new[] { "sample_counter" }, (await application.Database.ListTablesAsync(plugin.TablePrefix)).ToArray());
-        var migrations = 0;
-        ValueTask Upgrade(SqliteConnection connection, int from, int to, CancellationToken token)
-        {
-            migrations++;
-            Assert.AreEqual(1, from);
-            Assert.AreEqual(2, to);
-            return ExecuteAsync(connection, "CREATE TABLE sample_notes (text TEXT);", token);
-        }
-
-        await plugin.MigrateAsync(2, Upgrade);
-        IPluginDatabase reopened = new PluginDatabase(application.Database, "builtin:sample");
-        await reopened.MigrateAsync(2, Upgrade);
-        await Assert.ThrowsExactlyAsync<ApplicationDatabaseNewerVersionException>(async () => await reopened.MigrateAsync(1, Upgrade));
-        Assert.AreEqual(1, migrations);
-        Assert.AreEqual(2, await application.Database.GetVersionAsync("plugin:sample"));
-    }
-
-    [TestMethod]
-    public async Task SeparateDatabases_EnforceMigrationPrefixesAndDropOnlyTheSelectedPlugin()
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var database = application.Database;
-        var sample = await CreateCounterAsync(database);
-        IPluginDatabase other = new PluginDatabase(database, "builtin:other");
-        await other.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, """
-            CREATE TABLE other_rows (id INTEGER PRIMARY KEY);
-            CREATE INDEX other_by_id ON other_rows (id);
-            CREATE VIEW other_ids AS SELECT id FROM other_rows;
-            """, token));
-
-        await Assert.ThrowsExactlyAsync<SqliteException>(async () => await ReadCounterAsync(other));
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-            await other.MigrateAsync(2, (connection, _, _, token) => ExecuteAsync(connection, "CREATE TABLE loose (id INTEGER);", token)));
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-            await database.DropTablesAsync("plugin:sample", other.TablePrefix));
-
-        Assert.AreEqual(1, await database.GetVersionAsync("plugin:other"));
-        CollectionAssert.AreEqual(new[] { "other_rows" }, (await database.ListTablesAsync(other.TablePrefix)).ToArray());
-        CollectionAssert.AreEqual(new[] { "other_rows" }, (await database.DropTablesAsync("plugin:other", other.TablePrefix)).ToArray());
-        Assert.IsEmpty(await database.ListTablesAsync(other.TablePrefix));
-        Assert.AreEqual(0, await database.GetVersionAsync("plugin:other"));
-        Assert.IsNull(database.Documents!.Get(Path.Combine(database.DatabasePath, "plugin-sql", "owners", "other_.json")));
-        await other.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, "CREATE TABLE other_new (id INTEGER);", token));
-        CollectionAssert.AreEqual(new[] { "other_new" }, (await database.ListTablesAsync(other.TablePrefix)).ToArray());
-        Assert.AreEqual(1, await database.GetVersionAsync("plugin:sample"));
-        Assert.AreEqual(1L, await ReadCounterAsync(sample));
-    }
-
-    [TestMethod]
     [DataRow("head.json", false)]
     [DataRow("pages/0000000000.json", false)]
+    [DataRow("owners/sample_.json", false)]
     [DataRow("head.json", true)]
-    public async Task SharedPluginLayout_IsRejectedWithoutChangingAnyRecords(string marker, bool mixed)
+    public async Task EarlierPluginSqlLayout_IsRejectedWithoutChangingAnyRecords(string marker, bool mixed)
     {
         using var temp = new TestTempDirectory();
         await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
         var database = application.Database;
-        if (mixed) await CreateCounterAsync(database);
+        if (mixed)
+        {
+            var plugin = new PluginDatabase(database, "builtin:sample");
+            await plugin.Collection("notes", PluginRecordTestJsonContext.Default.PluginTestNote).PutAsync("1", new("Current", 1));
+        }
         var documents = database.Documents!;
         var root = Path.Combine(database.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar;
         var path = root + marker.Replace('/', Path.DirectorySeparatorChar);
         documents.Commit([new(path, "{}"u8.ToArray(), "", Json: true)]);
-        var before = documents.List(root).Select(item => (item.Path, item.Version)).ToArray();
+        var before = documents.List(database.DatabasePath + Path.DirectorySeparatorChar).Select(item => (item.Path, item.Version)).ToArray();
         using var registration = ProfileDocuments.Register(application.Directory, documents);
 
         var error = Assert.ThrowsExactly<InvalidDataException>(() =>
             new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = database.DatabasePath }));
         StringAssert.Contains(error.Message, "empty profile");
-        CollectionAssert.AreEquivalent(before, documents.List(root).Select(item => (item.Path, item.Version)).ToArray());
+        CollectionAssert.AreEquivalent(before, documents.List(database.DatabasePath + Path.DirectorySeparatorChar).Select(item => (item.Path, item.Version)).ToArray());
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task PluginSql_UsesTheSameRelationalOperationsOnBothProviders(bool documents)
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: documents);
-        IPluginDatabase plugin = new PluginDatabase(application.Database, "builtin:sample");
-        await plugin.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, """
-            CREATE TABLE sample_groups (id INTEGER PRIMARY KEY, title TEXT UNIQUE);
-            CREATE TABLE sample_entries (group_id INTEGER REFERENCES sample_groups(id), amount INTEGER);
-            CREATE INDEX sample_group_index ON sample_entries(group_id);
-            CREATE VIEW sample_totals AS
-                SELECT g.title, sum(e.amount) AS total FROM sample_groups g
-                JOIN sample_entries e ON e.group_id = g.id GROUP BY g.id;
-            """, token));
-        await plugin.WriteAsync((connection, token) => ExecuteAsync(connection, """
-            INSERT INTO sample_groups VALUES (1, 'first'), (2, 'second');
-            INSERT INTO sample_entries VALUES (1, 10), (2, 20), (1, 5);
-            SAVEPOINT edit;
-            DELETE FROM sample_entries WHERE group_id = 1;
-            ROLLBACK TO edit;
-            RELEASE edit;
-            """, token));
-
-        IPluginDatabase reopened = new PluginDatabase(application.Database, "builtin:sample");
-        var total = await reopened.ReadAsync(async (connection, token) =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT total FROM sample_totals WHERE title = $title;";
-            command.Parameters.AddWithValue("$title", "first");
-            return await command.ExecuteScalarAsync(token);
-        });
-        Assert.AreEqual(15L, total);
-    }
-
-    [TestMethod]
-    public async Task MixedPluginStorage_ListsAndDropsNativeCollectionsAndSqlTablesTogether()
-    {
-        using var temp = new TestTempDirectory();
-        await using var backing = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var documents = new FailingDocuments(backing.Database.Documents!);
-        using var registration = ProfileDocuments.Register(backing.Directory, documents);
-        await using var database = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = backing.Database.DatabasePath });
-        var plugin = await CreateCounterAsync(database);
-        var note = Path.Combine(database.DatabasePath, "plugins", plugin.TablePrefix, "notes", "one.json");
-        var version = documents.Commit([new(note, "{}"u8.ToArray(), "", Json: true)])[0];
-        var expected = new[] { "sample_counter", "sample_notes" };
-        CollectionAssert.AreEqual(expected, (await database.ListTablesAsync(plugin.TablePrefix)).ToArray());
-
-        var failure = new IOException("Cannot publish the SQL change.");
-        documents.CommitFailure = failure;
-        var caught = await Assert.ThrowsExactlyAsync<IOException>(async () =>
-            await database.DropTablesAsync("plugin:sample", plugin.TablePrefix));
-        Assert.AreSame(failure, caught);
-        Assert.AreEqual(version, documents.Get(note)!.Version);
-        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
-        Assert.AreEqual(1, await database.GetVersionAsync("plugin:sample"));
-
-        CollectionAssert.AreEquivalent(expected, (await database.DropTablesAsync("plugin:sample", plugin.TablePrefix)).ToArray());
-        Assert.IsNull(documents.Get(note));
-        Assert.IsEmpty(await database.ListTablesAsync(plugin.TablePrefix));
-        Assert.AreEqual(0, await database.GetVersionAsync("plugin:sample"));
-    }
-
-    [TestMethod]
-    public async Task MissingHeader_DoesNotReinitializeCommittedPages()
+    public async Task RecordsAreIndividuallyQueryableWithoutSqlitePages()
     {
         using var temp = new TestTempDirectory();
         await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
         var database = application.Database;
-        var plugin = await CreateCounterAsync(database);
-        var documents = database.Documents!;
-        var head = documents.List(Path.Combine(database.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar)
-            .Single(doc => Path.GetFileName(doc.Path) == "head.json");
-        documents.Commit([new(head.Path, null, head.Version)]);
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await CreateCounterAsync(database));
-        Assert.IsNull(documents.Get(head.Path));
-        documents.Commit([new(head.Path, head.Content, "", Json: true)]);
-        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
-    }
-
-    [TestMethod]
-    public async Task Read_IsReadOnlyAndSeesThePreviousCommitInsideAWrite()
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var plugin = await CreateCounterAsync(application.Database);
-        var failure = await Assert.ThrowsExactlyAsync<SqliteException>(async () =>
-            await plugin.ReadAsync(async (connection, token) =>
-            {
-                await ExecuteAsync(connection, "DELETE FROM sample_counter;", token);
-                return 0;
-            }));
-        Assert.AreEqual(8, failure.SqliteErrorCode); // SQLITE_READONLY
-
-        var write = plugin.WriteAsync(async (connection, token) =>
-        {
-            await ExecuteAsync(connection, "UPDATE sample_counter SET n = 2;", token);
-            Assert.AreEqual(1L, await ReadCounterAsync(plugin, token));
-        });
-        await write.AsTask().WithinAsync(TestTime.Seconds(10));
-        Assert.AreEqual(2L, await ReadCounterAsync(plugin));
-    }
-
-    [TestMethod]
-    public async Task NestedWrite_IsRejectedAndRollsBackTheOuterWrite()
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var plugin = await CreateCounterAsync(application.Database);
-        using var deadline = new CancellationTokenSource(TestTime.Seconds(10));
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-            await plugin.WriteAsync(async (connection, token) =>
-            {
-                await ExecuteAsync(connection, "UPDATE sample_counter SET n = 2;", token);
-                await plugin.WriteAsync((_, _) => ValueTask.CompletedTask, token);
-            }, deadline.Token));
-
-        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
-    }
-
-    [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task QueuedWrite_CancellationPreventsTheCallbackFromRunning(bool cancelPlugin)
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var plugin = await CreateCounterAsync(application.Database);
-        using var cancellation = new CancellationTokenSource();
-        IPluginDatabase other = new PluginDatabase(application.Database, "builtin:other", cancelPlugin ? cancellation.Token : default);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holder = plugin.WriteAsync(async (_, _) =>
-        {
-            started.SetResult();
-            await release.Task;
-        }).AsTask();
-        var ran = false;
-        try
-        {
-            await started.Task.WithinAsync(TestTime.Seconds(10));
-            var queued = other.WriteAsync((_, _) =>
-            {
-                ran = true;
-                return ValueTask.CompletedTask;
-            }, cancelPlugin ? default : cancellation.Token).AsTask();
-            await cancellation.CancelAsync();
-            await Assert.ThrowsAsync<OperationCanceledException>(() => queued.WithinAsync(TestTime.Seconds(10)));
-        }
-        finally
-        {
-            release.TrySetResult();
-            await holder.WithinAsync(TestTime.Seconds(10));
-        }
-
-        Assert.IsFalse(ran);
-    }
-
-    [TestMethod]
-    public async Task FailedCommit_LeavesThePreviousStateAndReleasesTheWriter()
-    {
-        using var temp = new TestTempDirectory();
-        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var plugin = await CreateCounterAsync(application.Database);
-        await plugin.MigrateAsync(2, (connection, _, _, token) => ExecuteAsync(connection, """
-            CREATE TABLE sample_parent (id INTEGER PRIMARY KEY);
-            CREATE TABLE sample_child (parent INTEGER REFERENCES sample_parent(id) DEFERRABLE INITIALLY DEFERRED);
-            """, token));
-
-        var returned = false;
-        var failure = await Assert.ThrowsExactlyAsync<SqliteException>(async () =>
-            await plugin.WriteAsync(async (connection, token) =>
-            {
-                await ExecuteAsync(connection, "UPDATE sample_counter SET n = 9; INSERT INTO sample_child VALUES (42);", token);
-                returned = true;
-            }));
-        Assert.IsTrue(returned, "Only COMMIT checks the deferred constraint.");
-        Assert.AreEqual(19, failure.SqliteErrorCode); // SQLITE_CONSTRAINT
-        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
-        await plugin.WriteAsync((connection, token) => ExecuteAsync(connection, "UPDATE sample_counter SET n = 3;", token));
-        Assert.AreEqual(3L, await ReadCounterAsync(plugin));
-    }
-
-    [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task StoreFailure_ReachesTheCallerAndLeavesTheNextTransactionUsable(bool duringCommit)
-    {
-        using var temp = new TestTempDirectory();
-        await using var backing = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
-        var documents = new FailingDocuments(backing.Database.Documents!);
-        using var registration = ProfileDocuments.Register(backing.Directory, documents);
-        await using var database = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = backing.Database.DatabasePath });
-        var plugin = await CreateCounterAsync(database);
-        var failure = new IOException("Document storage unavailable.");
-        var caught = await Assert.ThrowsExactlyAsync<IOException>(async () =>
-        {
-            if (duringCommit)
-            {
-                await plugin.WriteAsync(async (connection, token) =>
-                {
-                    await ExecuteAsync(connection, "UPDATE sample_counter SET n = 9;", token);
-                    documents.CommitFailure = failure;
-                });
-            }
-            else
-            {
-                documents.ReadFailure = failure;
-                await ReadCounterAsync(plugin);
-            }
-        });
-
-        Assert.AreSame(failure, caught);
-        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
-        await plugin.WriteAsync((connection, token) => ExecuteAsync(connection, "UPDATE sample_counter SET n = 4;", token));
-        Assert.AreEqual(4L, await ReadCounterAsync(plugin));
-    }
-
-    private sealed class FailingDocuments(IProfileDocuments inner) : IProfileDocuments
-    {
-        public IOException? CommitFailure { get; set; }
-        public IOException? ReadFailure { get; set; }
-
-        public ProfileDocument? Get(string path)
-        {
-            // Fail the VFS read, after the managed code has already loaded the head.
-            if (ReadFailure is { } failure && Path.GetFileName(Path.GetDirectoryName(path)) == "pages")
-            {
-                ReadFailure = null;
-                throw failure;
-            }
-            return inner.Get(path);
-        }
-
-        public IReadOnlyList<ProfileDocument> List(string prefix) => inner.List(prefix);
-
-        public IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes)
-        {
-            if (CommitFailure is not { } failure || !changes.Any(change => Path.GetFileName(change.Path) == "head.json"))
-                return inner.Commit(changes);
-            CommitFailure = null;
-            throw failure;
-        }
-    }
-
-    private static async Task<IPluginDatabase> CreateCounterAsync(IApplicationDatabase database)
-    {
-        IPluginDatabase plugin = new PluginDatabase(database, "builtin:sample");
-        await plugin.MigrateAsync(1, (connection, _, _, token) =>
-            ExecuteAsync(connection, "CREATE TABLE sample_counter (n INTEGER); INSERT INTO sample_counter VALUES (1);", token));
-        return plugin;
-    }
-
-    private static ValueTask<long> ReadCounterAsync(IPluginDatabase plugin, CancellationToken cancellationToken = default)
-        => plugin.ReadAsync(async (connection, token) =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT n FROM sample_counter;";
-            return Convert.ToInt64(await command.ExecuteScalarAsync(token));
-        }, cancellationToken);
-
-    private static async ValueTask ExecuteAsync(SqliteConnection connection, string sql, CancellationToken token)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        await command.ExecuteNonQueryAsync(token);
+        var plugin = new PluginDatabase(database, "builtin:sample");
+        var notes = plugin.Collection("notes", PluginRecordTestJsonContext.Default.PluginTestNote);
+        await notes.PutAsync("alpha", new("First", 1));
+        var version = await notes.PutAsync("beta", new("Second", 2));
+        var root = database.DatabasePath + Path.DirectorySeparatorChar;
+        var store = database.Documents!;
+        Assert.HasCount(2, store.ListMetadata(root));
+        var selected = store.Query(root, new ProfileFilter("Value.Priority", 2)).Single();
+        Assert.AreEqual(version, selected.Version);
+        Assert.IsTrue(selected.Path.Contains(Path.DirectorySeparatorChar + "records" + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+        await notes.PutAsync("alpha", new("Edited", 3));
+        Assert.AreEqual(version, store.Stat(selected.Path)!.Version);
+        Assert.IsFalse(File.Exists(database.DatabasePath));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () =>
+            await database.ReadAsync("plugin:sample", (_, _) => ValueTask.FromResult(0)));
     }
 }

@@ -28,7 +28,7 @@ internal enum PluginAssemblyBinding
 internal static class PluginAuthoringPolicy
 {
     internal const string PolicyVersion = "1";
-    internal const string HostApiVersion = "1.0.0";
+    internal const string HostApiVersion = "2.0.0";
 
     internal static void Validate(PluginAuthoringProfile profile)
     {

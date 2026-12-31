@@ -416,7 +416,7 @@ no native bridge, so plugin calls cannot be services of that contract. Instead:
 | --- | --- | --- |
 | `Services.Settings` (`IPluginSettingsService`) | The settings the plugin declares (`GetSettings()`), which the user changes in Settings and agents with `alta settings` | `config.toml` under `[plugins.<id>]`: the user's file, or the project's for a setting of each project (`PluginSettingsStore`) |
 | `Services.State` (`IPluginStateStore`) | Small documents read and written whole | JSON items in the user, instance, session or project scope of the plugin |
-| `Services.Database` (`IPluginDatabase`) | Records that need queries or related writes | SQL tables managed by the host in the [application database](catalog-and-config.md#profile-storage) |
+| `Services.Database` (`IPluginDatabase`) | Records that need queries or related writes | Typed collections scoped to the plugin in [profile storage](catalog-and-config.md#profile-storage) |
 
 Settings are declared, not stored by the plugin: the host validates them (`PluginSettingValidation`), writes one key
 of the table with `ConfigTableSyntax` so the rest of the file stays, and gives each plugin a view of its own keys whose
@@ -429,25 +429,24 @@ the storage provider for each item. A path from `GetDirectory` can be a logical 
 directory on disk. Using `System.IO.File` directly at that path bypasses the selected provider.
 
 Check `Services.Database.HasDatabase` before using the database. Some hosts only provide the catalog.
-Call `MigrateAsync`, `ReadAsync` and `WriteAsync` with the supplied `SqliteConnection` on either backend.
-Create schema objects in `MigrateAsync` using `TablePrefix`. A plugin can join its own tables, use
-indexes and views, and run parameterized statements and savepoints within a write. The host owns the
-connection, transaction and journal mode. Keep commands and readers inside the callback. Opening a
-second connection from its connection string, attaching other databases and querying another plugin's
-tables are outside the contract.
+The host scopes collection names to the plugin's runtime key. Cross-plugin queries are unsupported.
+Disabling a plugin leaves its records in place.
 
-On document storage the host loads the pages a SQL statement needs and commits changed pages directly
-to the provider. SQL execution stays in the bundled SQLite engine. A competing client may cause a
-version conflict. Reload the affected data before deciding whether to repeat the operation.
-See [SQL plugin compatibility](catalog-and-config.md#sql-plugin-compatibility).
+`IPluginDatabase.Collection<T>` binds a name to the plugin's source-generated `JsonTypeInfo<T>`.
+The plugin owns the record shape and stable IDs. The host selects the provider and enforces the
+plugin scope. `GetAsync` retrieves a single ID and `QueryAsync` applies `ProfileFilter` predicates
+to serialized fields. A `PluginRecord<T>` carries the ID, typed value and opaque version.
 
-The database service gives each plugin a stable `TablePrefix` from its key, versioned migrations run in one write
-transaction, reads on a connection that never waits for a writer, and writes in turn with every other writer of the
-application. A migration that touches an object outside its prefix is rolled back: a plugin is trusted, so this is a
-checked convention, not a wall. Writes must stay short (others wait), and a write cannot start another write. When
-the database file is replaced after damage, the host reruns the last migration before the plugin's next access, so
-migrations depend on nothing but their arguments. Data stays when a plugin is disabled; the host can list and drop a
-plugin's tables.
+`PutAsync` returns the new version. A null expected version allows unconditional writes. An empty
+string requires an absent ID. A version from a read requires that exact revision. `CommitAsync`
+applies `Put` and `Delete` operations atomically across collections of the same plugin database.
+Each collection and ID pair can appear only once in the batch. A failed version check raises
+`ProfileConflictException` and leaves the batch unapplied. The plugin decides how to handle a
+conflict after reading current values.
+
+The collection contract intentionally breaks compatibility with database connection callbacks so
+the host can persist and query each record directly on either provider. Source plugins using those
+callbacks must [port their data operations and rebuild](../site/docs/plugins/developers.md#typed-records).
 
 ## Background work and unload
 

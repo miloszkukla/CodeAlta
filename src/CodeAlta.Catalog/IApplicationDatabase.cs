@@ -12,7 +12,7 @@ namespace CodeAlta.Catalog;
 /// </remarks>
 public interface IApplicationDatabase : IAsyncDisposable
 {
-    /// <summary>The native document store. When present, only plugin owners can use SQL callbacks.</summary>
+    /// <summary>The native document store. When present, SQL callbacks are unavailable.</summary>
     IProfileDocuments? Documents => null;
 
     /// <summary>Gets the logical database root or the path of the local database file.</summary>
