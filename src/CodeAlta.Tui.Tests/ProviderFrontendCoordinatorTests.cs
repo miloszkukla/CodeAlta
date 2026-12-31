@@ -1,4 +1,5 @@
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Tui.App;
 using CodeAlta.Tui.App.Events;
 using CodeAlta.Catalog;
@@ -38,7 +39,12 @@ public sealed class ProviderFrontendCoordinatorTests
         var coordinator = CreateCoordinator(options, descriptors, types);
 
         Assert.AreEqual(enabled, coordinator.HasAnyEnabledProviders());
-        Assert.AreEqual(0, coordinator.LoadProviderDefinitions().Count);
+        var row = coordinator.LoadProviderDefinitions().Single();
+        Assert.AreEqual("codex", row.ProviderKey);
+        Assert.AreEqual("codex-cli", row.ProviderType);
+        Assert.AreEqual(enabled, row.Enabled);
+        Assert.AreEqual("configured", row.Model);
+        Assert.AreEqual("low", row.ReasoningEffort);
         Assert.AreEqual(enabled, coordinator.HasAnyEnabledProviders());
         var states = ModelProviderPresentation.CreateProviderStates(descriptors);
         var keys = ProviderFrontendCoordinator.EnabledProviderKeys(store.LoadGlobal(), states);
@@ -58,6 +64,216 @@ public sealed class ProviderFrontendCoordinatorTests
 
         Assert.AreEqual(content, File.ReadAllText(options.ConfigPath));
         await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public async Task NativeCodexRows_KeepPluginSettingsAndUnknownSectionsWhenSavingBuiltIns()
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        File.WriteAllText(options.ConfigPath, """
+            [providers.work]
+            type = "codex-cli"
+            native_mode = true
+            display_name = "A"
+            codex_home = "~/work"
+            single_model_id = "gpt-5"
+            models_include_regex = "^gpt-"
+            [providers.work.env]
+            EXAMPLE = "value"
+            [providers.legacy]
+            type = "codex-app-server"
+            enabled = false
+            [providers.managed]
+            type = "codex-cli"
+            [providers.future]
+            type = "unknown-plugin"
+            custom = "untouched"
+            [providers.direct]
+            type = "codex"
+            display_name = "Z"
+            """);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var service = new ModelProviderDialogService(CreateCoordinator(options, pluginTypes: types));
+        var rows = service.LoadDefinitions();
+        CollectionAssert.AreEqual(new[] { "work", "legacy", "direct" }, rows.Select(row => row.ProviderKey).ToArray());
+        Assert.IsNull(rows[0].Model);
+        Assert.IsNull(rows[0].Enabled);
+        Assert.AreEqual("gpt-5", rows[0].SingleModelId);
+        Assert.IsFalse(rows[1].Enabled);
+        rows[2].DisplayName = "Changed";
+        await service.SaveDefinitionsAsync(rows);
+
+        var store = new CodeAltaConfigStore(options);
+        Assert.AreEqual("Changed", store.LoadGlobal().Providers!["direct"].DisplayName);
+        var external = store.LoadGlobalExternalProviders().ToDictionary(item => item.ProviderKey);
+        var native = external["work"].Values;
+        Assert.AreEqual(true, native["native_mode"]);
+        Assert.AreEqual("~/work", native["codex_home"]);
+        Assert.AreEqual("gpt-5", native["single_model_id"]);
+        Assert.IsFalse(native.ContainsKey("enabled"));
+        Assert.IsFalse(native.ContainsKey("model"));
+        Assert.IsFalse(native.ContainsKey("reasoning_effort"));
+        Assert.AreEqual("^gpt-", native["models_include_regex"]);
+        Assert.AreEqual("value", ((IReadOnlyDictionary<string, object?>)native["env"]!)["EXAMPLE"]);
+        Assert.AreEqual(false, external["legacy"].Values["enabled"]);
+        StringAssert.Contains(File.ReadAllText(options.ConfigPath), "codex-app-server");
+        Assert.IsFalse(external["managed"].Values.ContainsKey("native_mode"));
+        Assert.AreEqual("untouched", external["future"].Values["custom"]);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    [DataRow("codex-app-server", "")]
+    [DataRow("codex-cli", "native_mode = true")]
+    public async Task NativeCodexForm_EditsCommonSettingsAndPreservesConcurrentChanges(string type, string mode)
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        var original = $$"""
+            [providers.codex]
+            type = "{{type}}"
+            {{mode}}
+            enabled = false
+            display_name = "Disabled"
+            model = "old"
+            reasoning_effort = "high"
+            command = "custom-codex"
+            models_include_regex = "^gpt-"
+            [providers.codex.env]
+            EXAMPLE = "value"
+            [providers.direct]
+            type = "copilot"
+            display_name = "Before"
+            """;
+        File.WriteAllText(options.ConfigPath, original);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var service = new ModelProviderDialogService(CreateCoordinator(options, pluginTypes: types));
+        var items = service.LoadDefinitions().Select(ModelProviderEditorItemViewModel.FromDocument).ToArray();
+        var native = items.Single(item => item.IsNativeCodex);
+        native.Enabled = true;
+        native.DisplayName = "Work";
+        native.Model = "gpt-5";
+        native.ReasoningEffort = "low";
+        items.Single(item => !item.IsNativeCodex).DisplayName = "After";
+        var draft = items.Select(item => item.ToDocument()).ToArray();
+        await service.SaveDefinitionsAsync(draft);
+
+        var store = new CodeAltaConfigStore(options);
+        var saved = store.LoadGlobalExternalProviders().Single();
+        Assert.AreEqual("codex", saved.ProviderKey);
+        Assert.AreEqual(true, saved.Values["enabled"]);
+        Assert.AreEqual("Work", saved.Values["display_name"]);
+        Assert.AreEqual("gpt-5", saved.Values["model"]);
+        Assert.AreEqual("low", saved.Values["reasoning_effort"]);
+        Assert.AreEqual("custom-codex", saved.Values["command"]);
+        Assert.AreEqual("^gpt-", saved.Values["models_include_regex"]);
+        Assert.AreEqual("value", ((IReadOnlyDictionary<string, object?>)saved.Values["env"]!)["EXAMPLE"]);
+        Assert.AreEqual("After", store.LoadGlobal().Providers!["direct"].DisplayName);
+        StringAssert.Contains(File.ReadAllText(options.ConfigPath), type);
+
+        var reloaded = service.LoadDefinitions().Select(ModelProviderEditorItemViewModel.FromDocument).ToArray();
+        var changed = reloaded.Single(item => item.IsNativeCodex);
+        changed.UseDefaultDisplayName = true;
+        changed.UseDefaultModel = true;
+        changed.UseDefaultReasoningEffort = true;
+        changed.Enabled = false;
+        await service.SaveDefinitionsAsync(reloaded.Select(item => item.ToDocument()).ToArray());
+        var reset = store.LoadGlobalExternalProviders().Single().Values;
+        Assert.AreEqual(false, reset["enabled"]);
+        Assert.IsFalse(reset.ContainsKey("model"));
+        Assert.IsFalse(reset.ContainsKey("reasoning_effort"));
+        Assert.IsFalse(File.ReadAllText(options.ConfigPath).Contains("Work", StringComparison.Ordinal));
+
+        var stale = service.LoadDefinitions();
+        var text = service.LoadConfigurationContent();
+        var concurrent = text.Replace("custom-codex", "other-codex", StringComparison.Ordinal);
+        File.WriteAllText(options.ConfigPath, concurrent);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.SaveDefinitionsAsync(stale));
+        Assert.AreEqual(concurrent, File.ReadAllText(options.ConfigPath));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public async Task DisabledNativeCodex_ProbesConfiguredAccountAndListsOnlyVisibleModelsWithoutSaving()
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        const string content = """
+            [providers.work]
+            type = "codex-app-server"
+            enabled = false
+            command = "custom-codex"
+            codex_home = "~/work"
+            models_hide = ["hidden"]
+            [providers.work.env]
+            EXAMPLE = "value"
+            """;
+        File.WriteAllText(options.ConfigPath, content);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        var ready = true;
+        var disposed = 0;
+        var contribution = plugin.GetModelProviders().Single() with
+        {
+            CreateRuntime = context =>
+            {
+                Assert.IsTrue(context.Settings.IsEnabled);
+                Assert.AreEqual("work", context.Settings.ProviderKey);
+                Assert.AreEqual("custom-codex", context.Settings.GetString("command"));
+                Assert.AreEqual("~/work", context.Settings.GetString("codex_home"));
+                Assert.AreEqual("value", context.Settings.GetMap("env")["EXAMPLE"]);
+                return new ProbeRuntime(context.Descriptor, ready, () => disposed++);
+            },
+        };
+        types.Attach(() => [contribution]);
+        var service = new ModelProviderDialogService(CreateCoordinator(options, pluginTypes: types));
+        var row = service.LoadDefinitions().Single();
+        Assert.IsFalse(row.Enabled);
+        Assert.IsTrue((await service.TestProviderAsync(row)).Success);
+        var models = await service.ListSelectableModelsAsync(row);
+        Assert.IsTrue(models.Success);
+        Assert.AreEqual("shown", models.Models.Single().Id);
+        ready = false;
+        var failed = await service.TestProviderAsync(row);
+        Assert.IsFalse(failed.Success);
+        Assert.AreEqual("Sign in first.", failed.Message);
+        Assert.AreEqual(content, File.ReadAllText(options.ConfigPath));
+        File.AppendAllText(options.ConfigPath, "\n# concurrent edit");
+        Assert.IsFalse((await service.TestProviderAsync(row)).Success);
+        Assert.AreEqual(3, disposed);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    private sealed class ProbeRuntime(ModelProviderDescriptor descriptor, bool ready, Action dispose) : IAgentModelProviderRuntime
+    {
+        public ModelProviderDescriptor Descriptor => descriptor;
+        public ModelProviderRuntimeDescriptor RuntimeDescriptor => throw new NotSupportedException();
+        public IModelProviderModelCatalog? ModelCatalog => null;
+        public AgentRuntimeProviderRegistration CreateProviderRegistration() => throw new NotSupportedException();
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new NotSupportedException();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<ModelProviderProbeResult> ProbeAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new ModelProviderProbeResult
+            {
+                ProviderId = descriptor.ProviderId,
+                Availability = ready ? ModelProviderAvailability.Ready : ModelProviderAvailability.Failed,
+                StatusMessage = ready ? "Ready" : "Sign in first.",
+                Models = [new("shown"), new("hidden")],
+            });
+        public ValueTask DisposeAsync()
+        {
+            dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     [TestMethod]

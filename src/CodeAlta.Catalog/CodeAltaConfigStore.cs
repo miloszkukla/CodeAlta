@@ -2659,6 +2659,15 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
     /// <exception cref="InvalidOperationException">A definition is invalid or uses an unknown provider's key, or the store is read-only.</exception>
     public bool UpdateGlobalProviderDefinitions(Func<List<CodeAltaProviderDocument>, bool> edit, string? expectedRevision = null)
+        => UpdateGlobalProviderDefinitions(edit, expectedRevision, null);
+
+    /// <summary>Edits the provider list and moves or removes existing native accounts in the same locked write.</summary>
+    /// <param name="edit">Changes the list of providers and returns whether to save.</param>
+    /// <param name="expectedRevision">The revision of the text the editor read, or null to skip the revision check.</param>
+    /// <param name="nativeKeyChanges">Original native keys mapped to new keys or to null for deletion. Null leaves keys alone.</param>
+    /// <returns>False if the file changed and the edit did not run.</returns>
+    public bool UpdateGlobalProviderDefinitions(Func<List<CodeAltaProviderDocument>, bool> edit, string? expectedRevision,
+        IReadOnlyDictionary<string, string?>? nativeKeyChanges)
     {
         ArgumentNullException.ThrowIfNull(edit);
         var matched = false;
@@ -2669,7 +2678,7 @@ public sealed partial class CodeAltaConfigStore
 
             var document = LoadDocument(_options.ConfigPath);
             var definitions = document.Providers?.Values.ToList() ?? [];
-            if (edit(definitions)) SaveGlobalProviderDefinitions(document, definitions);
+            if (edit(definitions)) SaveGlobalProviderDefinitions(document, definitions, nativeKeyChanges);
             matched = true;
         });
         return matched;
@@ -2678,7 +2687,7 @@ public sealed partial class CodeAltaConfigStore
     /// <summary>
     /// Saves the complete set of global provider definitions. The providers of the file whose type this version
     /// does not know are not part of that set: their sections stay as they are. To edit an existing set, use
-    /// <see cref="UpdateGlobalProviderDefinitions"/> instead.
+    /// <see cref="UpdateGlobalProviderDefinitions(Func{List{CodeAltaProviderDocument}, bool}, string)"/> instead.
     /// </summary>
     /// <param name="definitions">The provider definitions to persist.</param>
     /// <exception cref="ArgumentNullException"><paramref name="definitions"/> is null.</exception>
@@ -2697,7 +2706,8 @@ public sealed partial class CodeAltaConfigStore
         SaveGlobalProviderDefinitions(document, definitions);
     }
 
-    private void SaveGlobalProviderDefinitions(CodeAltaConfigDocument document, IEnumerable<CodeAltaProviderDocument> definitions)
+    private void SaveGlobalProviderDefinitions(CodeAltaConfigDocument document, IEnumerable<CodeAltaProviderDocument> definitions,
+        IReadOnlyDictionary<string, string?>? nativeKeyChanges = null)
     {
         var normalizedDefinitions = definitions
             .Select(CloneProviderDefinition)
@@ -2711,6 +2721,37 @@ public sealed partial class CodeAltaConfigStore
                 static definition => definition.ProviderKey,
                 static definition => definition,
                 StringComparer.OrdinalIgnoreCase);
+
+        // A terminal editor can also supply the common fields of an existing native account.
+        // Keep these out of the built-in catalog and apply them in the same revision-checked write.
+        List<NativeProviderEdit>? nativeEdits = null;
+        if (nativeKeyChanges is not null)
+        {
+            foreach (var (original, renamed) in nativeKeyChanges)
+            {
+                if (document.ExternalScopes?.ContainsKey(original) != true || normalizedDefinitions.ContainsKey(original))
+                    throw new InvalidOperationException($"Provider '{original}' cannot be renamed or removed.");
+                CodeAltaProviderDocument? replacement = null;
+                if (renamed is not null)
+                {
+                    if (document.Providers?.ContainsKey(renamed) == true || IsUnsupported(document.UnsupportedProviders, renamed) ||
+                        !normalizedDefinitions.Remove(renamed, out replacement) || replacement.ProviderType != CodexCliType)
+                        throw new InvalidOperationException($"Provider key '{renamed}' is unavailable.");
+                }
+                foreach (var provider in normalizedDefinitions.Values)
+                    if (string.Equals(provider.CodexCliProvider, original, StringComparison.OrdinalIgnoreCase))
+                        provider.CodexCliProvider = replacement?.ProviderKey;
+                (nativeEdits ??= []).Add(new(original, replacement));
+                if (string.Equals(document.Chat?.DefaultProvider, original, StringComparison.OrdinalIgnoreCase))
+                    document.Chat!.DefaultProvider = replacement?.Enabled == false ? null : replacement?.ProviderKey;
+            }
+        }
+        foreach (var (key, definition) in normalizedDefinitions)
+        {
+            if (definition.ProviderType != CodexCliType || document.ExternalScopes?.ContainsKey(key) != true) continue;
+            (nativeEdits ??= []).Add(new(key, definition));
+            normalizedDefinitions.Remove(key);
+        }
 
         // Saving under the key of a provider of a newer version would write into that provider's section.
         if (normalizedDefinitions.Keys.FirstOrDefault(key => IsUnsupported(document.UnsupportedProviders, key)) is { } taken)
@@ -2733,13 +2774,14 @@ public sealed partial class CodeAltaConfigStore
         var defaultProvider = NormalizeProviderKey(document.Chat?.DefaultProvider);
         if (!string.IsNullOrWhiteSpace(defaultProvider) &&
             !IsUnsupported(document.UnsupportedProviders, defaultProvider) &&
+            nativeEdits?.Any(edit => string.Equals(edit.Definition?.ProviderKey, defaultProvider, StringComparison.OrdinalIgnoreCase)) != true &&
             !LoadEnabledProviderKeys(normalizedDefinitions.Values).Contains(defaultProvider))
         {
             document.Chat ??= new CodeAltaChatSettingsDocument();
             document.Chat.DefaultProvider = LoadEnabledProviderKeys(normalizedDefinitions.Values).FirstOrDefault();
         }
 
-        Save(_options.ConfigPath, document);
+        Save(_options.ConfigPath, document, nativeEdits);
     }
 
     internal static AgentReasoningEffort? ParseReasoningEffort(string? value)
@@ -2879,11 +2921,11 @@ public sealed partial class CodeAltaConfigStore
     }
 
     // Saves a document and forgets what the store kept of the files.
-    private void Save(string path, CodeAltaConfigDocument document)
+    private void Save(string path, CodeAltaConfigDocument document, List<NativeProviderEdit>? nativeEdits = null)
     {
         try
         {
-            SaveDocument(path, document);
+            SaveDocument(path, document, nativeEdits);
         }
         finally
         {
@@ -2974,13 +3016,13 @@ public sealed partial class CodeAltaConfigStore
         return null;
     }
 
-    private static void SaveDocument(string path, CodeAltaConfigDocument document)
+    private static void SaveDocument(string path, CodeAltaConfigDocument document, List<NativeProviderEdit>? nativeEdits = null)
     {
         NormalizeDocument(document);
         var existing = SharedTextFile.TryReadAllText(path) ?? string.Empty;
         var content = string.IsNullOrWhiteSpace(existing)
             ? TomlSerializer.Serialize(document)
-            : MergeIntoExistingContent(existing, document, path);
+            : MergeIntoExistingContent(existing, document, path, nativeEdits);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         SharedTextFile.WriteAllText(path, content);
     }
@@ -2988,7 +3030,7 @@ public sealed partial class CodeAltaConfigStore
     // The typed document models only part of the file. Everything else (settings a plugin reads itself, such as
     // the MCP policy under [plugins.mcp], ignored legacy tables, settings of another version) must survive a save,
     // so the typed changes are applied to the file's own table model instead of replacing the file.
-    private static string MergeIntoExistingContent(string existing, CodeAltaConfigDocument document, string path)
+    private static string MergeIntoExistingContent(string existing, CodeAltaConfigDocument document, string path, List<NativeProviderEdit>? nativeEdits)
     {
         var options = TomlSerializerOptions.Default with
         {
@@ -3020,6 +3062,10 @@ public sealed partial class CodeAltaConfigStore
         ForgetProviders(modeled, unsupported);
         ApplyModeledSettings(root, modeled, updated);
         RemoveDroppedProviders(root, updated, unsupported);
+        if (nativeEdits is not null)
+        {
+            foreach (var edit in nativeEdits) ApplyNativeProviderEdit(root, edit);
+        }
         return ConfigComments.Restore(existing, TomlSerializer.Serialize(root, options));
     }
 

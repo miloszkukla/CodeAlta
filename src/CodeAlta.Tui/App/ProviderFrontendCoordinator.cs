@@ -56,11 +56,31 @@ internal sealed class ProviderFrontendCoordinator
     {
         // Edit normalized overrides, not runtime definitions with inherited defaults filled in.
         var document = _configStore.LoadGlobal();
-        var definitions = document.Providers?.Values
-            .OrderBy(static definition => definition.DisplayName ?? definition.ProviderKey, StringComparer.OrdinalIgnoreCase)
-            .ToArray() ?? [];
+        var definitions = document.Providers?.Values.ToList() ?? [];
+        // The form edits just the common settings of an existing native provider. Keep omitted
+        // settings unset and keep a single-model filter separate from the configured model.
+        if (document.UnsupportedProviders.Any(static provider => string.Equals(provider.ProviderType, "codex-cli", StringComparison.OrdinalIgnoreCase)) &&
+            _pluginProviderTypes?.Find("codex-cli")?.NativeSessionProtocol is { } protocol)
+        {
+            foreach (var provider in _configStore.LoadGlobalExternalProviders())
+            {
+                if (provider.ProviderType != "codex-cli") continue;
+                var settings = PluginModelProviderTypes.CreateSettings(provider, null);
+                if (protocol(settings) != "codex-app-server") continue;
+                definitions.Add(new CodeAltaProviderDocument
+                {
+                    ProviderKey = settings.ProviderKey,
+                    ProviderType = settings.ProviderType,
+                    Enabled = settings.GetBoolean("enabled"),
+                    DisplayName = settings.GetString("display_name"),
+                    Model = settings.GetString("model"),
+                    SingleModelId = settings.GetString("single_model_id"),
+                    ReasoningEffort = settings.GetString("reasoning_effort"),
+                });
+            }
+        }
         _hasAnyEnabledProviders = EnabledProviderKeys(document, _modelProviderStates).Count > 0;
-        return definitions;
+        return definitions.OrderBy(static definition => definition.DisplayName ?? definition.ProviderKey, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     // Startup and the selector summary include every enabled built-in, even one that failed to
@@ -85,8 +105,7 @@ internal sealed class ProviderFrontendCoordinator
 
     public bool HasAnyEnabledProviders()
     {
-        if (_hasAnyEnabledProviders is null) _ = LoadProviderDefinitions();
-        return _hasAnyEnabledProviders == true;
+        return _hasAnyEnabledProviders ??= EnabledProviderKeys(_configStore.LoadGlobal(), _modelProviderStates).Count > 0;
     }
 
     public async Task<ProviderConfigurationSaveResult> SaveProviderConfigurationContentAsync(
@@ -102,6 +121,7 @@ internal sealed class ProviderFrontendCoordinator
     public async Task<ProviderConfigurationSaveResult> SaveProviderDefinitionsAsync(
         IReadOnlyList<CodeAltaProviderDocument> definitions,
         string? expectedRevision,
+        IReadOnlyDictionary<string, string?>? nativeKeyChanges = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(definitions);
@@ -111,7 +131,7 @@ internal sealed class ProviderFrontendCoordinator
             written.Clear();
             written.AddRange(definitions);
             return true;
-        }, expectedRevision);
+        }, expectedRevision, nativeKeyChanges);
         if (!saved)
         {
             throw new InvalidOperationException(SR.T("Provider configuration changed on disk. Refresh before saving again."));
@@ -176,9 +196,16 @@ internal sealed class ProviderFrontendCoordinator
 
     public async Task<ProviderTestResult> TestProviderAsync(
         CodeAltaProviderDocument definition,
+        string? expectedRevision = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(definition);
+
+        if (definition.ProviderType == "codex-cli")
+        {
+            var tested = await ProbeNativeProviderAsync(definition, expectedRevision, cancellationToken);
+            return new(tested.Success, tested.Message, tested.ModelCount);
+        }
 
         if (TryBuildActiveProviderTestResult(definition, _modelProviderStates, out var activeResult))
         {
@@ -211,6 +238,7 @@ internal sealed class ProviderFrontendCoordinator
 
     public async Task<ProviderModelListResult> ListProviderModelsAsync(
         CodeAltaProviderDocument definition,
+        string? expectedRevision = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(definition);
@@ -219,6 +247,9 @@ internal sealed class ProviderFrontendCoordinator
         {
             return activeResult;
         }
+
+        if (definition.ProviderType == "codex-cli")
+            return await ProbeNativeProviderAsync(definition, expectedRevision, cancellationToken);
 
         var homeRoot = _ownedServices?.CatalogOptions.GlobalRoot
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".alta");
@@ -230,6 +261,49 @@ internal sealed class ProviderFrontendCoordinator
             static count => SR.T("Model listing completed · {0} model(s) available.", count),
             cancellationToken);
         return new ProviderModelListResult(result.Success, result.Message, result.Models);
+    }
+
+    // A disabled provider has no registered runtime. Probe a temporary one with the exact
+    // saved command, account and environment, even while the draft changes its key.
+    private async Task<ProviderModelListResult> ProbeNativeProviderAsync(
+        CodeAltaProviderDocument draft, string? expectedRevision, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CodeAltaExternalProvider? saved;
+        using (_configStore.LockGlobalConfig())
+        {
+            if (expectedRevision is null || expectedRevision != CodeAltaConfigStore.GetGlobalConfigRevision(LoadProviderConfigurationContent()))
+                return new(false, SR.T("Provider configuration changed on disk. Refresh before saving again."), []);
+            saved = _configStore.LoadGlobalExternalProviders().FirstOrDefault(provider => provider.ProviderType == "codex-cli" &&
+                string.Equals(provider.ProviderKey, draft.ProviderKey, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (saved is null || _pluginProviderTypes is null || saved.Values.GetValueOrDefault("native_mode") is not true)
+            return new(false, SR.T("Unavailable"), []);
+
+        var values = new Dictionary<string, object?>(saved.Values, StringComparer.Ordinal) { ["enabled"] = true };
+        Set("display_name", draft.DisplayName);
+        Set("model", draft.Model);
+        Set("reasoning_effort", draft.ReasoningEffort);
+        var settings = PluginModelProviderTypes.CreateSettings(saved with { Values = values }, null);
+        var registry = _ownedServices?.ModelProviderRegistry as ModelProviderRegistry;
+        if (!_pluginProviderTypes.TryCreateProviderRegistration(settings, Path.GetDirectoryName(ConfigurationPath)!,
+            registry?.SecretIssued, registry?.BoundSecrets, out var descriptor, out var createRuntime) ||
+            descriptor.NativeSessionProtocol != "codex-app-server")
+            return new(false, SR.T("Enter valid provider settings before testing."), []);
+
+        await using var runtime = createRuntime();
+        var probe = await runtime.ProbeAsync(cancellationToken);
+        if (probe.Availability != ModelProviderAvailability.Ready)
+            return new(false, probe.StatusMessage ?? SR.T("Unavailable"), []);
+        var models = descriptor.ModelVisibility.Apply(ModelOrdering.Apply(probe.Models, descriptor.ModelOrder)).Shown;
+        return new(true, SR.T("Connected successfully · {0} model(s) discovered.", models.Count), models);
+
+        void Set(string key, string? value)
+        {
+            if (value is null) values.Remove(key);
+            else values[key] = value;
+        }
     }
 
     public async Task<ProviderTestResult> LoginCodexSubscriptionWithBrowserAsync(
@@ -307,7 +381,7 @@ internal sealed class ProviderFrontendCoordinator
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var result = await TestProviderAsync(definition, cancellationToken);
+        var result = await TestProviderAsync(definition, cancellationToken: cancellationToken);
         return result.Success
             ? result with { Message = SR.T("Model listing completed without sending a model turn · {0} model(s) available.", result.ModelCount) }
             : result;
@@ -406,7 +480,7 @@ internal sealed class ProviderFrontendCoordinator
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var result = await TestProviderAsync(definition, cancellationToken);
+        var result = await TestProviderAsync(definition, cancellationToken: cancellationToken);
         return result.Success
             ? result with { Message = SR.T("Copilot model listing completed without sending a model turn · {0} model(s) available.", result.ModelCount) }
             : result;
@@ -482,7 +556,7 @@ internal sealed class ProviderFrontendCoordinator
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var result = await TestProviderAsync(definition, cancellationToken);
+        var result = await TestProviderAsync(definition, cancellationToken: cancellationToken);
         return result.Success
             ? result with { Message = SR.T("xAI model listing completed without sending a model turn · {0} model(s) available.", result.ModelCount) }
             : result;

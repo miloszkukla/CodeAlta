@@ -207,6 +207,47 @@ public sealed partial class CodeAltaConfigStore
         return removed;
     }
 
+    // Never replace a plugin table with a partial built-in definition. Only an existing native
+    // account is editable here, and reading the implicit legacy name must not write it back.
+    private sealed record NativeProviderEdit(string OriginalKey, CodeAltaProviderDocument? Definition);
+
+    private static void ApplyNativeProviderEdit(TomlTable root, NativeProviderEdit change)
+    {
+        if (!root.TryGetValue(ProvidersSection, out var value) || value is not TomlTable providers ||
+            WrittenKey(providers, change.OriginalKey) is not { } key || providers[key] is not TomlTable section)
+            throw new InvalidOperationException($"Provider '{change.OriginalKey}' no longer exists.");
+
+        var type = section.TryGetValue("type", out var raw) ? (raw as string)?.Trim().ToLowerInvariant() : null;
+        if (type != LegacyCodexType && !(type == CodexCliType && section.TryGetValue("native_mode", out var native) && native is true))
+            throw new InvalidOperationException($"Provider '{change.OriginalKey}' is not a native Codex provider.");
+
+        if (change.Definition is not { } edit)
+        {
+            providers.Remove(key);
+            if (providers.Count == 0) root.Remove(ProvidersSection);
+            return;
+        }
+        if (!string.Equals(key.Trim(), edit.ProviderKey, StringComparison.OrdinalIgnoreCase))
+        {
+            if (WrittenKey(providers, edit.ProviderKey) is not null)
+                throw new InvalidOperationException($"Provider key '{edit.ProviderKey}' is already in use.");
+            providers.Remove(key);
+            providers[edit.ProviderKey] = section;
+        }
+
+        if (edit.Enabled is { } enabled && (!enabled || section.ContainsKey("enabled"))) section["enabled"] = enabled;
+        if (type != LegacyCodexType || section.ContainsKey("display_name") || edit.DisplayName != "Codex App Server")
+            Set("display_name", edit.DisplayName);
+        Set("model", edit.Model);
+        Set("reasoning_effort", edit.ReasoningEffort);
+
+        void Set(string name, string? text)
+        {
+            if (NormalizeText(text) is { } setting) section[name] = setting;
+            else section.Remove(name);
+        }
+    }
+
     private static string? WrittenKey(TomlTable table, string key)
         => table.Keys.FirstOrDefault(name => string.Equals(name.Trim(), key, StringComparison.OrdinalIgnoreCase));
 

@@ -280,7 +280,62 @@ public sealed class ModelProvidersDialogInteractionTests
     }
 
     [TestMethod]
-    public void ModelProvidersDialog_TestProviderShowsInProgressStateImmediately()
+    [DataRow(true, ModelProviderAvailability.Failed, "ERR", "Check Codex sign-in.")]
+    [DataRow(true, ModelProviderAvailability.Ready, "ON", "2 models discovered")]
+    [DataRow(false, ModelProviderAvailability.Ready, "OFF", null)]
+    public void NativeCodexRow_ShowsRuntimeStatusAndEditsOnlyCommonFields(
+        bool enabled, ModelProviderAvailability availability, string badge, string? message)
+    {
+        CodeAltaProviderDocument[] definitions =
+        [
+            new() { ProviderKey = "work", Enabled = enabled, ProviderType = "codex-cli" },
+            new() { ProviderKey = "direct", Enabled = true, ProviderType = "codex" },
+        ];
+        var statuses = new Dictionary<string, ProviderRuntimeStatus>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["work"] = new("work", availability, "Check Codex sign-in.", 2),
+        };
+        var dialog = CreateDialog(() => definitions, getRuntimeStatuses: () => statuses);
+        InvokeLoadDefinitionsIntoDialog(dialog, definitions, "Empty", "Loaded");
+        var row = GetProviders(dialog)[0];
+        StringAssert.Contains(BuildProviderListItemMarkup(dialog, row), badge);
+        if (message is null) Assert.IsNull(row.LastTestMessage);
+        else StringAssert.Contains(row.LastTestMessage, message);
+
+        Assert.IsFalse(HasUnsavedChanges(dialog));
+        row.ProviderKey = "renamed";
+        row.Enabled = !enabled;
+        row.UseDefaultDisplayName = false;
+        row.DisplayName = "Work account";
+        row.UseDefaultModel = false;
+        row.Model = "gpt-5";
+        row.UseDefaultReasoningEffort = false;
+        row.ReasoningEffort = "low";
+        Assert.IsTrue(HasUnsavedChanges(dialog));
+
+        object?[] arguments = [null, null];
+        var built = typeof(ModelProvidersDialog).GetMethod("TryBuildDefinitions", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(dialog, arguments);
+        Assert.AreEqual(true, built);
+        var writable = (IReadOnlyList<CodeAltaProviderDocument>)arguments[0]!;
+        Assert.AreEqual(2, writable.Count);
+        var native = writable.Single(item => item.ProviderKey == "renamed");
+        Assert.AreEqual("codex-cli", native.ProviderType);
+        Assert.AreEqual(!enabled, native.Enabled);
+        Assert.AreEqual("Work account", native.DisplayName);
+        Assert.AreEqual("gpt-5", native.Model);
+        Assert.AreEqual("low", native.ReasoningEffort);
+        var changes = typeof(ModelProvidersDialog).GetMethod("NativeKeyChanges", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.AreEqual("renamed", ((Dictionary<string, string?>)changes.Invoke(dialog, null)!)["work"]);
+        InvokeDeleteSelectedProvider(dialog);
+        Assert.AreEqual(1, GetProviderCount(dialog));
+        Assert.IsNull(((Dictionary<string, string?>)changes.Invoke(dialog, null)!)["work"]);
+    }
+
+    [TestMethod]
+    [DataRow("openai-chat")]
+    [DataRow("codex-cli")]
+    public void ModelProvidersDialog_TestProviderShowsInProgressStateImmediately(string type)
     {
         using var session = Terminal.Open(new InMemoryTerminalBackend(new TerminalSize(120, 40)), new TerminalOptions { ImplicitStartInput = true }, force: true);
         var root = new TextBlock("Root");
@@ -297,9 +352,9 @@ public sealed class ModelProvidersDialogInteractionTests
             new CodeAltaProviderDocument
             {
                 ProviderKey = "provider-1",
-                Enabled = true,
-                ProviderType = "openai-chat",
-                ApiKey = "key-1",
+                Enabled = type != "codex-cli",
+                ProviderType = type,
+                ApiKey = type == "openai-chat" ? "key-1" : null,
             },
         };
         var testCompletion = new TaskCompletionSource<ProviderTestResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -315,15 +370,17 @@ public sealed class ModelProvidersDialogInteractionTests
             WaitUntil(() => GetProviderCount(dialog) == 1, app);
 
             var provider = GetProviders(dialog)[0];
+            if (provider.IsNativeCodex) provider.ProviderKey = "renamed";
             InvokeStartTest(dialog, provider);
             TickTerminalApp(app);
 
             Assert.AreEqual(ViewModels.ModelProviderLastTestState.Testing, provider.LastTestState);
-            StringAssert.Contains(BuildProviderListItemMarkup(dialog, provider), "TEST");
+            if (provider.Enabled) StringAssert.Contains(BuildProviderListItemMarkup(dialog, provider), "TEST");
             StringAssert.Contains(BuildProviderListItemMarkup(dialog, provider), "Testing...");
 
             testCompletion.SetResult(new ProviderTestResult(true, "Connected successfully.", 1));
             WaitUntil(() => provider.LastTestState == ViewModels.ModelProviderLastTestState.Success, app);
+            Assert.IsTrue(provider.Enabled);
         }
         finally
         {
@@ -830,7 +887,9 @@ public sealed class ModelProvidersDialogInteractionTests
     }
 
     [TestMethod]
-    public void ModelProvidersDialog_RefreshReloadsDefinitionsAndUpdatesFailedProviderStatus()
+    [DataRow("openai-chat")]
+    [DataRow("codex-cli")]
+    public void ModelProvidersDialog_RefreshReloadsDefinitionsAndUpdatesFailedProviderStatus(string providerType)
     {
         using var session = Terminal.Open(new InMemoryTerminalBackend(new TerminalSize(120, 40)), new TerminalOptions { ImplicitStartInput = true }, force: true);
         var root = new TextBlock("Root");
@@ -848,8 +907,8 @@ public sealed class ModelProvidersDialogInteractionTests
             {
                 ProviderKey = "provider-1",
                 Enabled = true,
-                ProviderType = "openai-chat",
-                ApiKey = "key-1",
+                ProviderType = providerType,
+                ApiKey = providerType == "openai-chat" ? "key-1" : null,
             },
         };
         var runtimeStatuses = new Dictionary<string, ProviderRuntimeStatus>(StringComparer.OrdinalIgnoreCase)
@@ -1141,7 +1200,7 @@ public sealed class ModelProvidersDialogInteractionTests
         public Task<ProviderConfigurationSaveResult> SaveConfigurationContentAsync(string? content, CancellationToken cancellationToken = default)
             => Task.FromResult(ProviderConfigurationSaveResult.Success);
 
-        public Task<ProviderConfigurationSaveResult> SaveDefinitionsAsync(IReadOnlyList<CodeAltaProviderDocument> definitions, CancellationToken cancellationToken = default) => _saveDefinitionsAsync(definitions);
+        public Task<ProviderConfigurationSaveResult> SaveDefinitionsAsync(IReadOnlyList<CodeAltaProviderDocument> definitions, IReadOnlyDictionary<string, string?>? nativeKeyChanges = null, CancellationToken cancellationToken = default) => _saveDefinitionsAsync(definitions);
 
         public Task<ProviderConfigurationSaveResult> RefreshConfigurationAsync(CancellationToken cancellationToken = default) => _refreshConfigurationAsync();
 

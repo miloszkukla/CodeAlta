@@ -483,11 +483,12 @@ internal sealed class ModelProvidersDialog
             return;
         }
 
+        var nativeKeyChanges = NativeKeyChanges();
         SetStatus($"[primary]{SR.T("Saving provider configuration...")}[/]");
         QueueBackgroundOperation(
             async () =>
             {
-                var saveResult = await _modelProviders.SaveDefinitionsAsync(definitions);
+                var saveResult = await _modelProviders.SaveDefinitionsAsync(definitions, nativeKeyChanges);
                 return new ProviderDefinitionsSaveDialogResult(_modelProviders.LoadDefinitions(), saveResult);
             },
             result =>
@@ -498,6 +499,22 @@ internal sealed class ModelProvidersDialog
                     loadedStatusText: FormatProviderSaveStatus(result.SaveResult));
             },
             ex => SetStatus($"[error]{AnsiMarkup.Escape(ex.GetBaseException().Message)}[/]"));
+    }
+
+    // A native account's original table owns its profile and launch settings. Only an
+    // explicitly removed row can delete that table; a hidden plugin is never inferred deleted.
+    private Dictionary<string, string?> NativeKeyChanges()
+    {
+        var changes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var original in _loadedSnapshot.Where(static row => row.ProviderType == "codex-cli"))
+        {
+            var row = _providers.FirstOrDefault(item =>
+                string.Equals(item.NativeProviderKey, original.ProviderKey, StringComparison.OrdinalIgnoreCase));
+            var current = row?.ProviderKey?.Trim().ToLowerInvariant();
+            if (!string.Equals(current, original.ProviderKey, StringComparison.OrdinalIgnoreCase))
+                changes.Add(original.ProviderKey, current);
+        }
+        return changes;
     }
 
     private void OpenAdvancedEditor()
@@ -568,6 +585,7 @@ internal sealed class ModelProvidersDialog
             return;
         }
 
+        if (item.NativeProviderKey is { } original) definition.ProviderKey = original;
         if (!TryBeginDialogOperation(SR.T("test a provider")))
         {
             return;
@@ -786,10 +804,15 @@ internal sealed class ModelProvidersDialog
 
         var row = 0;
         AddTextRow(form, ref row, SR.T("Provider Key"), CreateKeyField(item), CreateSpacer());
-        AddSelectRow(form, ref row, SR.T("Type"), CreateTypeSelect(item), CreateSpacer());
+        if (item.IsNativeCodex)
+            AddTextRow(form, ref row, SR.T("Type"), new TextBlock("Codex App Server"), CreateSpacer());
+        else
+            AddSelectRow(form, ref row, SR.T("Type"), CreateTypeSelect(item), CreateSpacer());
         AddCheckRow(form, ref row, SR.T("Available"), CreateEnabledCheckBox(item), CreateSpacer());
         AddTextRow(form, ref row, SR.T("Display Name"), CreateDefaultTextField(bindings.DisplayName, () => item.UseDefaultDisplayName), CreateDefaultCheckBox(SR.T("Default"), bindings.UseDefaultDisplayName));
         AddTextRow(form, ref row, SR.T("Model"), CreateModelField(item), CreateDefaultCheckBox(SR.T("Default"), bindings.UseDefaultModel));
+        if (item.IsNativeCodex && item.SingleModelId is { } singleModel)
+            AddTextRow(form, ref row, SR.T("Single Model Id"), new TextBlock(singleModel), CreateSpacer());
         AddSelectRow(form, ref row, SR.T("Reasoning"), CreateReasoningSelect(item), CreateDefaultCheckBox(SR.T("Default"), bindings.UseDefaultReasoningEffort));
 
         if (item.ProviderType is "openai-chat" or "openai-responses" or "azure-openai" or "anthropic" or "google-genai" or "mistral")
@@ -1183,6 +1206,7 @@ internal sealed class ModelProvidersDialog
             return;
         }
 
+        if (item.NativeProviderKey is { } original) definition.ProviderKey = original;
         if (!TryBeginDialogOperation(SR.T("list provider models"), canCancel: true))
         {
             return;
@@ -1535,6 +1559,7 @@ internal sealed class ModelProvidersDialog
 
         if (!TryGetRuntimeStatus(item, out var status))
         {
+            if (item.IsNativeCodex && item.Enabled) item.SetTestResult(success: false, SR.T("Unavailable"));
             return;
         }
 
@@ -1549,6 +1574,9 @@ internal sealed class ModelProvidersDialog
                 break;
             case ModelProviderAvailability.Probing:
                 item.SetTestInProgress(status.StatusMessage);
+                break;
+            case ModelProviderAvailability.Unknown when item.IsNativeCodex:
+                item.SetTestInProgress(SR.T("Testing..."));
                 break;
         }
     }

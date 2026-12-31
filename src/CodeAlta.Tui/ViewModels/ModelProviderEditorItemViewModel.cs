@@ -76,6 +76,10 @@ internal sealed partial class ModelProviderEditorItemViewModel
 
     public bool IsReserved => false;
 
+    public bool IsNativeCodex => _source.ProviderType == "codex-cli";
+
+    public string? NativeProviderKey => IsNativeCodex ? _source.ProviderKey : null;
+
     private static string ResolveDefaultAuthSource(string? providerType)
         => providerType?.Trim().ToLowerInvariant() switch
         {
@@ -242,11 +246,18 @@ internal sealed partial class ModelProviderEditorItemViewModel
     {
         var definition = CodeAltaConfigStore.CloneProviderDefinition(_source);
         definition.ProviderKey = (ProviderKey ?? string.Empty).Trim().ToLowerInvariant();
-        definition.Enabled = Enabled;
-        definition.ProviderType = ProviderType;
         definition.DisplayName = UseDefaultDisplayName ? null : NormalizeText(DisplayName);
         definition.Model = UseDefaultModel ? null : NormalizeText(Model);
         definition.ReasoningEffort = UseDefaultReasoningEffort ? null : NormalizeText(ReasoningEffort);
+        if (IsNativeCodex)
+        {
+            // Keep the plugin type and all other settings. Omitted enabled means on.
+            if (Enabled != (_source.Enabled != false)) definition.Enabled = Enabled;
+            return definition;
+        }
+
+        definition.Enabled = Enabled;
+        definition.ProviderType = ProviderType;
         var supportsApiKeyField = ProviderType is "openai-chat" or "openai-responses" or "azure-openai" or "anthropic" or "google-genai" or "mistral";
         definition.ApiKey = supportsApiKeyField && !UseDefaultApiKey ? NormalizeText(ApiKey) : null;
         definition.ApiKeyEnv = supportsApiKeyField && !UseDefaultApiKeyEnv ? NormalizeText(ApiKeyEnv) : null;

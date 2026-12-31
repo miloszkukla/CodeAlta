@@ -80,6 +80,115 @@ command = "cursor-agent"
     }
 
     [TestMethod]
+    public void NativeEdits_KeepLegacyAndPluginSettingsAndShareOneRevisionWithBuiltIns()
+        => WithGlobalConfig(NewerVersionConfig + """
+
+[providers.work]
+type = "codex-app-server"
+command = "/opt/codex"
+[providers.work.env]
+EXAMPLE = "keep"
+
+[providers.managed]
+type = "codex-cli"
+""", static (store, options) =>
+        {
+            var revision = CodeAltaConfigStore.GetGlobalConfigRevision(store.LoadGlobalConfigContent());
+            var edit = new CodeAltaProviderDocument
+            {
+                ProviderKey = "work", ProviderType = "codex-cli", DisplayName = "Codex App Server",
+                Enabled = false, Model = "updated", ReasoningEffort = "high",
+            };
+            Assert.IsTrue(store.UpdateGlobalProviderDefinitions(definitions =>
+            {
+                definitions.Single().Model = "direct";
+                definitions.Add(edit);
+                return true;
+            }, revision));
+            Assert.AreEqual("direct", store.LoadGlobal().Providers!["codex"].Model);
+            var native = store.LoadGlobalExternalProviders().Single(value => value.ProviderKey == "work");
+            Assert.AreEqual(false, native.Values["enabled"]);
+            Assert.AreEqual("updated", native.Values["model"]);
+            Assert.AreEqual("high", native.Values["reasoning_effort"]);
+            var saved = File.ReadAllText(options.ConfigPath);
+            StringAssert.Contains(saved, "codex-app-server");
+            StringAssert.Contains(saved, "/opt/codex");
+            StringAssert.Contains(saved, "EXAMPLE = \"keep\"");
+            Assert.IsFalse(saved.Contains("display_name", StringComparison.Ordinal));
+            AssertFutureProviderIsUntouched(saved);
+            Assert.IsFalse(store.UpdateGlobalProviderDefinitions(_ => throw new InvalidOperationException(), revision));
+            edit.ProviderKey = "managed";
+            Assert.ThrowsExactly<InvalidOperationException>(() => store.UpdateGlobalProviderDefinitions(definitions =>
+            {
+                definitions.Single().Model = "discard";
+                definitions.Add(edit);
+                return true;
+            }));
+            Assert.AreEqual(saved, File.ReadAllText(options.ConfigPath));
+        });
+
+    [TestMethod]
+    [DataRow("codex-app-server", "")]
+    [DataRow("codex-cli", "native_mode = true")]
+    public void NativeEdits_RenameMovesTheWholeAccountAndDeleteIsExplicit(string type, string mode)
+        => WithGlobalConfig($$"""
+            [chat]
+            default_provider = "work"
+            [providers.codex]
+            type = "codex"
+            codex_cli_provider = "work"
+            [providers.work]
+            type = "{{type}}"
+            {{mode}}
+            command = "custom-codex"
+            codex_home = "~/work"
+            permission_mode = "acceptEdits"
+            custom_setting = "keep"
+            [providers.work.env]
+            EXAMPLE = "value"
+            [providers.future]
+            type = "future-plugin"
+            setting = "untouched"
+            [providers.managed]
+            type = "codex-cli"
+            """, static (store, _) =>
+        {
+            var before = store.LoadGlobalConfigContent();
+            var revision = CodeAltaConfigStore.GetGlobalConfigRevision(before);
+            bool Rename(string key) => store.UpdateGlobalProviderDefinitions(definitions =>
+            {
+                definitions.Add(new CodeAltaProviderDocument { ProviderKey = key, ProviderType = "codex-cli", Model = "edited" });
+                return true;
+            }, revision, new Dictionary<string, string?> { ["work"] = key });
+            Assert.ThrowsExactly<InvalidOperationException>(() => Rename("future"));
+            Assert.ThrowsExactly<InvalidOperationException>(() => store.UpdateGlobalProviderDefinitions(
+                _ => true, revision, new Dictionary<string, string?> { ["managed"] = null }));
+            Assert.AreEqual(before, store.LoadGlobalConfigContent());
+            Assert.IsTrue(Rename("new-key"));
+            Assert.AreEqual("new-key", store.GetEffectiveDefaultProvider());
+            Assert.AreEqual("new-key", store.LoadGlobal().Providers!["codex"].CodexCliProvider);
+            var accounts = store.LoadGlobalExternalProviders().ToDictionary(item => item.ProviderKey);
+            Assert.IsFalse(accounts.ContainsKey("work"));
+            var moved = accounts["new-key"].Values;
+            Assert.AreEqual("edited", moved["model"]);
+            Assert.AreEqual("custom-codex", moved["command"]);
+            Assert.AreEqual("~/work", moved["codex_home"]);
+            Assert.AreEqual("acceptEdits", moved["permission_mode"]);
+            Assert.AreEqual("keep", moved["custom_setting"]);
+            Assert.AreEqual("value", ((IReadOnlyDictionary<string, object?>)moved["env"]!)["EXAMPLE"]);
+            var delete = new Dictionary<string, string?> { ["new-key"] = null };
+            Assert.IsFalse(store.UpdateGlobalProviderDefinitions(_ => true, revision, delete));
+            Assert.IsTrue(store.UpdateGlobalProviderDefinitions(_ => true,
+                CodeAltaConfigStore.GetGlobalConfigRevision(store.LoadGlobalConfigContent()), delete));
+            Assert.IsNull(store.GetEffectiveDefaultProvider());
+            Assert.IsNull(store.LoadGlobal().Providers!["codex"].CodexCliProvider);
+            var remaining = store.LoadGlobalExternalProviders().ToDictionary(item => item.ProviderKey);
+            Assert.IsFalse(remaining.ContainsKey("new-key"));
+            Assert.IsTrue(remaining.ContainsKey("managed"));
+            Assert.AreEqual("untouched", remaining["future"].Values["setting"]);
+        });
+
+    [TestMethod]
     public void ExternalProviders_GiveTheValuesOfTheirSections()
         => WithGlobalConfig(NewerVersionConfig, static (store, _) =>
         {

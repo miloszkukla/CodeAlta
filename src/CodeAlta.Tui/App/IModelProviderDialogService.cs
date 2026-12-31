@@ -15,7 +15,7 @@ internal interface IModelProviderDialogService
 
     Task<ProviderConfigurationSaveResult> SaveConfigurationContentAsync(string? content, CancellationToken cancellationToken = default);
 
-    Task<ProviderConfigurationSaveResult> SaveDefinitionsAsync(IReadOnlyList<CodeAltaProviderDocument> definitions, CancellationToken cancellationToken = default);
+    Task<ProviderConfigurationSaveResult> SaveDefinitionsAsync(IReadOnlyList<CodeAltaProviderDocument> definitions, IReadOnlyDictionary<string, string?>? nativeKeyChanges = null, CancellationToken cancellationToken = default);
 
     Task<ProviderConfigurationSaveResult> RefreshConfigurationAsync(CancellationToken cancellationToken = default);
 
@@ -91,8 +91,8 @@ internal sealed class ModelProviderDialogService : IModelProviderDialogService
     public Task<ProviderConfigurationSaveResult> SaveConfigurationContentAsync(string? content, CancellationToken cancellationToken = default)
         => _providerUi.SaveProviderConfigurationContentAsync(content, cancellationToken);
 
-    public Task<ProviderConfigurationSaveResult> SaveDefinitionsAsync(IReadOnlyList<CodeAltaProviderDocument> definitions, CancellationToken cancellationToken = default)
-        => _providerUi.SaveProviderDefinitionsAsync(definitions, _loadedRevision, cancellationToken);
+    public Task<ProviderConfigurationSaveResult> SaveDefinitionsAsync(IReadOnlyList<CodeAltaProviderDocument> definitions, IReadOnlyDictionary<string, string?>? nativeKeyChanges = null, CancellationToken cancellationToken = default)
+        => _providerUi.SaveProviderDefinitionsAsync(definitions, _loadedRevision, nativeKeyChanges, cancellationToken);
 
     public Task<ProviderConfigurationSaveResult> RefreshConfigurationAsync(CancellationToken cancellationToken = default)
         => _providerUi.RefreshProviderConfigurationAsync(cancellationToken);
@@ -101,7 +101,7 @@ internal sealed class ModelProviderDialogService : IModelProviderDialogService
         => _providerUi.GetProviderRuntimeStatuses();
 
     public Task<ProviderTestResult> TestProviderAsync(CodeAltaProviderDocument definition, CancellationToken cancellationToken = default)
-        => _providerUi.TestProviderAsync(definition, cancellationToken);
+        => _providerUi.TestProviderAsync(definition, _loadedRevision, cancellationToken);
 
     public Task<ProviderTestResult> LoginWithBrowserAsync(CodeAltaProviderDocument definition, Action<string> reportStatus, CancellationToken cancellationToken = default)
         => definition.ProviderType switch
@@ -144,7 +144,7 @@ internal sealed class ModelProviderDialogService : IModelProviderDialogService
         };
 
     public Task<ProviderModelListResult> ListSelectableModelsAsync(CodeAltaProviderDocument definition, CancellationToken cancellationToken = default)
-        => _providerUi.ListProviderModelsAsync(definition, cancellationToken);
+        => _providerUi.ListProviderModelsAsync(definition, _loadedRevision, cancellationToken);
 
     public Task<ProviderTestResult> ListAccountsAsync(CodeAltaProviderDocument definition, CancellationToken cancellationToken = default)
         => _providerUi.ListCodexSubscriptionAccountsAsync(definition, cancellationToken);
