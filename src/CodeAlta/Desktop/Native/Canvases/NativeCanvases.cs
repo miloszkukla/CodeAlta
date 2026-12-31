@@ -49,6 +49,12 @@ internal sealed class NativeCanvases(DesktopCanvases broker, string epoch, Nativ
     internal NativeBrowser? Browser { get; } = browser;
     internal DesktopPluginModules Modules { get; } = broker.Modules;
     internal CanvasesService Service { get; } = new(broker, epoch);
+    internal string Epoch => epoch;
+
+    // The broker scopes an instance when opening it. The selected tab can have a wider context.
+    internal CanvasIdentity Identity(string instance) =>
+        broker.OpenInstances().Single(open => open.InstanceId == instance).Identity;
+
     private readonly CancellationTokenSource _stop = new();
     private readonly Dictionary<string, CanvasEvent> _requests = new();
     private Task _watch = Task.CompletedTask;

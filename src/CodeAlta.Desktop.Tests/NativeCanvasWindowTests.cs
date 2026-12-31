@@ -42,15 +42,29 @@ public sealed class NativeCanvasWindowTests
                 var showing = canvases.ShowAsync(owner, null, null, null);
                 var dialog = owner.OwnedWindows.OfType<CanvasWindow>().Single();
                 var catalog = dialog.FindControl<ListBox>("Catalog")!;
-                catalog.SelectedItem = catalog.Items.Cast<object>().Single(row => row.ToString()!.StartsWith("Board ·", StringComparison.Ordinal));
                 var body = dialog.FindControl<ContentControl>("Body")!;
                 async Task WaitAsync(Func<bool> done)
                 {
                     while (!done()) await Task.Delay(20, timeout.Token);
                 }
+                var requested = await broker.ForPlugin("builtin:canvas-fixture").OpenAsync("board", new() { Key = "today" }, timeout.Token);
+                const string label = "Requested · Board today";
+                await WaitAsync(() => catalog.Items.Cast<object>().Any(row => row.ToString() == label));
+                catalog.SelectedItem = catalog.Items.Cast<object>().Single(row => row.ToString() == label);
                 await WaitAsync(() => body.Content is not null && body.IsEnabled);
                 var instance = plugin.Contexts.Single();
+                Assert.AreEqual(requested.InstanceId, instance.Key);
                 Assert.IsTrue(instance.Value.IsVisible);
+                var description = dialog.FindControl<Button>("Description")!;
+                description.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitAsync(() => body.IsEnabled && description.Content as string == "Back to canvas");
+                description.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.AreEqual(label, catalog.SelectedItem?.ToString());
+                await WaitAsync(() => body.IsEnabled && description.Content as string == "Description");
+                dialog.FindControl<Button>("Refresh")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitAsync(() => body.IsEnabled);
+                Assert.AreEqual(label, catalog.SelectedItem?.ToString());
+                Assert.AreEqual(1, plugin.Contexts.Count);
                 await instance.Value.UpdateAsync("""<input name="note"><button data-alta-action="tick" data-alta-value="one">Save</button>""");
                 await WaitAsync(() => body.GetVisualDescendants().OfType<TextBox>().Any());
                 body.GetVisualDescendants().OfType<TextBox>().Single().Text = "native";

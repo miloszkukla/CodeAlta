@@ -18,12 +18,15 @@ public sealed class NativeCanvasScriptTests
 {
     private sealed class Board : PluginBase
     {
+        internal PluginCanvasContext? CanvasContext { get; private set; }
+
         public override IEnumerable<PluginCanvasContribution> GetCanvases()
         {
             yield return new PluginCanvasContribution
             {
                 Id = "board", Title = "Board", Open = (canvas, _) =>
                 {
+                    CanvasContext = canvas;
                     canvas.Rpc.Handle<JsonElement, JsonElement>("echo", (data, _) => ValueTask.FromResult(data));
                     return ValueTask.FromResult(PluginCanvasView.Html("") with
                     {
@@ -37,7 +40,9 @@ public sealed class NativeCanvasScriptTests
                               useEffect(() => {
                                 alta.rpc.invoke('echo', {title: label}).then(result => {
                                   setText(result.title);
-                                  alta.host.setTitle(result.title);
+                                  const {projectId, sessionId, spaceId, key} = alta.context;
+                                  const scoped = projectId === null && sessionId === null && spaceId === 'work' && key === 'today';
+                                  alta.host.setTitle(scoped ? result.title : 'Wrong scope');
                                 });
                               }, []);
                               return createElement('button', {
@@ -67,6 +72,7 @@ public sealed class NativeCanvasScriptTests
         {
             using var ui = new DesktopPluginUi();
             using var broker = new DesktopCanvases(ui);
+            var board = new Board();
             var browser = new NativeBrowser(static () => []);
             await using var runtime = new PluginRuntimeManager();
             await runtime.StartAsync(new PluginRuntimeManagerOptions
@@ -75,15 +81,15 @@ public sealed class NativeCanvasScriptTests
                 Services = new DesktopPluginServices(new PluginAltaServiceBridge(), ui, broker),
                 BuiltIns = [new BuiltInPluginDefinition
                 {
-                    Id = "board-fixture", DisplayName = "Board fixture", PluginType = typeof(Board), Factory = () => new Board(),
+                    Id = "board-fixture", DisplayName = "Board fixture", PluginType = typeof(Board), Factory = () => board,
                 }],
             });
             var canvases = new NativeCanvases(broker, "offline", browser);
             broker.Attach(runtime, () => null);
-            var request = new CanvasOpenRequest("offline", "builtin:board-fixture", "board", null, null, null, null, true);
+            var request = new CanvasOpenRequest("offline", "builtin:board-fixture", "board", "work", "p1", "s1", "today", true);
             var opened = await canvases.Service.OpenAsync(request, token);
             Assert.AreEqual("ok", opened.Status);
-            using var script = new NativeCanvasScript(canvases, request, opened, NativeCanvasScript.LoadAssets(assets), _ => Assert.Fail());
+            using var script = new NativeCanvasScript(canvases, opened, NativeCanvasScript.LoadAssets(assets), _ => Assert.Fail());
             foreach (var target in new[] { "https://example.org/", "http://localhost:8765/", "file:///test", "https://canvas.invalid/index.html",
                 "https://canvas.invalid/plugin/other/version/entry.js", "https://canvas.invalid/lib/app/search.js" })
             {
@@ -116,7 +122,11 @@ public sealed class NativeCanvasScriptTests
                         await Task.Delay(20, token);
                     }
                 }
-                await WaitAsync(() => image.Source is not null && script.Title.Contains("Canvas connected", StringComparison.Ordinal));
+                await WaitAsync(() => image.Source is not null && script.Title.Contains(" · ", StringComparison.Ordinal));
+                StringAssert.Contains(script.Title, "Canvas connected");
+                await board.CanvasContext!.SetTitleAsync("Weekly board", token);
+                await WaitAsync(() => view.Title?.Contains("Weekly board", StringComparison.Ordinal) == true);
+                StringAssert.Contains(view.FindControl<TextBlock>("CanvasTitle")!.Text!, "Weekly board");
                 Assert.IsFalse(view.FindControl<Grid>("Navigation")!.IsVisible);
                 var button = image.TranslatePoint(new Point(42, 24), view)!.Value;
                 view.MouseMove(button, RawInputModifiers.None);

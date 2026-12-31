@@ -66,7 +66,12 @@ internal sealed partial class CanvasWindow : Window
             foreach (var open in _canvases.Requests(_space, _project, _session).Where(r => r.PluginKey == item.PluginKey && r.CanvasId == item.Id))
                 choices.Add(new(item, new(_epoch, item.PluginKey, item.Id, _space, open.ProjectId, open.SessionId, open.Key, true),
                     $"Requested · {item.Title} {open.Key}".TrimEnd()));
-            choices.Add(new(item, new(_epoch, item.PluginKey, item.Id, _space, _project, _session, null, true), label));
+            var normal = new CanvasOpenRequest(_epoch, item.PluginKey, item.Id, _space, _project, _session, null, true);
+            // Opening consumes the request, but the selected instance can still have a distinct key or scope.
+            if (_current is { } active && active.Request.PluginKey == item.PluginKey && active.Request.CanvasId == item.Id &&
+                active.Request != normal && !choices.Any(entry => entry.Request == active.Request))
+                choices.Add(active with { Item = item });
+            choices.Add(new(item, normal, label));
         }
         _changing = true;
         Catalog.ItemsSource = choices;
@@ -189,7 +194,7 @@ internal sealed partial class CanvasWindow : Window
 
     private void OpenInteractive(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        if (_current is not { } entry || _content is not { } content || !Interactive.IsVisible || _canvases.Browser is not { } browser) return;
+        if (_content is not { } content || !Interactive.IsVisible || _canvases.Browser is not { } browser) return;
         var root = Path.Combine(AppContext.BaseDirectory, "assets");
         if (!File.Exists(Path.Combine(root, "canvas.html")) || !File.Exists(Path.Combine(root, "neoastra-assets.json")))
         {
@@ -197,7 +202,7 @@ internal sealed partial class CanvasWindow : Window
             return;
         }
         var assets = NativeCanvasScript.LoadAssets(root);
-        using var script = _script = new NativeCanvasScript(_canvases, entry.Request, content, assets, ApplyAction);
+        using var script = _script = new NativeCanvasScript(_canvases, content, assets, ApplyAction);
         var window = _interactive = new NativeBrowserWindow(browser, null, script);
         try { await window.ShowDialog(this); }
         finally
@@ -220,6 +225,7 @@ internal sealed partial class CanvasWindow : Window
         if (change.Kind is "open" or "plugins" or "closed") List();
         if (change.InstanceId is null || change.InstanceId != _instance) return;
         if (change.Kind == "closed") { Clear(); return; }
+        if (change.Kind == "update" && change.Revision is { } old && old < _revision) return;
         _script?.Receive(change);
         if (change.Kind == "state" && change.State != "ready")
         {
@@ -229,7 +235,7 @@ internal sealed partial class CanvasWindow : Window
             Status.Text = "The plugin stopped or changed. Refresh to try again.";
             return;
         }
-        if (change.Kind != "update" || change.Revision is { } old && old < _revision) return;
+        if (change.Kind != "update") return;
         if (change.StatusText is { } status) Status.Text = status;
         if (change.Title is { } title) Heading.Text = title;
         if (change.Actions is { } actions) _actions = actions;
@@ -270,7 +276,7 @@ internal sealed partial class CanvasWindow : Window
     private void Reload(object? sender, RoutedEventArgs e)
     {
         List();
-        if (_current is { } entry && Catalog.SelectedItem is not null) _ = RunAsync(() => OpenAsync(entry));
+        if (Catalog.SelectedItem is Entry entry) _ = RunAsync(() => OpenAsync(entry));
     }
 
     private void Done(object? sender, RoutedEventArgs e) => Close();

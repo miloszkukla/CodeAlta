@@ -26,7 +26,7 @@ internal sealed class NativeCanvasScript : IDisposable
     private readonly string _epoch;
     private readonly string _instance;
     private readonly Queue<NativeCanvasMessage> _events = [];
-    private readonly string _name;
+    private string _name;
     private readonly Action<CanvasActionResponse> _update;
     private string? _connection;
     private string? _title;
@@ -42,24 +42,25 @@ internal sealed class NativeCanvasScript : IDisposable
     internal static DesktopPluginAppFiles LoadAssets(string root) =>
         new(root, NeoAssetManifest.Load(Path.Combine(root, "neoastra-assets.json")));
 
-    internal NativeCanvasScript(NativeCanvases canvases, CanvasOpenRequest request, CanvasOpenResponse content,
+    internal NativeCanvasScript(NativeCanvases canvases, CanvasOpenResponse content,
         IPluginAppFileService assets, Action<CanvasActionResponse> update)
     {
         _service = canvases.Service;
         _modules = canvases.Modules;
         _assets = assets;
-        _epoch = request.ExpectedEpoch!;
+        _epoch = canvases.Epoch;
         _instance = content.InstanceId!;
+        var identity = canvases.Identity(_instance);
         _update = update;
-        _name = content.Title ?? request.CanvasId!;
+        _name = content.Title ?? identity.CanvasId;
         Status = content.StatusText ?? "Interactive plugin canvas";
         var script = content.Script!;
-        var prefix = DesktopPluginModules.Prefix + DesktopPluginModules.KeySegment(request.PluginKey!) + "/";
+        var prefix = DesktopPluginModules.Prefix + DesktopPluginModules.KeySegment(identity.PluginKey) + "/";
         if (script.StartsWith(prefix, StringComparison.Ordinal) && script.IndexOf('/', prefix.Length) is var end && end > prefix.Length)
             _scope = script[..(end + 1)];
         else throw new InvalidOperationException("The plugin has no available script.");
-        _view = new(request.PluginKey!, request.CanvasId!, _instance, request.SpaceId, request.ProjectId, request.SessionId,
-            request.Key, content.Html ?? "", content.Actions, script, content.Input, content.Layout);
+        _view = new(identity.PluginKey, identity.CanvasId, _instance, identity.SpaceId, identity.ProjectId, identity.SessionId,
+            identity.Key, content.Html ?? "", content.Actions, script, content.Input, content.Layout);
         Enqueue(new("view", View: _view));
     }
 
@@ -103,6 +104,7 @@ internal sealed class NativeCanvasScript : IDisposable
     internal void Receive(CanvasEvent change)
     {
         if (_disposed || change.InstanceId != _instance) return;
+        if (change.Title is { } title) _name = title;
         if (change.StatusText is { } status) Status = status;
         if (_connection is null || change.Connection != _connection) return;
         if (change.Kind == "rpc" && change.Frames is { } frames)

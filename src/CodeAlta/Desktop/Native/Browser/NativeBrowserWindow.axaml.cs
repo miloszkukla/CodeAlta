@@ -130,7 +130,12 @@ internal sealed partial class NativeBrowserWindow : Window
                 if (pages.Length != 1 || _page is null || _page != pages[0] || _page.Navigations != _navigation ||
                     _page.Url != NativeCanvasScript.Document || _page.Dialog is not null) { Close(); return; }
                 await _canvas.ExchangeAsync(_page, Token);
-                CanvasTitle.Text = _canvas.Title;
+                var heading = _canvas.Title;
+                if (CanvasTitle.Text != heading)
+                {
+                    CanvasTitle.Text = heading;
+                    Title = $"Plugin canvas · {heading} · CodeAlta";
+                }
                 Status.Text = _canvas.Status;
             }
             if (_page is null || !pages.Contains(_page)) Select(pages[^1]);
