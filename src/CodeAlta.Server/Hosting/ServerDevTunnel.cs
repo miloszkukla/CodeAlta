@@ -53,7 +53,8 @@ internal sealed class ServerDevTunnel(ServerPaths paths, IServerDevTunnelCommand
         // Only one configurator may create a tunnel for this root. This long lock is separate from the short state
         // writes: a running host can still report its address while a device-code login or a CLI call waits.
         using var configuring = await _writes.AcquireAsync(ConfigurationPath + ".configure", cancellationToken).ConfigureAwait(false);
-        using var otherConfigurator = await ProfileLock.AcquireAsync(ConfigurationPath + ".configure.lock", cancellationToken).ConfigureAwait(false);
+        using var otherConfigurator = await ProfileLock.AcquireAsync(ConfigurationPath + ".configure.lock", Timeout.InfiniteTimeSpan,
+            cancellationToken, resourcePath: ConfigurationPath).ConfigureAwait(false);
         var user = await RunAsync(["user", "show"], cancellationToken).ConfigureAwait(false);
         if (user.ExitCode != 0 || !user.Output.Contains("Logged in as", StringComparison.OrdinalIgnoreCase)
             || user.Output.Contains("Not logged in", StringComparison.OrdinalIgnoreCase))

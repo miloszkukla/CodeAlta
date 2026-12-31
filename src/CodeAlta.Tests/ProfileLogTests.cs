@@ -23,6 +23,8 @@ public sealed class ProfileLogTests
         using (var stream = second.OpenWriter())
         {
             stream.Write("fourth "u8);
+            stream.Flush();
+            stream.Flush();
             stream.Write("🌍"u8);
         }
         Assert.AreEqual("third\nfourth 🌍", first.ReadAfter(ref cursor));
@@ -30,6 +32,32 @@ public sealed class ProfileLogTests
         Assert.AreEqual("start\nfirst\nsecond\r\nthird\nfourth 🌍", second.ReadTail(20, out _));
         Assert.AreEqual("", second.ReadTail(0, out _));
         Assert.IsFalse(Directory.Exists(root));
+    }
+
+    [TestMethod]
+    public void Writer_DropsFailedBatch_AndResumesAfterReconnect()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "log");
+        var documents = new DisconnectedDocuments();
+        var log = new ProfileLog(documents, path);
+        using var stream = log.OpenWriter();
+        stream.Write("dropped"u8);
+        stream.Flush();
+        documents.Offline = false;
+        stream.Write("reconnected"u8);
+        stream.Flush();
+        Assert.AreEqual("reconnected", log.ReadTail(10, out _));
+    }
+
+    private sealed class DisconnectedDocuments : IProfileDocuments
+    {
+        private readonly InMemoryProfileDocuments _documents = new();
+
+        public bool Offline { get; set; } = true;
+        public ProfileDocument? Get(string path) => _documents.Get(path);
+        public IReadOnlyList<ProfileDocument> List(string prefix) => _documents.List(prefix);
+        public IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes)
+            => Offline ? throw new IOException("Disconnected.") : _documents.Commit(changes);
     }
 
     [TestMethod]

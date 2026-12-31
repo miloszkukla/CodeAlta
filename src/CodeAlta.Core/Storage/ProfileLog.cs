@@ -44,12 +44,16 @@ public sealed class ProfileLog
             {
                 var (sequence, version) = _head ?? ReadHead();
                 var changes = new List<ProfileChange>();
-                for (var offset = 0; offset < text.Length;)
+                // Even a single oversized batch cannot address a slot twice in the same commit.
+                var offset = Math.Max(0, text.Length - _capacity * (SlotCharacters - 1));
+                if (offset > 0 && char.IsLowSurrogate(text[offset])) offset++;
+                while (offset < text.Length)
                 {
                     var count = Math.Min(SlotCharacters, text.Length - offset);
                     if (offset + count < text.Length && char.IsHighSurrogate(text[offset + count - 1])) count--;
                     sequence++;
-                    changes.Add(new(Slot(sequence), Encode(sequence, text.Substring(offset, count)), Json: true));
+                    var expectedVersion = sequence <= _capacity ? "" : null;
+                    changes.Add(new(Slot(sequence), Encode(sequence, text.Substring(offset, count)), expectedVersion, Json: true));
                     offset += count;
                 }
                 changes.Add(new(Head, Encode(sequence, ""), version, Json: true));
@@ -101,8 +105,9 @@ public sealed class ProfileLog
     public string ReadAfter(ref long cursor)
     {
         var last = ReadHead().Sequence;
+        if (cursor > last) cursor = 0; // A removed log can be started again.
         if (last == cursor) return "";
-        var first = Math.Max(1, Math.Max(cursor > last ? 1 : cursor + 1, last - _capacity + 1));
+        var first = Math.Max(cursor + 1, last - _capacity + 1);
         var end = Math.Min(last, first + Page - 1);
         var text = string.Concat(Read(first, end));
         cursor = end;
@@ -114,10 +119,14 @@ public sealed class ProfileLog
         var paths = new string[last - first + 1];
         for (var index = 0; index < paths.Length; index++) paths[index] = Slot(first + index);
         var documents = _documents.GetMany(paths);
+        var result = new string[paths.Length];
         // A slow reader can be overtaken by a full rotation. Never present newer text at an old cursor.
         for (var index = 0; index < paths.Length; index++)
-            paths[index] = documents[index] is { } item && Decode(item) is var entry && entry.Sequence == first + index ? entry.Text : "";
-        return paths;
+        {
+            var entry = documents[index] is { } item ? Decode(item) : null;
+            result[index] = entry?.Sequence == first + index ? entry.Text : "";
+        }
+        return result;
     }
 
     private string Head => Path.Combine(_path, "head");
@@ -140,7 +149,12 @@ public sealed class ProfileLog
             if (Length == 0) return;
             var text = Encoding.UTF8.GetString(GetBuffer(), 0, (int)Length);
             SetLength(0);
-            log.Append(text);
+            try { log.Append(text); }
+            catch (Exception failure) when (failure is IOException or InvalidDataException or JsonException or UnauthorizedAccessException
+                or HttpRequestException or ObjectDisposedException or OperationCanceledException or TimeoutException)
+            {
+                // Match the file writer's Ignore policy. Never report a failed log write through the log itself.
+            }
         }
 
         protected override void Dispose(bool disposing)
