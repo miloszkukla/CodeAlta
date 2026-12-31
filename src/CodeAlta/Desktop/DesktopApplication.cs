@@ -79,23 +79,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
     private static string LockPath(DesktopLaunchOptions options) => Path.Combine(options.StateRoot ?? options.CatalogRoot, "alta.lock");
 
-    // What an alta command that failed said: the message of its first error record, else its first line.
-    private static string FirstLine(string output)
-    {
-        var line = output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "The prompt was not sent.";
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(line);
-            if (document.RootElement.TryGetProperty("message", out var message) && message.GetString() is { Length: > 0 } text) line = text;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            // Not a record: the line as it is.
-        }
-
-        return line.Length <= 300 ? line : line[..300];
-    }
-
     private static bool ProfileInUse(DesktopLaunchOptions options)
     {
         try
@@ -1659,27 +1642,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         shell.DeepLinksDisabled = state.DeepLinks.InvalidateExternalRequests;
         if (fleetServers is not null) fleetServers.Changed += () => _ = Task.Run(shell.SyncDeepLinksRegistration);
         _ = Task.Run(shell.SyncDeepLinksRegistration);
-        state.DeepLinks.Attach(new DesktopDeepLinkHost
-        {
-            IsEnabled = () => shell.DeepLinks,
-            PolicyBlockedBy = () => fleetServers?.DeepLinksBlockedBy(),
-            LoadProjects = host.ProjectCatalog.LoadAsync,
-            LoadSpaces = host.SpaceCatalog.LoadAsync,
-            ProjectLastUsedUtc = async token =>
-            {
-                var snapshot = await host.WorkspaceReads.ReadSnapshotAsync(token).ConfigureAwait(false);
-                var latest = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
-                foreach (var session in snapshot.Sessions)
-                {
-                    var recordedProjectId = snapshot.SessionHeaders.TryGetValue(session.SessionId, out var header) ? header.ProjectRef : null;
-                    if (ProjectCatalog.ResolveSessionProject(recordedProjectId, session.WorkspacePath, snapshot.Projects) is not { } owner) continue;
-                    if (!latest.TryGetValue(owner.Id, out var current) || session.UpdatedAt > current) latest[owner.Id] = session.UpdatedAt;
-                }
-                return latest;
-            },
-            ReadRepositoryKey = CodeAlta.Catalog.SessionMoves.RepositoryKey.ReadAsync,
-            InvokeAlta = async arguments => await altaCommands.InvokeAsync(arguments).ConfigureAwait(false),
-        });
+        state.DeepLinks.Attach(DesktopDeepLinkHost.Create(host, altaCommands,
+            () => shell.DeepLinks, () => fleetServers?.DeepLinksBlockedBy()));
         // The clients of the MCP server run the same commands, as callers that belong to no session.
         Volatile.Write(ref state.AltaTool, Mcp.DesktopMcpTools.Alta(altaCommands, roots.Project, shell.NotifySessionsChanged));
         uiSessions.WorkFolder = (sessionId, token) => SessionFolderAsync(host, sessionId, token);
@@ -1983,41 +1947,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             new Spaces.SpaceIdentityChecks(host.SpaceCatalog.Projects.Options.GlobalRoot, host.Credentials)));
         var sessionStarter = new WorkItems.SessionStarter(host, worktrees, () => spaceView.ShownSpaceId);
         builder.AddWorkItemsService(new WorkItemsService(workItems, host.ProjectCatalog, new WorkItems.WorkItemRunner(sessionStarter, workItems), epoch));
-        // A round the user submits on their own goes to a session as a prompt, queued when the session is busy.
-        builder.AddReviewsService(new ReviewsService(state.ReviewService, host.ProjectCatalog, host.Commands.Asks, async (sessionId, text, token) =>
-        {
-            // A round of the review of the user: the session records it as such, sent or queued.
-            var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
-                caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
-            return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
-        }, sessionStarter, epoch, project => workItems.GetPlansFolder(project)));
-        // The Workflows tab: a script runs in a new session started from the window; Save as script asks the session of a run.
-        builder.AddWorkflowsService(new WorkflowsService(host.CodeModeScripts, host.CodeModeRuns, host.ProjectCatalog, sessionStarter, async (sessionId, text, token) =>
-        {
-            // The answer comes once the prompt is accepted, not when the turn it starts ends; a session at work gets it queued.
-            var admission = host.Commands.AdmitSend(new CodeAlta.Orchestration.Runtime.OwnedTextSendRequest("workflow-save:" + Guid.NewGuid().ToString("N"), sessionId, text),
-                CancellationToken.None);
-            if (admission.Kind is CodeAlta.Orchestration.Runtime.OwnedSessionCommandAdmissionKind.Accepted or CodeAlta.Orchestration.Runtime.OwnedSessionCommandAdmissionKind.Replay)
-                return null;
-            if (admission.Kind is not CodeAlta.Orchestration.Runtime.OwnedSessionCommandAdmissionKind.Busy)
-                return $"The prompt was not accepted ({admission.Kind.ToString().ToLowerInvariant()}).";
-            var queued = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
-                caller: AltaCallerIdentity.Host, cancellationToken: token).ConfigureAwait(false);
-            return queued.ExitCode == 0 ? null : FirstLine(queued.Stderr.Length > 0 ? queued.Stderr : queued.Stdout);
-        }, epoch, (project, token) => host.RuntimeService.GetSpaceFilterAsync(spaceView.ShownSpaceId, project, token))
-        {
-            // The tab of a run reads the journal of its session once for both its workflow records and its nested tool calls.
-            ReadHistory = async (sessionId, token) =>
-                await host.RuntimeService.TryGetResumableSessionAsync(sessionId, token).ConfigureAwait(false) is { } session
-                    ? await host.RuntimeService.TryReadStoredHistoryAsync(session, token).ConfigureAwait(false)
-                    : null,
-        });
+        builder.AddReviewsService(DesktopWorkServices.Reviews(host, state.ReviewService, altaCommands, workItems, sessionStarter, epoch));
+        builder.AddWorkflowsService(DesktopWorkServices.Workflows(host, altaCommands, sessionStarter, epoch, () => spaceView.ShownSpaceId));
         // The local search: the queries of the search window and of the Search canvas, in the space the window shows.
-        builder.AddLocalSearchService(new LocalSearchService(search,
-            async (spaceId, token) => await host.RuntimeService.GetSpaceFilterAsync(spaceId, null, token).ConfigureAwait(false),
-            async (spaceId, token) => (await host.ProjectCatalog.LoadAsync(token).ConfigureAwait(false))
-                .Where(project => project.Spaces.Contains(spaceId, StringComparer.Ordinal)).Select(static project => project.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            new CodeAlta.Catalog.Bookmarks.SessionJournalBookmarks(host.SessionViewCatalog.JournalStore.CreateSessionStore()), epoch));
+        builder.AddLocalSearchService(DesktopWorkServices.Search(host, search, epoch));
         builder.AddBookmarksService(new BookmarksService(state.Bookmarks,
             BookmarksService.Sessions(host.WorkspaceReads), epoch, host.RetentionProtection));
         // The trackers are the ones of the plugins that are active when the page asks: the Git plugin for the
@@ -2127,7 +2060,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
                 caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
-            return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
+            return sent.ExitCode == 0 ? null : DesktopWorkServices.FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
         }, artifactContexts, windows)
         {
             Projects = host.ProjectCatalog,
@@ -2383,7 +2316,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     }
 
     // The folder a session works in: its git worktree while that folder is there, the folder of its project otherwise.
-    private static async ValueTask<string?> SessionFolderAsync(CodeAltaHost host, string sessionId, CancellationToken cancellationToken)
+    internal static async ValueTask<string?> SessionFolderAsync(CodeAltaHost host, string sessionId, CancellationToken cancellationToken)
         => (await host.WorkspaceReads.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false)).Sessions
             .FirstOrDefault(session => string.Equals(session.SessionId, sessionId, StringComparison.Ordinal)) is { } session
             ? !string.IsNullOrWhiteSpace(session.WorktreePath) && Directory.Exists(session.WorktreePath) ? session.WorktreePath : session.WorkspacePath

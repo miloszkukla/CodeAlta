@@ -1,12 +1,37 @@
 using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.LiveTool;
+using CodeAlta.Orchestration.Hosting;
 
 namespace CodeAlta.Desktop;
 
 /// <summary>Dependencies injected into <see cref="DesktopDeepLinkCoordinator"/> for testability.</summary>
 internal sealed class DesktopDeepLinkHost
 {
+    internal static DesktopDeepLinkHost Create(CodeAltaHost host, AltaCommandDispatcher altaCommands,
+        Func<bool> enabled, Func<string?> blockedBy) =>
+        new DesktopDeepLinkHost
+        {
+            IsEnabled = enabled,
+            PolicyBlockedBy = blockedBy,
+            LoadProjects = host.ProjectCatalog.LoadAsync,
+            LoadSpaces = host.SpaceCatalog.LoadAsync,
+            ProjectLastUsedUtc = async token =>
+            {
+                var snapshot = await host.WorkspaceReads.ReadSnapshotAsync(token).ConfigureAwait(false);
+                var latest = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+                foreach (var session in snapshot.Sessions)
+                {
+                    var recordedProjectId = snapshot.SessionHeaders.TryGetValue(session.SessionId, out var header) ? header.ProjectRef : null;
+                    if (ProjectCatalog.ResolveSessionProject(recordedProjectId, session.WorkspacePath, snapshot.Projects) is not { } owner) continue;
+                    if (!latest.TryGetValue(owner.Id, out var current) || session.UpdatedAt > current) latest[owner.Id] = session.UpdatedAt;
+                }
+                return latest;
+            },
+            ReadRepositoryKey = CodeAlta.Catalog.SessionMoves.RepositoryKey.ReadAsync,
+            InvokeAlta = async arguments => await altaCommands.InvokeAsync(arguments).ConfigureAwait(false),
+        };
+
     public required Func<bool> IsEnabled { get; init; }
     public required Func<string?> PolicyBlockedBy { get; init; }
     public required Func<CancellationToken, Task<IReadOnlyList<ProjectDescriptor>>> LoadProjects { get; init; }
