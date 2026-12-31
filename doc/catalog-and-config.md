@@ -83,6 +83,18 @@ to preserve byte offsets. Each append currently rewrites the journal. Binary dat
 attachment on its owning document and is checked against its length and SHA-256 on read. Other
 collections include `CodeAltaProfileItems`, `CodeAltaProjects`, `CodeAltaArtifacts` and `CodeAltaAttachments`.
 
+`CodeAltaProtected` holds encrypted values. `CODEALTA_RAVENDB_KEY_FILE` supplies the 32-byte root
+key from outside the database. The provider uses AES-256-GCM with a new nonce on each write and
+binds the ciphertext to the scoped document ID. A marker authenticates the key at startup. Protected
+content is opaque to RQL. The metadata, other collections and any historical versions retained by the
+server still require access controls.
+
+`CodeAltaLocks` stores instance and writer ownership and session leases. Use a single write endpoint
+for conditional writes. `CodeAltaLogs` retains up to 8,192 batches per log. `CodeAltaPackages` holds
+verified downloads as 4 MiB attachments and a completion record. Configure revision retention
+separately for these collections. The provider can also place native worktrees and browser profiles
+under a private, scope-specific directory below `CODEALTA_RAVENDB_NATIVE_ROOT`.
+
 Do not edit linked records or transaction heads independently in Studio. Keep consistent backups.
 The previous experimental schema-and-row projection requires a separate migration before reuse.
 Integration tests use a disposable loopback database when `CODEALTA_TEST_RAVENDB_URL` and

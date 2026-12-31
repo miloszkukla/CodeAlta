@@ -238,16 +238,61 @@ Plugins that only support SQLite require an update to use the document API. Leav
 or choose `FileSystem` to use local storage. Switching providers leaves the other provider's data in place. If RavenDB is unavailable,
 CodeAlta reports a storage error. There is no background copy or offline fallback.
 
-Settings, catalogs, journals, managed attachments, artifacts and application database records live in
-RavenDB. Machine-specific state such as credentials, encryption keys, device authorizations, owner update
-and telemetry overrides, process locks, browser profiles, caches, installed tools and logs stays local.
-Keep a server's local keys with its deployment. Use one active writer per profile. OS locks only
-coordinate processes on the same machine. When moving a profile, keep the same operating system and
-profile path where possible. Windows and Unix handle case differently, and existing session records
-can contain absolute paths to prompt attachments.
+Settings, catalogs, journals, managed attachments, artifacts, application database records, shared
+locks and application logs live in RavenDB. Keep the operating system and paths consistent when
+moving a profile. Windows and Unix handle case differently and existing sessions can reference
+attachments by absolute path.
+
+### Protect credentials and keys
+
+For a **new profile or server**, set `CODEALTA_RAVENDB_KEY_FILE` to an absolute path containing
+**32 random bytes**. Mount it from a secret manager or generate it once in a private directory
+outside your projects and profile. On Unix, for example, the following creates a new file and
+refuses to overwrite an existing one.
+
+```sh
+export CODEALTA_RAVENDB_KEY_FILE="$HOME/.codealta-ravendb.key"
+(umask 077 && set -C && openssl rand 32 > "$CODEALTA_RAVENDB_KEY_FILE")
+```
+
+All processes using the same protected namespace need the same key. Keep a separate backup of it.
+CodeAlta encrypts its managed credentials, secret-store keys, device identity and pairing information,
+server setup code, data protection key ring and generated TLS certificate before sending them to
+RavenDB. The key stays outside the database. A missing or wrong key blocks opening a protected
+namespace. Losing it also prevents recovery from database backups. Use separate profiles for devices
+that should have different identities.
+
+Without this setting, a new deployment uses local protection for those items. Enabling it starts a
+separate protected store. It does **not** import existing keys or sign-ins. Keep an existing server's key
+ring with its data. Plan a migration before enabling the setting on an existing server, or previously
+sealed data can become unreadable. The setting does not encrypt ordinary documents such as journals,
+settings or logs. Paths, timestamps and lengths remain visible. Restrict database and backup access.
+
+### Native tools and coordination
+
+- Set `CODEALTA_RAVENDB_NATIVE_ROOT` to an absolute directory on a private volume to place default
+  managed Git worktrees and persistent browser profiles there. CodeAlta separates profiles by namespace.
+  This setting leaves existing directories untouched. A project-specific or explicitly chosen worktree
+  directory still takes precedence.
+- CodeAlta keeps the names of managed browser profiles in RavenDB. The browser owns its cookies,
+  local databases and sign-ins on the volume. Seeing a profile name on a second machine does not
+  sign you in. Never run two browsers against the same directory.
+- Downloads under the profile with a pinned SHA-256 digest are stored in chunks in RavenDB. On
+  installation CodeAlta verifies the full release digest before using a restored package. Installed
+  executables, third-party tools and their own credentials still use native paths.
+- Use one RavenDB write endpoint for all clients. Instance, writer and session locks use conditional
+  document operations. Local process discovery and native lock handles still use the OS. A crashed
+  writer's lock may be reclaimed on the same host if its temporary proof can be verified. If the
+  proof is gone, verify that the process cannot resume before removing its specific stale document
+  from `CodeAltaLocks`. Never delete a lock solely because it is old.
+- Application logs use a bounded sequence of batches per log. A disconnected logging sink can lose
+  batches. OS service logs, external tool logs, update staging, diagnostic traces, caches, machine
+  settings and process discovery files remain local.
+
+### Session history and recovery
 
 To keep history, enable **Revisions** for the relevant collections in RavenDB Studio and choose retention
-limits. Revisions can retain deleted content and attachment bytes. Updating a binary item can create
+limits. Exclude high-churn lock and log collections from long retention. Revisions can retain deleted content and attachment bytes. Updating a binary item can create
 multiple revisions in one save. Keep enough history for those intermediate versions. For recovery, pick a
 revision where the `content` attachment matches the document's length and SHA-256, or download the
 historical attachment separately. For a full recovery, restore related documents and their transaction heads
