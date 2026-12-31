@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Native;
@@ -16,7 +17,8 @@ internal sealed partial class NativeSessions
         int limit = 100)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        var requests = new NativeRequests(host, sessionId);
+        var local = new LocalSessionHost(host);
+        var requests = new NativeRequests(local, sessionId);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using var updates = host.RuntimeService.Display.ObserveSessionAsync(sessionId, lifetime.Token).GetAsyncEnumerator();
 
@@ -72,7 +74,7 @@ internal sealed partial class NativeSessions
                 {
                     try
                     {
-                        history = await history.UpdateAsync(host.WorkspaceReads, sessionId, limit, token).ConfigureAwait(false);
+                        history = await history.UpdateAsync(local, sessionId, limit, token).ConfigureAwait(false);
                         refresh = false;
                     }
                     catch (AgentSessionHistoryException ex) when (ex.Code == "history_changed")
@@ -105,7 +107,7 @@ internal sealed class NativeHistory
 
     internal bool HasEarlier { get; private set; }
 
-    internal async Task<NativeHistory> UpdateAsync(OwnedSessionWorkspace reads, string sessionId, int limit, CancellationToken token)
+    internal async Task<NativeHistory> UpdateAsync(ISessionHost reads, string sessionId, int limit, CancellationToken token)
     {
         var tail = await reads.ReadTimelineTailAsync(sessionId, _stamp, token).ConfigureAwait(false);
         if (tail.Page is not { } page) return this;

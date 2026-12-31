@@ -1,0 +1,100 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CodeAlta.Desktop.Native.SessionActionsWindow" x:ClassModifier="internal"
+        Title="Session controls · CodeAlta" Icon="/Assets/alta.png"
+        Width="705" Height="610" MinWidth="575" MinHeight="460"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Window.Styles>
+    <Style Selector="ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+  </Window.Styles>
+  <Grid RowDefinitions="Auto,*,Auto" Margin="20,18" RowSpacing="12">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+      <StackPanel Spacing="4">
+        <TextBlock x:Name="SessionTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock x:Name="StateLabel" Classes="muted" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+      <Button x:Name="Refresh" Grid.Column="1" VerticalAlignment="Center" Click="RefreshClick" Content="Refresh" />
+    </Grid>
+    <TabControl Grid.Row="1" x:Name="Pages">
+      <TabItem Header="Next prompt">
+        <ScrollViewer>
+          <StackPanel Margin="2,6,12,8" Spacing="9">
+            <TextBlock Text="Agent" />
+            <ComboBox x:Name="AgentPicker" AutomationProperties.Name="Agent" />
+            <TextBlock Text="Model" />
+            <ComboBox x:Name="ModelPicker" AutomationProperties.Name="Model" SelectionChanged="ModelChanged" />
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="7">
+              <TextBlock Text="Reasoning effort" />
+              <TextBlock Grid.Column="1" Text="Permission mode" />
+              <ComboBox Grid.Row="1" x:Name="EffortPicker" AutomationProperties.Name="Reasoning effort" />
+              <ComboBox Grid.Row="1" Grid.Column="1" x:Name="PermissionPicker" AutomationProperties.Name="Permission mode" />
+            </Grid>
+            <TextBlock Classes="muted" TextWrapping="Wrap" Text="These choices apply when you send the next prompt. Queued prompts keep the running session's settings." />
+            <TextBlock x:Name="ChoiceHint" Foreground="#F6C67A" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Classes="accent" x:Name="Apply" Click="ApplyClick" Content="Use for next prompt" />
+              <Button x:Name="Reset" Click="ResetClick" Content="Clear pending choices" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem x:Name="QueuePage" Header="Queue">
+        <ScrollViewer>
+          <StackPanel Spacing="10" Margin="2,6,12,8">
+            <StackPanel x:Name="Steering" Spacing="7">
+              <TextBlock Text="STEER THIS TURN" Classes="label" />
+              <TextBox x:Name="Instruction" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="76"
+                       MaxHeight="160" MaxLength="32768" PlaceholderText="Add guidance to the running turn…" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="Steer" Content="Send guidance" Click="SteerClick" Classes="accent" />
+                <Button x:Name="Withdraw" Content="Withdraw last guidance" Click="WithdrawClick" IsVisible="False" />
+              </StackPanel>
+            </StackPanel>
+            <TextBlock Text="QUEUED PROMPTS" Classes="label" Margin="0,6,0,0" />
+            <StackPanel x:Name="QueueItems" Spacing="7" />
+            <TextBlock Text="BACKGROUND TASKS" Classes="label" Margin="0,8,0,0" />
+            <StackPanel x:Name="BackgroundItems" Spacing="7" />
+            <Button Content="Stop child sessions" Click="StopChildrenClick" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Usage">
+        <ScrollViewer>
+          <StackPanel Margin="2,6,12,8" Spacing="10">
+            <Border Classes="panel" Padding="14">
+              <StackPanel Spacing="8">
+                <TextBlock Text="CONTEXT WINDOW" Classes="label" />
+                <TextBlock x:Name="ContextLabel" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <ProgressBar x:Name="Meter" Minimum="0" Maximum="100" Height="5" IsVisible="False" />
+                <TextBlock Text="Compaction summarizes earlier context for the model. The saved transcript stays available." Classes="muted" TextWrapping="Wrap" />
+                <Button x:Name="Compact" Click="CompactClick" Content="Compact context" />
+              </StackPanel>
+            </Border>
+            <SelectableTextBlock x:Name="Usage" TextWrapping="Wrap" LineHeight="21" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Options">
+        <ScrollViewer>
+          <StackPanel Margin="2,6,12,8" Spacing="9" x:Name="Options">
+            <TextBlock Text="SESSION SETTINGS" Classes="label" />
+            <CheckBox x:Name="AllowChildren" Content="Allow child sessions" />
+            <CheckBox x:Name="PrivateSession" Content="Use private mode" />
+            <CheckBox x:Name="FastMode" Content="Fast mode · mixed follows model settings" IsThreeState="True" />
+            <TextBlock Text="Context size in tokens" />
+            <ComboBox x:Name="ContextSizes" AutomationProperties.Name="Context size" />
+            <TextBlock Text="Options are saved directly to this session. Provider support varies by model." Classes="muted" TextWrapping="Wrap" />
+            <Button Classes="accent" Click="SaveOptionsClick" Content="Save session options" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+      <TextBlock x:Name="Notice" TextWrapping="Wrap" Foreground="#F6C67A" VerticalAlignment="Center" MaxHeight="68" />
+      <Button Grid.Column="1" Content="Done" IsCancel="True" Click="CloseClick" VerticalAlignment="Center" />
+    </Grid>
+  </Grid>
+</Window>

@@ -59,7 +59,9 @@ public sealed class NativeSessionsTests
             var app = new NativeSessions(host);
             var folder = root.CreateSubdirectory("other").FullName;
             var project = await app.OpenProjectAsync(folder, token);
-            Assert.AreEqual(project, await app.OpenProjectAsync(folder, token));
+            var reopenedProject = await app.OpenProjectAsync(folder, token);
+            CollectionAssert.AreEqual(project.Spaces.ToArray(), reopenedProject.Spaces.ToArray());
+            Assert.AreEqual(project, reopenedProject with { Spaces = project.Spaces });
             CollectionAssert.AreEqual(new[] { "small", "large" }, (await app.ModelsAsync("gated", token)).ToArray());
             var session = await app.CreateAsync(project.Id, "gated", token);
             Assert.AreEqual("small", session.Model);

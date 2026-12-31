@@ -1,0 +1,154 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:n="using:CodeAlta.Desktop.Native"
+        x:Class="CodeAlta.Desktop.Native.RemoteWindow" x:ClassModifier="internal"
+        Title="Machines · CodeAlta" Icon="/Assets/alta.png"
+        Width="1060" Height="740" MinWidth="830" MinHeight="620" WindowStartupLocation="CenterOwner">
+  <Window.Resources>
+    <DataTemplate x:Key="Row" x:DataType="n:RemoteRow">
+      <StackPanel Spacing="3">
+        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock Classes="muted" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+    </DataTemplate>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="10,8" />
+    </Style>
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+  </Window.Styles>
+  <Grid RowDefinitions="*,Auto" Margin="16,6,16,12">
+    <TabControl x:Name="Sections" IsEnabled="False">
+      <TabItem Header="Machines">
+        <Grid ColumnDefinitions="268,*" ColumnSpacing="16" Margin="0,10,0,0">
+          <Border Classes="panel" Padding="10">
+            <Grid x:Name="Navigation" RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10">
+              <TextBlock Classes="label" Text="MACHINES" Margin="7,5"/>
+              <ListBox Grid.Row="1" x:Name="Machines" AutomationProperties.Name="Machines" MaxHeight="166"
+                       ItemTemplate="{StaticResource Row}" SelectionChanged="ChooseMachine" />
+              <TextBlock Grid.Row="2" x:Name="Empty" Classes="muted" Text="Use Pair a machine to connect another computer." TextWrapping="Wrap" Margin="6"/>
+              <TextBlock Grid.Row="3" Classes="label" Text="SESSIONS" Margin="7,5"/>
+              <ComboBox Grid.Row="4" x:Name="Projects" AutomationProperties.Name="Project" SelectionChanged="ChooseProject"/>
+              <ListBox Grid.Row="5" x:Name="Sessions" AutomationProperties.Name="Remote sessions"
+                       ItemTemplate="{StaticResource Row}" SelectionChanged="ChooseSession"/>
+              <Button Grid.Row="6" Content="New session" x:Name="NewSession" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center" Click="NewClick"/>
+            </Grid>
+          </Border>
+          <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <StackPanel Spacing="5" VerticalAlignment="Center">
+                <TextBlock x:Name="Heading" Text="Remote sessions" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="MachineInfo" Classes="muted" TextWrapping="Wrap"/>
+              </StackPanel>
+              <Button Grid.Column="1" x:Name="Forget" Classes="flat" Content="Forget machine" Click="ForgetClick" VerticalAlignment="Center"/>
+            </Grid>
+            <ScrollViewer Grid.Row="1" x:Name="History">
+              <StackPanel Spacing="12">
+                <Button x:Name="Earlier" Content="Load earlier messages" Click="EarlierClick" IsVisible="False"/>
+                <StackPanel x:Name="Messages" Spacing="10"/>
+              </StackPanel>
+            </ScrollViewer>
+            <Border Grid.Row="2" x:Name="Review" Classes="panel" IsVisible="False" Padding="12">
+              <ScrollViewer MaxHeight="205">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="RequestTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                  <SelectableTextBlock x:Name="RequestDetail" FontFamily="{StaticResource CodeFont}" TextWrapping="Wrap"/>
+                  <TextBox x:Name="Answer" AutomationProperties.Name="Your answer" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90"/>
+                  <WrapPanel x:Name="Answers"/>
+                </StackPanel>
+              </ScrollViewer>
+            </Border>
+            <Border Grid.Row="3" Classes="panel" Padding="12" x:Name="Composer">
+              <StackPanel Spacing="9">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="10" x:Name="DraftChoices">
+                  <ComboBox x:Name="Provider" PlaceholderText="Provider" AutomationProperties.Name="Remote provider" SelectionChanged="ChooseProvider"/>
+                  <ComboBox Grid.Column="1" x:Name="Model" PlaceholderText="Default model" AutomationProperties.Name="Remote model"/>
+                </Grid>
+                <TextBlock x:Name="Destination" Classes="muted" TextWrapping="Wrap"/>
+                <TextBox x:Name="Prompt" PlaceholderText="Send a prompt to this machine…" AutomationProperties.Name="Remote prompt"
+                         AcceptsReturn="True" TextWrapping="Wrap" MaxLength="32768" MinHeight="60" MaxHeight="126"/>
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                  <Button x:Name="Attach" Content="Attach" Click="AttachClick"/>
+                  <TextBlock Grid.Column="1" x:Name="Files" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Classes="muted"/>
+                  <Button Grid.Column="2" x:Name="ClearDraft" Content="Clear" Click="ClearClick" Classes="flat"/>
+                  <Button Grid.Column="3" x:Name="Stop" Content="Stop" Click="StopClick" IsVisible="False"/>
+                  <Button Grid.Column="4" x:Name="Send" Classes="accent" Content="Send" Click="SendClick"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Grid>
+      </TabItem>
+      <TabItem Header="Pair a machine">
+        <ScrollViewer>
+          <StackPanel x:Name="Pairing" MaxWidth="640" Margin="20,38" Spacing="16">
+            <TextBlock Text="Connect another computer" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="On the other computer, create a pairing link under This computer. Paste it below to check the destination before connecting." TextWrapping="Wrap" Classes="muted"/>
+            <TextBox x:Name="PairLink" PasswordChar="●" PlaceholderText="codealta-pair://…" AutomationProperties.Name="Pairing link" MaxLength="4096"/>
+            <Button Content="Check link" Click="PreviewClick"/>
+            <Border x:Name="Preview" IsVisible="False" Classes="panel" Padding="16">
+              <StackPanel Spacing="12">
+                <TextBlock x:Name="Partner" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock x:Name="Address" TextWrapping="Wrap" Classes="muted"/>
+                <TextBlock Text="Check that these words match the words on the other computer." TextWrapping="Wrap"/>
+                <SelectableTextBlock x:Name="Words" FontSize="16" FontFamily="{StaticResource CodeFont}" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap"/>
+                <CheckBox x:Name="BothWays" Content="Also let this machine reach this computer and turn on listening"/>
+                <Button Content="Words match · Pair" Classes="accent" Click="PairClick"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="This computer">
+        <ScrollViewer>
+          <StackPanel x:Name="LocalControls" MaxWidth="690" Margin="20,30" Spacing="16">
+            <TextBlock Text="This computer" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="Listening allows paired devices to reach this computer. Keep pairing links private. Anyone with an unused link can pair until it expires." TextWrapping="Wrap"/>
+            <Border Classes="panel" Padding="16">
+              <StackPanel Spacing="12">
+                <TextBlock x:Name="LocalInfo" TextWrapping="Wrap" Classes="muted"/>
+                <WrapPanel>
+                  <Button x:Name="VisibilityAction" Click="VisibilityClick" Margin="0,0,8,6"/>
+                  <Button x:Name="MakeLink" Content="Create pairing link" Click="MakeLinkClick" Margin="0,0,8,6"/>
+                  <Button x:Name="Reciprocal" Click="ReciprocalClick" Margin="0,0,8,6"/>
+                </WrapPanel>
+                <StackPanel x:Name="LinkPanel" IsVisible="False" Spacing="8">
+                  <TextBlock x:Name="LinkInfo" TextWrapping="Wrap"/>
+                  <Button Content="Copy private link" Click="CopyClick"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <TextBlock Classes="label" Text="PAIRED DEVICES"/>
+            <StackPanel x:Name="Devices" Spacing="12"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Servers">
+        <ScrollViewer>
+          <StackPanel x:Name="ServerControls" MaxWidth="690" Margin="20,30" Spacing="16">
+            <TextBlock Text="CodeAlta Servers" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="Use the address and enrollment token from your organization. A controller may need to approve this device." TextWrapping="Wrap" Classes="muted"/>
+            <TextBox x:Name="ServerUrl" PlaceholderText="https://server.example.com" AutomationProperties.Name="Server address" MaxLength="2048"/>
+            <TextBox x:Name="Enrollment" PasswordChar="●" PlaceholderText="Enrollment token" AutomationProperties.Name="Enrollment token" MaxLength="2048"/>
+            <Button Content="Join server" Click="JoinClick"/>
+            <TextBlock x:Name="ServerIdentity" TextWrapping="Wrap" Classes="muted"/>
+            <StackPanel x:Name="Servers" Spacing="12"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" Margin="4,12,4,0">
+      <TextBlock x:Name="Notice" Text="Connecting to configured machines…" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center"/>
+      <Button Grid.Column="1" Content="Refresh" Click="RefreshClick"/>
+      <Button Grid.Column="2" Content="Close" Click="DoneClick"/>
+    </Grid>
+  </Grid>
+</Window>

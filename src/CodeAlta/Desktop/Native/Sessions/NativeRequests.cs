@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.LiveTool;
-using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Native;
@@ -11,25 +11,23 @@ internal sealed record NativeRequest(string Title, string Detail, IReadOnlyList<
     Func<string?, CancellationToken, Task> RespondAsync);
 
 /// <summary>Shows one interaction at a time. Decisions always carry the exact runtime handle captured when shown.</summary>
-internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
+internal sealed class NativeRequests(ISessionHost host, string sessionId)
 {
     private object? _handle;
     private NativeRequest? _current;
 
     internal async Task<NativeRequest?> ReadAsync(CancellationToken token)
     {
-        var permissions = host.RuntimeService.Permissions;
-        var commands = await permissions.ListOwnedCommandsAsync(sessionId, token).ConfigureAwait(false);
+        var commands = await host.ListPermissionsAsync(sessionId, token).ConfigureAwait(false);
         if (commands.Entries.FirstOrDefault() is { } command)
-            return Current(command.Handle, () => Permission(command, permissions));
+            return Current(command.Handle, () => Permission(command, host));
 
-        var inputs = await permissions.ListOwnedUserInputsAsync(sessionId, token).ConfigureAwait(false);
+        var inputs = await host.ListUserInputsAsync(sessionId, token).ConfigureAwait(false);
         if (inputs.Entries.FirstOrDefault() is { } input)
-            return Current(input.Handle, () => UserInput(input, permissions, []));
+            return Current(input.Handle, () => UserInput(input, host, []));
 
-        var asks = host.Commands.Asks;
-        if (asks.Enabled && asks.List(sessionId).Head is { State: "pending" } ask)
-            return Current(ask.Handle, () => Question(ask, asks, []));
+        if (host.AsksEnabled && host.ListAsks(sessionId).Head is { State: "pending" } ask)
+            return Current(ask.Handle, () => Question(ask, host, []));
         _handle = null;
         return _current = null;
     }
@@ -68,7 +66,7 @@ internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
         return field.ToString();
     }
 
-    internal static NativeRequest Permission(SessionOwnedPermissionSnapshot command, SessionPermissionService permissions)
+    internal static NativeRequest Permission(SessionOwnedPermissionSnapshot command, ISessionHost permissions)
     {
         var item = command.Request;
         var detail = Lines(item.OutsideSandbox ? "This command will run outside the sandbox." : null,
@@ -91,12 +89,12 @@ internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
                     "Deny" => AgentPermissionDecisionKind.Deny,
                     _ => AgentPermissionDecisionKind.Cancel,
                 };
-                Check(await permissions.ResolveOwnedCommandAsync(command.Handle, decision, token).ConfigureAwait(false));
+                Check(await permissions.ResolvePermissionAsync(command.Handle, decision, null, token).ConfigureAwait(false));
             });
     }
 
     // Multiple answers belong to one form. No partial submission can reach a provider.
-    private NativeRequest UserInput(SessionOwnedUserInputSnapshot input, SessionPermissionService service,
+    private NativeRequest UserInput(SessionOwnedUserInputSnapshot input, ISessionHost service,
         IReadOnlyList<SessionOwnedUserInputAnswer> previous)
     {
         var prompt = input.Form.Prompts[previous.Count];
@@ -108,7 +106,7 @@ internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
             {
                 if (answer is null)
                 {
-                    Check(await service.CancelOwnedUserInputAsync(input.Handle, token).ConfigureAwait(false));
+                    Check(await service.CancelUserInputAsync(input.Handle, token).ConfigureAwait(false));
                     return;
                 }
                 if (!OwnedUserInputValidation.Text(answer, 2048) || (!prompt.AllowFreeform && !options.Any(o => o.Label == answer)))
@@ -119,11 +117,11 @@ internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
                     Check(ReferenceEquals(Interlocked.CompareExchange(ref _current, UserInput(input, service, answers), shown), shown));
                     return;
                 }
-                Check(await service.ResolveOwnedUserInputAsync(input.Handle, answers, token).ConfigureAwait(false));
+                Check(await service.ResolveUserInputAsync(input.Handle, answers, token).ConfigureAwait(false));
             });
     }
 
-    private NativeRequest Question(OwnedAskHead ask, OwnedSessionAskService service, IReadOnlyList<AltaAskAnswer> previous)
+    private NativeRequest Question(OwnedAskHead ask, ISessionHost service, IReadOnlyList<AltaAskAnswer> previous)
     {
         var index = previous.Count;
         var questions = ask.Request.Questions;
@@ -143,7 +141,7 @@ internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
             {
                 if (answer is null)
                 {
-                    var cancelled = await service.CancelAsync(new(Guid.NewGuid(), ask.Handle, []), token).ConfigureAwait(false);
+                    var cancelled = await service.CancelAskAsync(new(Guid.NewGuid(), ask.Handle, []), token).ConfigureAwait(false);
                     Check(cancelled.Status == "cancelled");
                     return;
                 }
@@ -157,7 +155,7 @@ internal sealed class NativeRequests(CodeAltaHost host, string sessionId)
                         return;
                     }
                 }
-                var result = await service.AnswerAsync(new(Guid.NewGuid(), ask.Handle, answers, review is null ? null : answer), token)
+                var result = await service.AnswerAskAsync(new(Guid.NewGuid(), ask.Handle, answers, review is null ? null : answer), token)
                     .ConfigureAwait(false);
                 Check(result.Status == "admitted");
             });

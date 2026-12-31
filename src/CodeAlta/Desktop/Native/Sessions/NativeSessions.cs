@@ -10,15 +10,24 @@ namespace CodeAlta.Desktop.Native;
 internal sealed record NativeProject(string Id, string Name, string Folder)
 {
     internal string? SpaceId { get; init; }
+    internal IReadOnlyList<string> Spaces { get; init; } = [];
 }
 internal sealed record NativeSession(string Id, string Title, string? ProjectId, string ProviderKey, string? Model, DateTimeOffset UpdatedAt)
 {
+    internal IReadOnlyList<string> Spaces { get; init; } = [];
     internal string? WorkingDirectory { get; init; }
 }
 
 internal sealed record NativeProvider(string Key, string Name, IReadOnlyList<string> Models, string? DefaultModel = null);
 internal sealed record NativeWorkspace(IReadOnlyList<NativeProject> Projects, IReadOnlyList<NativeSession> Sessions,
-    IReadOnlyList<NativeProvider> Providers, string? DefaultProviderKey);
+    IReadOnlyList<NativeProvider> Providers, string? DefaultProviderKey)
+{
+    internal NativeWorkspace InSpace(string? id) => id is null ? this : this with
+    {
+        Projects = Projects.Where(p => p.Spaces.Contains(id)).ToArray(),
+        Sessions = Sessions.Where(s => s.Spaces.Contains(id)).ToArray(),
+    };
+}
 
 /// <summary>One desktop window's view of the local host. All writes go through the catalog or the session owner.</summary>
 internal sealed partial class NativeSessions(CodeAltaHost host)
@@ -32,6 +41,7 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
         var data = await host.WorkspaceReads.ReadSnapshotAsync(token).ConfigureAwait(false);
         var (projects, sessions) = WorkspaceService.WithExistingFolders(data.Projects, data.Sessions, Directory.Exists);
         var byId = projects.Where(p => !p.Archived).ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var spaces = await host.SpaceCatalog.LoadAsync(token).ConfigureAwait(false);
         var rows = new List<NativeSession>();
         foreach (var session in sessions.OrderByDescending(s => s.UpdatedAt))
         {
@@ -44,12 +54,12 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
                 session.ProviderKey ?? session.ViewState?.ProviderKey ?? string.Empty,
                 session.ModelId ?? session.ViewState?.ModelId, session.UpdatedAt)
             {
+                Spaces = SpaceCatalog.SessionSpaces(session.SpaceId, project, spaces),
                 WorkingDirectory = session.WorktreePath ?? project?.ProjectPath,
             });
         }
 
         // Probing one provider must never block the project list or a session of another provider.
-        var spaces = await host.SpaceCatalog.LoadAsync(token).ConfigureAwait(false);
         var providers = host.ModelProviderRegistry.ListProviders();
         var states = host.ModelProviderInitializationService.CurrentStates.ToDictionary(s => s.ProviderId);
         return new([.. byId.Values.OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).Select(p => Project(p, spaces))], rows,
@@ -58,17 +68,21 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
             _defaultProvider.Of(providers)?.ProviderId.Value);
     }
 
-    internal (IReadOnlyList<NativeProvider> Providers, string? DefaultProviderKey) ForDraft(NativeWorkspace workspace, NativeProject? project)
+    internal (IReadOnlyList<NativeProvider> Providers, string? DefaultProviderKey) ForDraft(NativeWorkspace workspace, NativeProject? project, string? spaceId = null)
     {
         // A tab can outlive a change of space. Use the same assignment as a fresh draft would use.
         if (project is not null) project = workspace.Projects.FirstOrDefault(p => p.Id == project.Id) ?? project;
-        var enabled = _defaultProvider.InSpace(host.ModelProviderRegistry.ListProviders(), project?.SpaceId);
+        var enabled = _defaultProvider.InSpace(host.ModelProviderRegistry.ListProviders(), spaceId ?? project?.SpaceId);
         var keys = enabled.Select(p => p.ProviderId.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return ([.. workspace.Providers.Where(p => keys.Contains(p.Key))], _defaultProvider.Of(enabled, project?.Folder)?.ProviderId.Value);
     }
 
     private static NativeProject Project(ProjectDescriptor project, IReadOnlyList<SpaceDescriptor> spaces)
-        => new(project.Id, project.DisplayName, project.ProjectPath) { SpaceId = SpaceCatalog.ResolveSessionSpace(null, project, spaces) };
+        => new(project.Id, project.DisplayName, project.ProjectPath)
+        {
+            SpaceId = SpaceCatalog.ResolveSessionSpace(null, project, spaces),
+            Spaces = [SpaceDescriptor.DefaultId, .. project.Spaces],
+        };
 
     internal async Task<NativeProject> OpenProjectAsync(string folder, CancellationToken token)
     {
@@ -99,13 +113,15 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
         return Models(provider, models);
     }
 
-    internal async Task<NativeSession> CreateAsync(string? projectId, string providerKey, CancellationToken token)
+    internal async Task<NativeSession> CreateAsync(string? projectId, string providerKey, CancellationToken token, string? spaceId = null)
     {
         var project = projectId is null ? null : await host.ProjectCatalog.GetByIdAsync(projectId, token).ConfigureAwait(false);
         if (projectId is not null && (project is null || project.Archived || !Directory.Exists(project.ProjectPath)))
             throw new InvalidOperationException("The selected project is no longer available.");
         var provider = Provider(providerKey);
-        var space = await host.SpaceCatalog.ResolveSessionSpaceAsync(null, projectId, token).ConfigureAwait(false);
+        var space = await host.SpaceCatalog.ResolveSessionSpaceAsync(spaceId, projectId, token).ConfigureAwait(false);
+        if (spaceId is not null && (space.Id != spaceId || (project is not null && spaceId != SpaceDescriptor.DefaultId && !project.Spaces.Contains(spaceId))))
+            throw new InvalidOperationException("The selected space changed. Reopen this project in its new space.");
         if (!host.RuntimeService.IsProviderInSpace(providerKey, space.Id))
             throw new InvalidOperationException("This provider isn't enabled in the project's space.");
         token.ThrowIfCancellationRequested();
@@ -114,7 +130,7 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
             session.ModelId ?? provider.DefaultModelId, session.UpdatedAt) { WorkingDirectory = project?.ProjectPath };
     }
 
-    private async Task<SessionViewDescriptor> GetSessionAsync(string sessionId, CancellationToken token)
+    internal async Task<SessionViewDescriptor> GetSessionAsync(string sessionId, CancellationToken token)
         => await host.RuntimeService.TryGetActiveSessionDescriptorAsync(sessionId, token).ConfigureAwait(false)
             ?? await host.RuntimeService.TryGetResumableSessionAsync(sessionId, token).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The selected session is no longer available.");
@@ -135,10 +151,16 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
     }
 
     internal async Task<OwnedSessionCommandReceipt?> SendAsync(string sessionId, string text, string? model, CancellationToken token,
-        IReadOnlyList<string>? attachments = null)
+        IReadOnlyList<string>? attachments = null, OwnedSessionSelection? prepared = null)
     {
         var session = await GetSessionAsync(sessionId, token).ConfigureAwait(false);
-        var check = await host.Commands.CheckSelectionAsync(sessionId, model, null, null, null, token).ConfigureAwait(false);
+        if (prepared is not null && prepared.ProviderKey != session.ResolvedProviderKey)
+            throw new InvalidOperationException("The session provider changed. Review the next prompt settings.");
+        // A different model chosen in the composer gets its own supported effort. The agent and
+        // permission choices still apply to this send and are validated again by the command owner.
+        var effort = model == prepared?.ModelId ? prepared?.ReasoningEffort : null;
+        var check = await host.Commands.CheckSelectionAsync(sessionId, model, effort, prepared?.AgentPromptId,
+            prepared?.PermissionMode, token).ConfigureAwait(false);
         if (check.Selection is not { } selection || check.Choices is not { } choices)
             throw new InvalidOperationException($"The session's model or prompt is unavailable ({check.Status}).");
 
@@ -149,7 +171,7 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
             if (selected is null) throw new InvalidOperationException("Choose a model to send attachments.");
             if (files.Any(f => f.MediaType == "image/png") && choices.Models.FirstOrDefault(m => m.Id == selected)?.ImageInput != true)
                 throw new InvalidOperationException("Choose a model that supports images.");
-            if (selection.ModelId is null) selection = choices.Current;
+            if (selection.ModelId is null) selection = selection with { ModelId = selected, ReasoningEffort = choices.Current.ReasoningEffort };
         }
 
         var request = new OwnedTextSendRequest(Guid.NewGuid().ToString("D"), sessionId, text)
@@ -164,8 +186,8 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
             if (!host.RuntimeService.IsSessionActivelyRunning(sessionId, out _))
                 throw new InvalidOperationException("The session is busy. Wait for it to be ready and send again.");
             // The durable queue uses the active selection and accepts only files already owned by the session.
-            if (model is not null && choices.Current.ModelId != model)
-                throw new InvalidOperationException("Wait for this turn to finish before switching models.");
+            if (prepared is not null || model is not null && choices.Current.ModelId != model)
+                throw new InvalidOperationException("Wait for this turn to finish before using different prompt settings.");
             var copies = new List<AgentInputItem>();
             foreach (var file in files ?? [])
             {
