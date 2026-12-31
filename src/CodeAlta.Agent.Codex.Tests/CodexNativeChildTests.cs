@@ -291,6 +291,49 @@ public sealed class CodexNativeChildTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FailedChildResume_ClosesPublishedViewAndReleasesRecoveredTerminals(bool mismatchedIdentity)
+    {
+        await using var fixture = new CodexNativeChildFixture();
+        await fixture.StartAsync();
+        var terminalsAtAttachment = 0;
+        fixture.BeforeAttached = (view, _, _) =>
+        {
+            terminalsAtAttachment = ((IAgentBackgroundTaskProvider)view).BackgroundTasks.Count;
+            if (mismatchedIdentity) fixture.Server.NativeThreads["child-a"]["sessionId"] = "another-session";
+            return Task.CompletedTask;
+        };
+        fixture.Server.OnRequest = async (server, frame) =>
+        {
+            if (frame.GetProperty("method").GetString() is not ("thread/backgroundTerminals/list" or "thread/resume")
+                || frame.GetProperty("params").GetProperty("threadId").GetString() != "child-a") return false;
+            if (frame.GetProperty("method").GetString() == "thread/resume")
+            {
+                if (mismatchedIdentity) return false;
+                await server.ErrorAsync(frame, -32603, "Child resume failed");
+            }
+            else
+                await server.ReplyAsync(frame, new JsonObject { ["data"] = new JsonArray(ScriptedCodexServer.Background("child-terminal")) });
+            return true;
+        };
+        await fixture.AnnounceAsync("child-a", "thread-1", "child-turn");
+        var reply = fixture.Server.ToolAsync("failed-resume", "effect", "child-turn", "call_tool", CodexBridgeTests.Call("identify"), "child-a");
+        await fixture.Server.ProveChildAsync("thread-1", "turn-1", "child-a");
+        Assert.IsFalse((await reply).GetProperty("result").GetProperty("success").GetBoolean());
+        var view = await fixture.WaitForViewAsync("child-a");
+        Assert.AreEqual(1, terminalsAtAttachment);
+        Assert.IsFalse(view.CanControl);
+        Assert.AreEqual(0, ((IAgentBackgroundTaskProvider)view).BackgroundTasks.Count);
+        Assert.AreEqual(0, fixture.Executions.Count);
+        Assert.AreEqual(0, fixture.RootExecutions);
+        await fixture.FinishRootAsync();
+        await fixture.Server.Client.AccountReadAsync(new());
+        Assert.IsFalse(fixture.Core.Executor.HasRetainedWork);
+        fixture.AssertPassiveViews();
+    }
+
+    [TestMethod]
     public async Task FailedChildCheckpoint_PreventsNativeResumeHostAttachmentAndToolEffects()
     {
         await using var fixture = new CodexNativeChildFixture();

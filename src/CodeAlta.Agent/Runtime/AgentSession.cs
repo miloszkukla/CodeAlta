@@ -5617,6 +5617,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     }
 
     internal static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items)
+        => MapInputItems(items, originalAttachments: false);
+
+    // Older journals stored the input, but their provider checkpoints hashed the message
+    // before image preparation, captions and PDF/audio attachments. Only verification of
+    // those checkpoints uses the old projection. New turns always use today's mapping.
+    private static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items, bool originalAttachments)
     {
         var parts = new List<AgentMessagePart>(items.Count);
         var imageNumber = 0;
@@ -5634,6 +5640,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 case AgentInputItem.ImageUrl imageUrl:
                     if (AgentDataUri.TryParseBase64(imageUrl.Url, out var mediaType, out var base64Data))
                     {
+                        if (originalAttachments)
+                        {
+                            parts.Add(new AgentMessagePart.Data(base64Data, mediaType, "image"));
+                            break;
+                        }
+
                         byte[]? decoded = null;
                         try
                         {
@@ -5651,13 +5663,22 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     {
                         // An image whatever the URL ends with: a client drops a URL whose media type it cannot read.
                         var guessed = GuessMediaType(imageUrl.Url);
-                        parts.Add(new AgentMessagePart.Uri(imageUrl.Url, guessed?.StartsWith("image/", StringComparison.Ordinal) == true ? guessed : "image/*"));
+                        parts.Add(new AgentMessagePart.Uri(imageUrl.Url, originalAttachments || guessed?.StartsWith("image/", StringComparison.Ordinal) == true ? guessed : "image/*"));
                     }
 
                     break;
                 case AgentInputItem.LocalImage localImage:
                     var name = string.IsNullOrWhiteSpace(localImage.DisplayName) ? Path.GetFileName(localImage.Path) : localImage.DisplayName;
-                    var image = MapPromptImage(File.ReadAllBytes(localImage.Path), null, name);
+                    var bytes = File.ReadAllBytes(localImage.Path);
+                    if (originalAttachments)
+                    {
+                        var type = string.IsNullOrWhiteSpace(localImage.MediaType)
+                            ? GuessMediaType(localImage.Path) ?? "application/octet-stream" : localImage.MediaType.Trim();
+                        parts.Add(new AgentMessagePart.Data(Convert.ToBase64String(bytes), type, name));
+                        break;
+                    }
+
+                    var image = MapPromptImage(bytes, null, name);
                     // Some providers omit names from media blocks or group all media ahead of the text.
                     // Number the captions in attachment order, not the order of the references in the prompt.
                     if (image is AgentMessagePart.Data)
@@ -5674,11 +5695,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     }
                     parts.Add(mapped);
                     break;
-                case AgentInputItem.File file when AgentPdfInputs.IsPdf(file) && Path.IsPathFullyQualified(file.Path):
+                case AgentInputItem.File file when !originalAttachments && AgentPdfInputs.IsPdf(file) && Path.IsPathFullyQualified(file.Path):
                     // Each request gives it to the model as a document or as the line of a file (AgentPdfInputs).
                     parts.Add(new AgentMessagePart.Uri(file.Path, AgentPdfInputs.MediaType, file.DisplayName));
                     break;
-                case AgentInputItem.File file when AgentAudioInputs.IsAudio(file) && Path.IsPathFullyQualified(file.Path):
+                case AgentInputItem.File file when !originalAttachments && AgentAudioInputs.IsAudio(file) && Path.IsPathFullyQualified(file.Path):
                     parts.Add(new AgentMessagePart.Uri(file.Path, AgentAudioMediaTypes.FromFileName(file.Path), file.DisplayName));
                     break;
                 case AgentInputItem.File file:
@@ -6498,13 +6519,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     internal static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
         AgentSessionState state,
-        bool normalizeMissingResults = true)
-        => ReplayConversation(history, state, out _, normalizeMissingResults);
+        bool normalizeMissingResults = true,
+        bool originalAttachments = false)
+        => ReplayConversation(history, state, out _, normalizeMissingResults, originalAttachments);
 
     private static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
         AgentSessionState state,
-        out (int Images, int Audio) prunedMediaCount, bool normalizeMissingResults = true)
+        out (int Images, int Audio) prunedMediaCount, bool normalizeMissingResults = true, bool originalAttachments = false)
     {
         var conversation = new List<AgentConversationMessage>();
         AgentCompactionCheckpoint? latestCheckpoint = null;
@@ -6583,7 +6605,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 {
                     conversation.Add(new AgentConversationMessage(
                         AgentConversationRole.User,
-                        MapInputItems(input.Items)));
+                        MapInputItems(input.Items, originalAttachments)));
                 }
 
                 continue;

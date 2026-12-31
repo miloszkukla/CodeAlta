@@ -9,13 +9,22 @@ internal sealed partial class CodexSession
 {
     internal sealed class ChildHistoryMismatchException() : IOException("The child history no longer matches its native thread.");
 
-    private static bool MatchesHistory(CodexBinding binding, IReadOnlyList<AgentConversationMessage> conversation)
+    private static bool MatchesHistory(CodexBinding binding, IReadOnlyList<AgentConversationMessage> conversation,
+        AgentProviderSessionContext? journal = null)
     {
         if (binding.HistoryMessages < 0 || binding.HistoryMessages > conversation.Count) return false;
         var prefix = conversation.Take(binding.HistoryMessages);
         if (HistoryHash(prefix) == binding.HistoryHash) return true;
-        return prefix.Any(static message => message.Parts.Any(IsObservedResult))
-            && Hash(string.Join("\n", prefix.Select(SerializeOriginalMessage))) == binding.HistoryHash;
+        // Rebuild historical attachments from the recorded inputs. Never strip a caption
+        // from the conversation by its text, since a user may have written the same words.
+        if (journal is not null)
+        {
+            var original = AgentSession.ReplayConversation(journal.History, journal.State, normalizeMissingResults: false, originalAttachments: true);
+            if (binding.HistoryMessages > original.Count) return false;
+            prefix = original.Take(binding.HistoryMessages);
+        }
+        else if (!prefix.Any(static message => message.Parts.Any(IsObservedResult))) return false;
+        return Hash(string.Join("\n", prefix.Select(SerializeOriginalMessage))) == binding.HistoryHash;
     }
 
     private static bool IsObservedResult(AgentMessagePart part)
@@ -44,19 +53,12 @@ internal sealed partial class CodexSession
         var keepRetainedOwner = false;
         try
         {
-            var sequence = _checkpointSequence;
-            foreach (var raw in context.History.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == (_root is null ? "codex.ownerCheckpoint" : "codex.childCheckpoint")))
-            {
-                var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
-                if (checkpoint?.OwnerId != OwnerId) continue;
-                if (!checkpoint.MatchesOwner(_root?.SessionId ?? sessionId, context.Provider.ProviderKey, options))
-                    throw new IOException("The durable Codex owner does not match this session or profile.");
-                if (checkpoint.Sequence <= sequence) continue;
-                binding = checkpoint.Binding;
-                sequence = checkpoint.Sequence;
-            }
-            var originalConversation = AgentSession.ReplayConversation(context.History, context.State, normalizeMissingResults: false);
-            if (!MatchesHistory(binding, originalConversation))
+            if (!CodexOwnerCheckpoint.TryReadLatest(context.History, OwnerId, _root?.SessionId ?? sessionId, context.Provider.ProviderKey,
+                options, child: _root is not null, out var checkpoint))
+                throw new IOException("The durable Codex owner does not match this session or profile.");
+            if (checkpoint is not null && checkpoint.Sequence > _checkpointSequence) binding = checkpoint.Binding;
+            var canonical = AgentSession.ReplayConversation(context.History, context.State, normalizeMissingResults: false);
+            if (!MatchesHistory(binding, canonical, context))
             {
                 // A native child cannot start a replacement thread of its own.
                 if (_root is not null) throw new ChildHistoryMismatchException();
@@ -73,7 +75,7 @@ internal sealed partial class CodexSession
             }
             _persistence = context;
             _binding = binding;
-            _checkpointSequence = Math.Max(_checkpointSequence, sequence);
+            _checkpointSequence = Math.Max(_checkpointSequence, checkpoint?.Sequence ?? 0);
             if (_client is null)
             {
                 _client = await CodexConnectionFactory.ConnectAsync(options, context.Summary.ExecutionDirectory, token, harness: true,
@@ -99,7 +101,6 @@ internal sealed partial class CodexSession
                 }
             var history = context.History.ToList();
             var additions = new List<AgentEvent>();
-            var canonical = AgentSession.ReplayConversation(history, context.State, normalizeMissingResults: false);
             var ids = history.OfType<AgentContentCompletedEvent>().Select(item => item.ContentId).ToHashSet(StringComparer.Ordinal);
             var nativeUsers = items.Select(item => item.Item).OfType<ThreadItem.UserMessageThreadItem>().ToArray();
             string? blocked = null;

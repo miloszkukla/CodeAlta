@@ -153,7 +153,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
         var persisted = ReadBinding(request.State.ProviderState);
         _binding ??= persisted;
         if (_binding is not null && _persistence is null) _binding = _binding with { OwnerId = OwnerId };
-        var instructions = string.Join("\n\n", new[] { request.SystemMessage, request.DeveloperInstructions }.Where(static text => !string.IsNullOrWhiteSpace(text)));
+        var instructions = string.Join("\n\n", new[] { request.SystemMessage, AgentInstructionText.DeveloperAndSession(request) }.Where(static text => !string.IsNullOrWhiteSpace(text)));
         var hash = Hash(instructions);
         var canonical = request.CanonicalConversation ?? request.Conversation;
         if (_binding is not null && !MatchesHistory(_binding, canonical))
@@ -564,7 +564,7 @@ internal sealed partial class CodexSession(CodexModelProviderRuntimeOptions opti
                 {
                     if (route.View is { } view) await JoinWorkerAsync(view.ShutdownAsync(), "native child projection cleanup").ConfigureAwait(false);
                     if (route.Work is { } work) await JoinWorkerAsync(work, "native child routing cleanup").ConfigureAwait(false);
-                    if (route.View is { } owned) await JoinWorkerAsync(owned.CloseEngineAsync().AsTask(), "native child engine cleanup").ConfigureAwait(false);
+                    if (route.Engine is { } owned) await JoinWorkerAsync(owned.DisposeAsync().AsTask(), "native child engine cleanup").ConfigureAwait(false);
                     route.Lease.Dispose();
                 }
                 _children.Clear();

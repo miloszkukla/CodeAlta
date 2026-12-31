@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Collections.Concurrent;
 using CodeAlta.Agent.Runtime;
 
@@ -173,16 +172,8 @@ internal sealed class CodexTurnExecutor(CodexModelProviderRuntimeOptions options
     {
         CheckSession(context);
         var rootHistory = await context.Store.ReadEventsAsync(binding.RootSessionId, token).ConfigureAwait(false);
-        CodexOwnerCheckpoint? checkpoint = null;
-        foreach (var raw in rootHistory.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == "codex.ownerCheckpoint"))
-        {
-            var candidate = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
-            if (candidate?.OwnerId != binding.RootOwnerId) continue;
-            if (!candidate.MatchesOwner(binding.RootSessionId, binding.ProviderKey, options))
-                return new JournalNativeSessionView(context.ProviderId, binding, context.Store);
-            if (checkpoint is null || checkpoint.Sequence < candidate.Sequence) checkpoint = candidate;
-        }
-        if (checkpoint is null || checkpoint.Binding.ThreadId != binding.RootThreadId)
+        if (!CodexOwnerCheckpoint.TryReadLatest(rootHistory, binding.RootOwnerId, binding.RootSessionId, binding.ProviderKey,
+            options, child: false, out var checkpoint) || checkpoint is null || checkpoint.Binding.ThreadId != binding.RootThreadId)
             return new JournalNativeSessionView(context.ProviderId, binding, context.Store);
         CodexSession owner;
         lock (_ownerGate)

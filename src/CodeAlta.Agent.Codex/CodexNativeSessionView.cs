@@ -375,7 +375,6 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
     }
     // A host detaches its view; only the original owner shuts down projection and native work.
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    internal ValueTask CloseEngineAsync() => engine.DisposeAsync();
     internal async Task ShutdownAsync()
     {
         _registration?.Dispose();

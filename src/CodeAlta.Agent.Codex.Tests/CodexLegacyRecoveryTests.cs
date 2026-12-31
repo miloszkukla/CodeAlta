@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.CodexAppServer;
@@ -14,16 +16,40 @@ public sealed class CodexLegacyRecoveryTests
     private const string ObservedHash = "0BC1DB60A61D4BF6F2FD2283F81127C0C3AA8E90F97188FED0F0B06D33FE6E97";
     private const string MigratedObservedHash = "8C097DE39A5BC8835738C6A0705B6BA6CE33432FE44525C458BE551EE4960A66";
 
+    public static IEnumerable<object[]> OriginalPrompts
+    {
+        get
+        {
+            foreach (var kind in new[] { "text", "txt", "png", "pdf", "mp3", "url" })
+                foreach (var explicitHome in new[] { false, true })
+                    foreach (var observed in new[] { false, true })
+                        yield return [kind, explicitHome, observed];
+        }
+    }
+
     [TestMethod]
-    [DataRow(false, false)]
-    [DataRow(false, true)]
-    [DataRow(true, false)]
-    [DataRow(true, true)]
-    public async Task OriginalJournal_ResumesAndContinuesOnItsOriginalThread(bool explicitHome, bool observed)
+    [DataRow(null, "codex", true)]
+    [DataRow(" ", "codex", true)]
+    [DataRow(null, "custom-codex", false)]
+    [DataRow("custom-codex", "codex", false)]
+    public async Task OriginalJournal_ImplicitCliCommandMigratesOnlyToCodex(string? previous, string current, bool expected)
+    {
+        await using var fixture = new CodexRecoveryFixture();
+        await InitializeAsync(fixture, fixture.Path, observed: false);
+        var original = fixture.Context.History.OfType<AgentRawEvent>().Single(raw => raw.BackendEventType == "codex.ownerCheckpoint");
+        var checkpoint = original.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint)! with { Command = previous };
+        var entry = original with { Raw = JsonSerializer.SerializeToElement(checkpoint, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint) };
+        var options = new CodexModelProviderRuntimeOptions { ProviderKey = "codex-server", Command = current, CodexHome = fixture.Path };
+        Assert.AreEqual(expected, CodexOwnerCheckpoint.TryReadLatest([entry], checkpoint.OwnerId, "session", options.ProviderKey, options, child: false, out _));
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(OriginalPrompts))]
+    public async Task OriginalJournal_ResumesAndContinuesOnItsOriginalThread(string kind, bool explicitHome, bool observed)
     {
         await using var fixture = new CodexRecoveryFixture();
         var home = explicitHome ? fixture.Path : CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, fixture.Path, "codex-server");
-        await InitializeAsync(fixture, explicitHome ? home : null, observed);
+        await InitializeAsync(fixture, explicitHome ? home : null, observed, kind: kind);
         await using var executor = new CodexTurnExecutor(fixture.Factory.CreateOptions(codexHome: home));
         var recovered = await executor.RecoverAsync(fixture.Context, CancellationToken.None).WithinAsync(TestTime.Seconds(5));
         Assert.AreEqual("thread-1", recovered.State.ProviderSessionId);
@@ -31,10 +57,11 @@ public sealed class CodexLegacyRecoveryTests
             .Last(raw => raw.BackendEventType == "codex.ownerCheckpoint").Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint)!;
         Assert.AreEqual(home, checkpoint.CodexHome);
         Assert.AreEqual(fixture.ReadBinding(recovered.State).HistoryHash, checkpoint.Binding.HistoryHash);
-        Assert.AreEqual(observed ? MigratedObservedHash : UserHash, checkpoint.Binding.HistoryHash);
+        if (kind == "text") Assert.AreEqual(observed ? MigratedObservedHash : UserHash, checkpoint.Binding.HistoryHash);
 
         var attachment = executor.AttachSession(fixture.Context with { State = recovered.State, History = recovered.History });
         var conversation = AgentSession.ReplayConversation(recovered.History, recovered.State, normalizeMissingResults: false);
+        Assert.AreEqual(Digest(conversation.Select(static message => message.ToJson())), checkpoint.Binding.HistoryHash);
         conversation.Add(CodexTurnExecutorTests.User("continue"));
         var request = CodexTurnExecutorTests.Request(conversation) with { State = recovered.State, WorkingDirectory = fixture.Path };
         var response = await CodexTurnExecutorTests.ExecuteAsync(executor, request);
@@ -87,11 +114,72 @@ public sealed class CodexLegacyRecoveryTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task OriginalJournal_PinnedHomeMatchesEquivalentPathsDespiteEarlierInheritedCheckpoints(bool conflictingHome)
+    {
+        await using var fixture = new CodexRecoveryFixture();
+        await InitializeAsync(fixture, null, observed: true);
+        var original = fixture.Context.History.OfType<AgentRawEvent>().Single(raw => raw.BackendEventType == "codex.ownerCheckpoint");
+        var checkpoint = original.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint)!;
+        var home = Path.Combine(fixture.Path, "profile");
+        var earlier = checkpoint with { Sequence = 2, CodexHome = Path.Combine(fixture.Path, ".", conflictingHome ? "other" : "profile") };
+        var pinned = checkpoint with { Sequence = 3, CodexHome = home };
+        var context = fixture.Context with { History = [.. fixture.Context.History,
+            original with { Raw = JsonSerializer.SerializeToElement(earlier, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint) },
+            original with { Raw = JsonSerializer.SerializeToElement(pinned, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint) }] };
+        await using var executor = new CodexTurnExecutor(fixture.Factory.CreateOptions(codexHome: home));
+        if (conflictingHome)
+        {
+            await Assert.ThrowsExactlyAsync<IOException>(() => executor.RecoverAsync(context, CancellationToken.None));
+            Assert.AreEqual(0, fixture.Factory.Connections.Count);
+            return;
+        }
+
+        var recovered = await executor.RecoverAsync(context, CancellationToken.None).WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual("thread-1", recovered.State.ProviderSessionId);
+        Assert.AreEqual(1, fixture.Server.Requests("thread/resume").Length);
+    }
+
+    [TestMethod]
+    public async Task OriginalJournal_AUserWrittenImageCaptionIsNotRemovedByCompatibilityReplay()
+    {
+        await using var fixture = new CodexRecoveryFixture();
+        await InitializeAsync(fixture, null, observed: true, kind: "png");
+        var input = new AgentInput([new AgentInputItem.Text("Hello"), new AgentInputItem.Text("Attached image 1: pixel.png"),
+            new AgentInputItem.LocalImage(Path.Combine(fixture.Path, "pixel.png"), "pixel.png", "image/png")]);
+        fixture.Context = fixture.Context with { History = [fixture.UserEvent(input), .. fixture.Context.History.Skip(1)] };
+        var recovered = await fixture.RecoverAsync();
+        Assert.IsNull(recovered.State.ProviderSessionId);
+        Assert.IsNull(recovered.State.ProviderState);
+        Assert.AreEqual(0, fixture.Factory.Connections.Count);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task OriginalJournal_RejectsAnUnrelatedProfile(bool explicitHome)
     {
         await using var fixture = new CodexRecoveryFixture();
         await InitializeAsync(fixture, explicitHome ? fixture.Path : null, observed: true);
         await using var executor = new CodexTurnExecutor(fixture.Factory.CreateOptions(codexHome: Path.Combine(fixture.Path, "other")));
+        await Assert.ThrowsExactlyAsync<IOException>(() => executor.RecoverAsync(fixture.Context, CancellationToken.None));
+        Assert.AreEqual(0, fixture.Factory.Connections.Count);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OriginalJournal_DoesNotCollapseParentSegmentsAcrossUnixSymlinks(bool recordedLink)
+    {
+        if (OperatingSystem.IsWindows()) { Assert.Inconclusive("Unix resolves a symbolic link before its parent segment."); return; }
+        await using var fixture = new CodexRecoveryFixture();
+        var target = Directory.CreateDirectory(Path.Combine(fixture.Path, "other", "child"));
+        Directory.CreateSymbolicLink(Path.Combine(fixture.Path, "link"), target.FullName);
+        Directory.CreateDirectory(Path.Combine(fixture.Path, "other", "profile"));
+        var direct = Directory.CreateDirectory(Path.Combine(fixture.Path, "profile")).FullName;
+        var linked = Path.Combine(fixture.Path, "link", "..", "profile");
+        Assert.AreEqual(direct, Path.GetFullPath(linked));
+        await InitializeAsync(fixture, recordedLink ? linked : direct, observed: true);
+        await using var executor = new CodexTurnExecutor(fixture.Factory.CreateOptions(codexHome: recordedLink ? direct : linked));
         await Assert.ThrowsExactlyAsync<IOException>(() => executor.RecoverAsync(fixture.Context, CancellationToken.None));
         Assert.AreEqual(0, fixture.Factory.Connections.Count);
     }
@@ -107,10 +195,42 @@ public sealed class CodexLegacyRecoveryTests
         Assert.AreEqual(0, fixture.Factory.Connections.Count);
     }
 
-    private static async Task InitializeAsync(CodexRecoveryFixture fixture, string? home, bool observed, bool edited = false)
+    private static string Digest(IEnumerable<string> messages)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", messages))));
+
+    private static async Task InitializeAsync(CodexRecoveryFixture fixture, string? home, bool observed, bool edited = false, string kind = "text")
     {
-        var binding = fixture.Binding() with { HistoryHash = observed ? ObservedHash : UserHash, HistoryMessages = observed ? 3 : 1, TurnId = null };
-        var history = new List<AgentEvent> { fixture.UserEvent(AgentInput.Text("Hello")) };
+        var input = AgentInput.Text("Hello");
+        var digest = observed ? ObservedHash : UserHash;
+        if (kind != "text")
+        {
+            // Construct the expected old message independently of today's input mapper.
+            const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+            const string url = "https://example.invalid/image?id=1";
+            var file = Path.Combine(fixture.Path, kind == "png" ? "pixel.png" : "notes." + kind);
+            if (kind == "png")
+            {
+                Directory.CreateDirectory(fixture.Path);
+                await File.WriteAllBytesAsync(file, Convert.FromBase64String(png));
+            }
+            AgentInputItem item = kind switch
+            {
+                "png" => new AgentInputItem.LocalImage(file, "pixel.png", "image/png"),
+                "url" => new AgentInputItem.ImageUrl(url),
+                _ => new AgentInputItem.File(file),
+            };
+            AgentMessagePart original = kind switch
+            {
+                "png" => new AgentMessagePart.Data(png, "image/png", "pixel.png"),
+                "url" => new AgentMessagePart.Uri(url),
+                _ => new AgentMessagePart.Text($"File: {file}"),
+            };
+            input = new AgentInput([.. input.Items, item]);
+            var message = new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text("Hello"), original]).ToJson();
+            digest = Digest(observed ? [message, CallJson, ResultJson] : [message]);
+        }
+        var binding = fixture.Binding() with { HistoryHash = digest, HistoryMessages = observed ? 3 : 1, TurnId = null };
+        var history = new List<AgentEvent> { fixture.UserEvent(input) };
         if (observed)
         {
             history.Add(Raw("local.assistantMessage", CallJson));

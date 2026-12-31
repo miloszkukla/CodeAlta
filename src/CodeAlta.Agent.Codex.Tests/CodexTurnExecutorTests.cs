@@ -110,6 +110,30 @@ public sealed class CodexTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task ChangedSessionInstructions_ResumeTheSameThreadWithUpdatedContext()
+    {
+        await using var factory = new ScriptedCodexFactory();
+        await using var executor = new CodexTurnExecutor(factory.CreateOptions());
+        var first = await ExecuteAsync(executor, Request([User("one")]) with
+        {
+            SystemMessage = "system", DeveloperInstructions = "developer", SessionInstructions = "parent A",
+        });
+        var second = await ExecuteAsync(executor, Request([User("one"), first.AssistantMessage, User("two")], first) with
+        {
+            SystemMessage = "system", DeveloperInstructions = "developer", SessionInstructions = "parent B",
+        });
+
+        Assert.AreEqual(2, factory.Connections.Count);
+        var start = factory.Connections[0].Requests("thread/start").Single().GetProperty("params");
+        var resume = factory.Connections[1].Requests("thread/resume").Single().GetProperty("params");
+        Assert.AreEqual("system\n\ndeveloper\n\nparent A", start.GetProperty("developerInstructions").GetString());
+        Assert.AreEqual("system\n\ndeveloper\n\nparent B", resume.GetProperty("developerInstructions").GetString());
+        Assert.AreEqual(first.ProviderSessionId, resume.GetProperty("threadId").GetString());
+        Assert.AreEqual(first.ProviderSessionId, second.ProviderSessionId);
+        Assert.AreNotEqual(first.ProviderState!.Value.GetProperty("InstructionsHash").GetString(), second.ProviderState!.Value.GetProperty("InstructionsHash").GetString());
+    }
+
+    [TestMethod]
     public async Task FreshExecutor_ResumesCheckpointedThreadWithoutReplayingHistory()
     {
         await using var factory = new ScriptedCodexFactory();

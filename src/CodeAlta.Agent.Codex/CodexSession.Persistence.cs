@@ -98,12 +98,47 @@ internal sealed record CodexOwnerCheckpoint
     public string? Command { get; init; }
     public string? CodexHome { get; init; }
 
-    internal bool MatchesOwner(string rootSessionId, string providerKey, CodexModelProviderRuntimeOptions options)
+    internal static bool TryReadLatest(IReadOnlyList<AgentEvent> history, string ownerId, string rootSessionId, string providerKey,
+        CodexModelProviderRuntimeOptions options, bool child, out CodexOwnerCheckpoint? latest)
     {
-        if (RootSessionId != rootSessionId || OwnerId != Binding.OwnerId || ProviderKey != providerKey || Command != options.Command) return false;
-        if (CodexHome == options.CodexHome) return true;
-        // The original native provider left an inherited profile unset. The plugin resolves
-        // that profile before launch. Never treat a missing path as an arbitrary profile.
-        return CodexHome is null && options.CodexHome == CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, string.Empty, providerKey);
+        latest = null;
+        var type = child ? "codex.childCheckpoint" : "codex.ownerCheckpoint";
+        var pinned = false;
+        foreach (var item in history)
+        {
+            if (item is not AgentRawEvent raw || raw.BackendEventType != type) continue;
+            var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
+            if (checkpoint?.OwnerId != ownerId) continue;
+            if (checkpoint.RootSessionId != rootSessionId || checkpoint.Binding.OwnerId != ownerId ||
+                checkpoint.ProviderKey != providerKey) return false;
+            // The old provider journaled a missing command as null, but ran "codex" on PATH.
+            // Migration makes that choice explicit. Never substitute a different named executable.
+            if (checkpoint.Command != options.Command &&
+                !(string.IsNullOrWhiteSpace(checkpoint.Command) && options.Command == "codex")) return false;
+            if (checkpoint.CodexHome is { } recorded)
+            {
+                if (!SameHome(recorded, options.CodexHome)) return false;
+                pinned = true;
+            }
+            if (latest is null || latest.Sequence < checkpoint.Sequence) latest = checkpoint;
+        }
+
+        // A legacy null means the inherited profile. Once pinned, the recorded path wins
+        // over changes to CODEX_HOME. A child shares its already verified root's process.
+        return latest is null || pinned || child || options.CodexHome is null ||
+            SameHome(CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, string.Empty, providerKey), options.CodexHome);
+    }
+
+    private static bool SameHome(string recorded, string? configured)
+    {
+        if (configured is null || recorded.Contains('\0') || configured.Contains('\0') ||
+            !Path.IsPathFullyQualified(recorded) || !Path.IsPathFullyQualified(configured)) return false;
+        if (recorded == configured) return true;
+        // Unix resolves a symbolic link before "..", while GetFullPath removes both segments lexically.
+        if (!OperatingSystem.IsWindows() && (HasParentSegment(recorded) || HasParentSegment(configured))) return false;
+        return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(recorded)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(configured)), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+        static bool HasParentSegment(string path) => path.Contains("/../", StringComparison.Ordinal) || path.EndsWith("/..", StringComparison.Ordinal);
     }
 }

@@ -163,7 +163,8 @@ internal sealed partial class CodexSession
                 ?? new AgentSessionState { SessionId = binding.SessionId, ProviderKey = binding.ProviderKey, ProtocolFamily = summary.ProtocolFamily, ProviderSessionId = binding.ThreadId, UpdatedAt = DateTimeOffset.UtcNow };
             var history = await _persistence.Store.ReadEventsAsync(binding.SessionId, token).ConfigureAwait(false);
             var canonical = AgentSession.ReplayConversation(history, state, normalizeMissingResults: false);
-            var child = new CodexSession(options, binding.SessionId, OwnerId, this) { _client = _client, _binding = ReadBinding(state.ProviderState) ??
+            // Recovery can start a terminal monitor and acquire leases before a view exists.
+            var child = route.Engine = new CodexSession(options, binding.SessionId, OwnerId, this) { _client = _client, _binding = ReadBinding(state.ProviderState) ??
                 new() { OwnerId = OwnerId, ThreadId = binding.ThreadId, InstructionsHash = _binding.InstructionsHash, DeveloperInstructions = _binding.DeveloperInstructions,
                     HistoryHash = HistoryHash(canonical), HistoryMessages = canonical.Count, BootstrapAcknowledged = true } };
             var context = new AgentProviderSessionContext(_persistence.ProviderId, _persistence.Provider, summary, state, history, _persistence.Store, childOptions)
@@ -171,7 +172,7 @@ internal sealed partial class CodexSession
             child._persistence = context;
             var recovered = await child.RecoverAsync(context, child._binding!, token).ConfigureAwait(false);
             context = context with { State = recovered.State, History = recovered.History };
-            var view = new CodexNativeSessionView(binding, child, context, host);
+            var view = route.View = new CodexNativeSessionView(binding, child, context, host);
             child._persistence = context with { PublishEvents = view.PublishBackground };
             await child.UpdateBindingAsync(static value => value, view.RequestCheckpoint(), token).ConfigureAwait(false);
             // A failed host attachment must not wake up the native child.
@@ -180,7 +181,6 @@ internal sealed partial class CodexSession
             var resumed = await _client.ThreadResumeAsync(new() { ThreadId = binding.ThreadId }, token).ConfigureAwait(false);
             if (resumed.Thread.Id != binding.ThreadId || resumed.Thread.ParentThreadId != binding.ParentThreadId || resumed.Thread.SessionId != binding.NativeSessionId)
                 throw new IOException("Codex resumed a different native child.");
-            route.View = view;
             child._messages = ChannelForRecovery();
             child.StartBackgroundProjection();
             child._readerLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -202,8 +202,24 @@ internal sealed partial class CodexSession
         }
         catch (Exception ex)
         {
-            if (route.View is null) route.Lease.Dispose();
-            route.Ready.TrySetException(ex);
+            var failure = ex;
+            if (!route.Ready.Task.IsCompletedSuccessfully && route.Engine is { } child)
+            {
+                try
+                {
+                    if (route.View is { } view) await view.ShutdownAsync().ConfigureAwait(false);
+                    await child.DisposeAsync().ConfigureAwait(false);
+                    route.View = null;
+                    route.Engine = null;
+                }
+                catch (Exception cleanup)
+                {
+                    // Keep the child and its lease so the owner can retry shutdown.
+                    failure = new AggregateException(ex, cleanup);
+                }
+            }
+            if (route.Engine is null) route.Lease.Dispose();
+            route.Ready.TrySetException(failure);
             // Unknown or quarantined traffic cannot borrow the root context. Keep draining and deny callbacks.
             try
             {
@@ -211,13 +227,10 @@ internal sealed partial class CodexSession
                 if (_persistence is { } context && !token.IsCancellationRequested)
                     await context.Store.AppendEventsAsync(context.Provider.ProtocolFamily, context.Provider.ProviderKey, sessionId,
                         [new AgentRawEvent(context.ProviderId, sessionId, DateTimeOffset.UtcNow, "codex.childUnavailable", Schema("\"" + JsonEncodedText.Encode(route.ThreadId) + "\""))], token).ConfigureAwait(false);
-                if (!token.IsCancellationRequested)
-                    await foreach (var message in route.Input.Reader.ReadAllAsync(token).ConfigureAwait(false))
-                        if (DenyUnownedAsync(message) is { } denial) await denial.ConfigureAwait(false);
+                if (!token.IsCancellationRequested) await DrainQuarantinedChildAsync(route, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         }
-        finally { if (route.View is null) route.Lease.Dispose(); }
     }
 
     private async Task VerifyAncestryAsync(NativeThread child, NativeThread root, CancellationToken token)
@@ -317,6 +330,7 @@ internal sealed partial class CodexSession
         internal TaskCompletionSource<SpawnProof> Spawn { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<IAgentSession> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Verified { get; set; }
+        internal CodexSession? Engine { get; set; }
         internal CodexNativeSessionView? View { get; set; }
         internal Task? Work { get; set; }
     }

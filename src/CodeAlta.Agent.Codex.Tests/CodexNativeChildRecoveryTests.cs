@@ -112,9 +112,11 @@ public sealed class CodexNativeChildRecoveryTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task OriginalChildJournal_OnlyResumesAnUnchangedObservedToolResult(bool edited)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task OriginalChildJournal_OnlyResumesAnUnchangedObservedToolResult(bool edited, bool pinnedRoot)
     {
         await using var fixture = new CodexNativeChildFixture();
         await fixture.StartAsync();
@@ -128,18 +130,32 @@ public sealed class CodexNativeChildRecoveryTests
         fixture.Views.Clear();
 
         var store = fixture.Core.Store;
+        var home = CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, fixture.Core.Path, "codex-server");
+        if (pinnedRoot)
+        {
+            // The root has already migrated, but the child last ran with the original inherited home.
+            home = Path.Combine(fixture.Core.Path, "pinned");
+            var rootRaw = (await store.ReadEventsAsync(binding.RootSessionId)).OfType<AgentRawEvent>().Last(item => item.BackendEventType == "codex.ownerCheckpoint");
+            var root = rootRaw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint)!;
+            root = root with { Sequence = root.Sequence + 1, CodexHome = Path.Combine(fixture.Core.Path, ".", "pinned") };
+            await store.AppendEventsAsync(fixture.Core.Context.Provider.ProtocolFamily, binding.ProviderKey, binding.RootSessionId,
+                [rootRaw with { Raw = JsonSerializer.SerializeToElement(root, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint) }]);
+        }
         var history = await store.ReadEventsAsync(binding.SessionId);
         var state = (await store.GetStateAsync(binding.SessionId))!;
         var messages = AgentSession.ReplayConversation(history, state, normalizeMissingResults: false);
-        var original = messages.Select(message => message.ToJson()).Append(CodexLegacyRecoveryTests.CallJson).Append(CodexLegacyRecoveryTests.ResultJson);
+        const string url = "https://example.invalid/image?id=1";
+        var image = new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Uri(url)]);
+        var original = messages.Append(image).Select(message => message.ToJson()).Append(CodexLegacyRecoveryTests.CallJson).Append(CodexLegacyRecoveryTests.ResultJson);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", original))));
         var raw = history.OfType<AgentRawEvent>().Last(item => item.BackendEventType == "codex.childCheckpoint");
         var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint)!;
-        checkpoint = checkpoint with { Sequence = checkpoint.Sequence + 1, Binding = checkpoint.Binding with { HistoryMessages = messages.Count + 2, HistoryHash = hash } };
+        checkpoint = checkpoint with { Sequence = checkpoint.Sequence + 1, Binding = checkpoint.Binding with { HistoryMessages = messages.Count + 3, HistoryHash = hash } };
         var output = CodexLegacyRecoveryTests.ResultJson;
         if (edited) output = output.Replace("done", "edited", StringComparison.Ordinal);
         await store.AppendEventsAsync(state.ProtocolFamily!, binding.ProviderKey, binding.SessionId,
         [
+            raw with { BackendEventType = "local.userMessage", Raw = AgentSession.SerializeAgentInput(new AgentInput([new AgentInputItem.ImageUrl(url)])) },
             raw with { BackendEventType = "local.assistantMessage", Raw = JsonElement.Parse(CodexLegacyRecoveryTests.CallJson) },
             raw with { BackendEventType = "local.toolMessage", Raw = JsonElement.Parse(output) },
             raw with { Raw = JsonSerializer.SerializeToElement(checkpoint, CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint) },
@@ -149,7 +165,6 @@ public sealed class CodexNativeChildRecoveryTests
             server.NativeThreads["child-a"] = description;
             AddCompletedHistory(server, "child-a", "child-turn", "original child answer");
         };
-        var home = CodexAppServerHome.Resolve(CodexAppServerHome.NativeDefault, fixture.Core.Path, "codex-server");
         await using var executor = new CodexTurnExecutor(fixture.Core.Factory.CreateOptions(codexHome: home));
         await using var runtime = new AgentRuntime(new("codex-server"), "Codex App Server", new() { StateRootPath = fixture.Core.Path,
             Providers = [new() { Provider = fixture.Core.Context.Provider, TurnExecutor = executor }] });
