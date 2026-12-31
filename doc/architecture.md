@@ -39,7 +39,7 @@ flowchart LR
 | --- | --- |
 | `CodeAlta` | Desktop executable: native window (NeoAstra over WebView2), host RPC services, React frontend in `frontend/`. See [desktop](desktop.md). |
 | `CodeAlta.Tui` | Terminal executable. |
-| `CodeAlta.Cli` | Headless executable: `run` (text, or ACP notifications as JSON Lines, with exit codes), `acp` (an ACP agent over stdio), `alta`. It writes journals and markers, never the shared database, the settings or the instance lock. See [runtime](runtime.md#headless-runs). |
+| `CodeAlta.Cli` | Headless executable: `run` (text, or ACP notifications as JSON Lines, with exit codes), `acp` (an ACP agent over stdio), `alta`. It keeps a private session index, writes journals and markers, and shares bookmarks and plugin tables with the selected profile by default. It leaves settings and the instance lock alone. See [runtime](runtime.md#headless-runs). |
 | `CodeAlta.Node`, `CodeAlta.Server`, `CodeAlta.Fleet*` | Headless agent host, fleet coordinator and their libraries. See [fleet architecture](fleet/architecture.md#components). |
 | `CodeAlta.Orchestration` | Headless runtime: `SessionRuntimeService`, `AgentHub`, session actors, queues, skills, plugin bridges, `MemoryBackgroundService`, `CodeAltaHost`. See [runtime](runtime.md). |
 | `CodeAlta.Agent` | Provider-neutral contracts and the agent runtime: sessions, events, tools, journals, compaction, unified project instruction loader (`InstructionDocumentLoader`), provider contracts, the harness for agents that run their own loop. |

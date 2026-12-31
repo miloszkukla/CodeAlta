@@ -82,7 +82,7 @@ internal sealed class CliStartupException(string message) : Exception(message);
 /// <summary>
 /// The host of a run of <c>altacli</c>, the composition every face shares (<c>run</c>, <c>alta</c>, <c>models</c>,
 /// <c>auth check</c>, and <c>acp</c>): a headless <see cref="CodeAltaHost"/> with full trust, without reviews, and the headless
-/// instructions but for <c>acp</c>, on a private application database and private scratchpads, that leaves the shared state of the global
+/// instructions but for <c>acp</c>, with its own session index and scratchpads, that leaves the configuration of the global
 /// root as it is (no <c>alta.lock</c>, no <c>AGENTS.md</c>, no project registered); the configured providers; the built-in
 /// plugins that declare the command-line application; and the <c>alta</c> tool without the commands of a user or a window.
 /// </summary>
@@ -158,8 +158,9 @@ internal sealed class CliHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(environment);
         var storage = request.Storage;
+        var documentProfile = ProfileDocuments.For(storage.GlobalRoot) is not null;
         var database = PrivateApplicationDatabase.Create(Path.Combine(environment.TempRoot, PrivateApplicationDatabase.DefaultFolderName),
-            inMemory: ProfileDocuments.For(storage.GlobalRoot) is not null);
+            inMemory: documentProfile);
         var toolEndpoints = new LoopbackHarnessToolEndpoints(LogManager.GetLogger("CodeAlta.Cli.ToolEndpoints"));
         var modelsDev = new ModelsDevCatalogService(new ModelsDevCatalogServiceOptions
         {
@@ -173,6 +174,8 @@ internal sealed class CliHost : IAsyncDisposable
             if (!request.Offline && environment.ConfigureModelProviders is null) modelsDev.StartBackgroundRefresh();
             var pluginProviderTypes = new PluginModelProviderTypes(toolEndpoints) { ModelCatalog = modelsDev };
             var catalog = new CatalogOptions { GlobalRoot = storage.GlobalRoot, StateRoot = storage.StateRoot, Config = request.Config, OtherToolEnvironment = storage.Mode == CliStorageMode.Profile ? OtherToolEnvironment.Empty : environment.ToolEnvironment };
+            if (storage.UsesProfileDatabase && documentProfile && ProfileDocuments.For(catalog.ApplicationDatabasePath) is null)
+                throw new IOException("The profile storage provider does not cover the application database.");
             // The MCP servers of CodeAlta Desktop, the free port of an instance on another profile too: no page and no sandbox reaches them.
             var mcpPorts = new CodeAlta.Core.IO.McpPortRecord(CodeAlta.Core.IO.McpPortRecord.DefaultFolder());
             // The browsers of the sessions: headless, in profiles of CodeAlta only, since nobody is there to agree to the user's own.
@@ -186,7 +189,9 @@ internal sealed class CliHost : IAsyncDisposable
                 Config = request.Config,
                 CurrentProjectPath = request.ProjectFolder,
                 ReadOnlyGlobalState = true,
-                ApplicationDatabase = database.Database,
+                // Let the host open and dispose the profile database only for runs that share application data.
+                ApplicationDatabase = storage.UsesProfileDatabase ? null : database.Database,
+                SessionDatabase = database.Database,
                 // Desktop clears the scratchpad of ~/.alta when it starts: the run keeps its own, deleted with its database.
                 ScratchpadRoot = Path.Combine(database.Directory, "scratchpad"),
                 FullTrust = true,
