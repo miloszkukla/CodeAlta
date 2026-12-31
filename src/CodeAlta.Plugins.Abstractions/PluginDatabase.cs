@@ -1,4 +1,3 @@
-using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Plugins.Abstractions;
@@ -49,12 +48,6 @@ public delegate ValueTask PluginDatabaseMigration(
 /// </remarks>
 public interface IPluginDatabase
 {
-    /// <summary>The plugin's isolated document namespace when the host uses document storage.</summary>
-    IProfileDocuments? Documents => null;
-
-    /// <summary>The root for document operations, or null when using SQL.</summary>
-    string? DocumentRoot => null;
-
     /// <summary>
     /// Gets a value indicating whether the host has an application database. A host without one (a catalog-only
     /// tool, a test) gives a plugin a service whose operations throw <see cref="InvalidOperationException"/>.

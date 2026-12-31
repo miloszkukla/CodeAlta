@@ -90,11 +90,11 @@ internal sealed class StatisticsDocuments
     private readonly Dictionary<string, ProfileDocument?> _loaded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, StatisticsRow?> _pending = new(StringComparer.Ordinal);
 
-    internal StatisticsDocuments(IPluginDatabase database, CancellationToken token)
+    internal StatisticsDocuments(PluginDocumentScope scope, CancellationToken token)
     {
         _token = token;
-        _store = database.Documents!;
-        _root = database.DocumentRoot!;
+        _store = scope.Store;
+        _root = scope.Root;
         _revision = Path.Combine(_root, "revision", "current");
         _version = _store.Stat(_revision)?.Version ?? "";
     }

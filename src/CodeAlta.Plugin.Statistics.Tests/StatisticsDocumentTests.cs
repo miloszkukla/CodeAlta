@@ -27,6 +27,8 @@ public sealed class StatisticsDocumentTests
         };
         var store = harness.Store;
         await store.ApplyAsync(Write(false));
+        var journals = Path.Combine(harness.Application.DatabasePath, "plugins", harness.Database.TablePrefix, "journal");
+        Assert.HasCount(1, harness.Application.Documents!.ListMetadata(journals + Path.DirectorySeparatorChar));
         var revision = (await store.ListRevisionsAsync())[batch.SessionId];
         var published = await store.ReadPublishedRowsAsync(batch.SessionId, int.MinValue);
         Assert.IsNotEmpty(published);

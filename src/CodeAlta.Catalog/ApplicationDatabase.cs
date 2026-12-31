@@ -177,6 +177,12 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentNullException.ThrowIfNull(read);
+        if (UsesPluginSql(owner))
+        {
+            ThrowIfDisposed();
+            return await RunPluginSqlAsync(read, readOnly: true, cancellationToken).ConfigureAwait(false);
+        }
+
         var recovered = false;
         var reopened = false;
         while (true)
@@ -250,6 +256,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentNullException.ThrowIfNull(write);
         ThrowIfInsideWrite($"A write of '{owner}'");
+        var plugin = UsesPluginSql(owner);
         var recovered = false;
         var reopened = false;
         while (true)
@@ -259,12 +266,13 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             try
             {
                 using var turn = await _writeQueue.AcquireAsync(cancellationToken).ConfigureAwait(false);
-                using var lease = await AcquireConnectionAsync(cancellationToken).ConfigureAwait(false);
-                generation = lease.Generation;
+                using ConnectionLease? lease = plugin ? null : await AcquireConnectionAsync(cancellationToken).ConfigureAwait(false);
+                generation = lease?.Generation ?? generation;
                 var scope = new WriteScope(owner);
                 _currentWrite.Value = scope;
                 try
                 {
+                    if (plugin) return await RunPluginSqlAsync(write, readOnly: false, cancellationToken).ConfigureAwait(false);
                     return await RunWriteAsync(owner, write, cancellationToken).ConfigureAwait(false);
                 }
                 finally
@@ -274,7 +282,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     _currentWrite.Value = null;
                 }
             }
-            catch (SqliteException exception) when (recoverDamagedFile && !recovered && IsDamaged(exception))
+            catch (SqliteException exception) when (!plugin && recoverDamagedFile && !recovered && IsDamaged(exception))
             {
                 recovered = true;
                 await RecoverDamagedFileAsync(exception, generation, cancellationToken).ConfigureAwait(false);
@@ -401,9 +409,13 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     public async ValueTask<IReadOnlyList<string>> ListTablesAsync(string tablePrefix, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
-        if (_documents is not null) return PluginCollections(tablePrefix, drop: false, cancellationToken);
+        if (_documents is not null)
+        {
+            var native = PluginCollections(tablePrefix, drop: false, cancellationToken);
+            if (native.Count > 0 || _documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null) return native;
+        }
         return await ReadAsync(
-                "database",
+                _documents is null ? "database" : "plugin:catalog",
                 async (connection, token) =>
                 {
                     var objects = await ReadSchemaAsync(connection, token).ConfigureAwait(false);
@@ -439,7 +451,12 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
-        if (_documents is not null) return PluginCollections(tablePrefix, drop: true, cancellationToken);
+        if (_documents is not null)
+        {
+            ThrowIfInsideWrite($"Dropping tables of '{owner}'");
+            var native = PluginCollections(tablePrefix, drop: true, cancellationToken);
+            if (native.Count > 0 || !UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null) return native;
+        }
         return await WriteAsync<IReadOnlyList<string>>(
                 owner,
                 async (connection, token) =>
@@ -729,6 +746,46 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         }
     }
 
+    // Only the existing plugin API requires a concrete SqliteConnection on a document host.
+    // Other application owners must keep using their native document stores and indexes.
+    private bool UsesPluginSql(string owner) => _documents is not null && owner.StartsWith("plugin:", StringComparison.Ordinal);
+
+    private async ValueTask<T> RunPluginSqlAsync<T>(
+        Func<SqliteConnection, CancellationToken, ValueTask<T>> callback, bool readOnly, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var pages = new PluginPageFile(_documents!, DatabasePath);
+        try
+        {
+            T result;
+            await using (var connection = PluginSqliteVfs.Open(pages))
+            {
+                // SQL is evaluated by the same engine as on a file host. Only its temporary
+                // workspace and rollback journal are volatile. The VFS publishes no dirty page
+                // until both the plugin and SQLite have successfully committed.
+                await ExecuteAsync(connection,
+                    $"PRAGMA page_size={PluginPageFile.PageSize}; PRAGMA temp_store=MEMORY; PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON;",
+                    cancellationToken).ConfigureAwait(false);
+                if (pages.Length == 0) await CreateMetaTableAsync(connection, cancellationToken).ConfigureAwait(false);
+                pages.ReadOnly = readOnly;
+                if (readOnly)
+                {
+                    await ExecuteAsync(connection, "PRAGMA query_only=ON;", cancellationToken).ConfigureAwait(false);
+                    result = await callback(connection, cancellationToken).ConfigureAwait(false);
+                }
+                else result = await InTransactionAsync(connection, callback, cancellationToken).ConfigureAwait(false);
+            }
+            pages.ThrowIfFailed();
+            if (!readOnly) pages.Commit();
+            return result;
+        }
+        catch
+        {
+            pages.ThrowIfFailed();
+            throw;
+        }
+    }
+
     private async ValueTask<T> RunWriteAsync<T>(
         string owner,
         Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
@@ -738,21 +795,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         try
         {
             await using var connection = await OpenAsync(readOnly: false, create: false, cancellationToken).ConfigureAwait(false);
-            // IMMEDIATE: the lock is taken, and waited for, up front; a deferred transaction that upgrades later fails at once.
-            // The transaction is plain SQL, not a transaction object of the provider: the commands of the write do not
-            // have to name it.
-            await ExecuteAsync(connection, "BEGIN IMMEDIATE;", cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var result = await write(connection, cancellationToken).ConfigureAwait(false);
-                await ExecuteAsync(connection, "COMMIT;", CancellationToken.None).ConfigureAwait(false);
-                return result;
-            }
-            catch
-            {
-                await RollbackAsync(connection).ConfigureAwait(false);
-                throw;
-            }
+            return await InTransactionAsync(connection, write, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -761,6 +804,28 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             {
                 if (LogManager.IsInitialized) _logger.Warn($"A write of '{owner}' held the application database queue for {elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s. Writes should be short: commit more often.");
             }
+        }
+    }
+
+    private static async ValueTask<T> InTransactionAsync<T>(
+        SqliteConnection connection,
+        Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
+        CancellationToken cancellationToken)
+    {
+        // IMMEDIATE: the lock is taken, and waited for, up front; a deferred transaction that upgrades later fails at once.
+        // The transaction is plain SQL, not a transaction object of the provider: the commands of the write do not
+        // have to name it.
+        await ExecuteAsync(connection, "BEGIN IMMEDIATE;", cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await write(connection, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, "COMMIT;", CancellationToken.None).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            await RollbackAsync(connection).ConfigureAwait(false);
+            throw;
         }
     }
 

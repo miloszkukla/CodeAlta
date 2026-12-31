@@ -1,4 +1,3 @@
-using CodeAlta.Core.Storage;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
@@ -22,7 +21,7 @@ namespace CodeAlta.Plugins;
 /// write: the tables exist again, empty or as the restored copy had them.
 /// </para>
 /// </remarks>
-public sealed class PluginDatabase : IPluginDatabase
+public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
 {
     private const string BuiltInKeyPrefix = "builtin:";
     private const int MaxBuiltInIdLength = 24;
@@ -33,6 +32,7 @@ public sealed class PluginDatabase : IPluginDatabase
 
     private readonly IApplicationDatabase _database;
     private readonly CancellationToken _lifetime;
+    private readonly PluginDocumentScope? _documentScope;
 
     // The last migration the plugin asked for, and the generation of the file it ran on: a plugin migrates when it
     // is activated, and a file that is replaced while it runs (damage) has none of its tables, or older ones.
@@ -59,19 +59,15 @@ public sealed class PluginDatabase : IPluginDatabase
         TablePrefix = CreateTablePrefix(pluginRuntimeKey);
         if (database.Documents is { } documents)
         {
-            DocumentRoot = Path.Combine(database.DatabasePath, "plugins", TablePrefix);
-            Documents = new PluginDocuments(documents, DocumentRoot, lifetime);
+            var root = Path.Combine(database.DatabasePath, "plugins", TablePrefix);
+            _documentScope = new PluginDocumentScope(new PluginDocuments(documents, root, lifetime), root);
         }
     }
 
     /// <inheritdoc />
     public bool HasDatabase => true;
 
-    /// <inheritdoc />
-    public IProfileDocuments? Documents { get; }
-
-    /// <inheritdoc />
-    public string? DocumentRoot { get; }
+    PluginDocumentScope? IPluginDocumentSource.DocumentScope => _documentScope;
 
     /// <inheritdoc />
     public string TablePrefix { get; }
