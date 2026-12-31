@@ -97,7 +97,7 @@ model and one permission path.
 | --- | --- |
 | `IAgentProviderToolHost` | The provider runs tools itself; the session shows and records each call and supplies host handlers (permissions, user input). Tools never run twice. |
 | `IAgentProviderKeptConversation` | The provider keeps the conversation (a CLI transcript): a resumed session does not read its history, and passes `AgentTurnRequest.EarlierConversation` unread, loaded only if the provider cannot continue its own. It compacts itself (`IAgentProviderCompaction`). |
-| `IAgentProviderStandaloneTurns` | The provider that keeps its conversation can still run a turn of no session: no tool, nothing kept, nothing changed. A side question about a session and the safety analysis of an artifact (`alta artifact analyze`) are asked that way; a provider without it answers neither. |
+| `IAgentProviderStandaloneTurns` | A provider that keeps its conversation can run a tool-free request outside the session. Separate prompt suggestions, standalone side questions and artifact safety analysis (`alta artifact analyze`) use this capability. |
 | `IAgentProviderInstructionsChannel` | Instructions reach the model another way than system/developer messages (appended system prompt, first prompt); recorded with the system prompt. |
 | `IAgentProviderExternalTurns`, `IAgentProviderSharedConversation` | The conversation is shared with other programs (see "Turns made outside CodeAlta"). |
 
@@ -291,20 +291,33 @@ Composition is deterministic and file-backed: large static prompt text belongs i
 A title carries its source (`AgentSessionSummary.TitleSource`): `user` titles are never replaced; `auto` titles change
 according to the title mode (`[sessions] title` or the session's own `title_mode`: first prompt, last message, or the
 model's `<session_title>` tag). Only the live `AgentSession` writes automatic titles, through `UpdateSummaryAsync`, so a
-rename during a run wins. In a desktop, or a node (which carries it to the desktop or the phone that drives the session),
-a session the user writes in may ask the model for a `<next_prompt>` suggestion. Both tags are removed wherever
-assistant text leaves the session (timeline, journal content events, parent notifications, plugins); the raw assistant
-message keeps them. The guidance paragraphs are per run, so a change of mode needs no new attachment.
+rename during a run wins.
 
-A suggestion is told after the Idle event (`AgentPromptSuggestionEvent`, not history) and kept in the summary with the
-run it answers (`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`), so it outlives the attachment: idle
-detach and a restart keep it. The admission of the next run clears it, before anything can fail or be aborted, as do a
-fork, a rewind, turns brought in by catch-up or from the cloud, and a catch-up that cannot follow a conversation rewound
-outside: the session no longer ends with the turn it answered. A new runtime entry is seeded from it; a session without
-an entry reports it through `GetShownStateAsync` and `ObserveOwnedStateAsync`, read from the projection cache, never from
-the history. Both restore it only as the session would be asked for one now: in a host that shows suggestions, while the
-setting is on, for a session without a parent or a child the user created, never for a sub-agent. The run tells apart
-the same text suggested by a later run, for a frontend that hides the suggestion a prompt was sent after.
+On Desktop and Node, `SessionRuntimeService` selects an `AgentPromptSuggestionStrategy` for each run of a session
+the user writes in, including a child the user created. Turning suggestions off or delegating to a sub-agent selects
+no strategy. An attached session picks up changes on its next run.
+
+- **Inline** adds a paragraph to the session instructions asking for a final `<next_prompt>` line. In either mode
+  the session strips this tag and `<session_title>` from the timeline, journal content events, parent notifications
+  and plugin events. The raw assistant message keeps both tags. Only inline mode uses the tagged suggestion.
+- **Separate** leaves prediction instructions out of the main request. After a successful user turn reaches idle,
+  `AgentSession` takes a bounded snapshot of recent masked user and assistant messages from memory.
+  `StandalonePromptPrediction` extracts the text and calls `AgentHub.AskWithoutSessionAsync` on the same provider,
+  with no tools or conversation handle. The request runs in the background and adds no messages to the session.
+  It runs outside the session's provider boundary, so confidential sessions cannot use it. A failure, an unsupported
+  provider or an invalid result leaves the completed turn intact and yields no suggestion.
+
+`AgentSession` cancels a pending prediction on a new run, abort or disposal. Even if the provider ignores cancellation,
+the session checks the pending request's identity and current strategy under the state gate before publishing.
+Both modes emit `AgentPromptSuggestionEvent` after idle and store the result in the summary with the run it answers
+(`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`). The run ID lets a frontend distinguish identical
+text suggested for different turns. The event stays out of conversation history.
+
+A saved suggestion survives idle detach and restart. Admitting the next run clears it before that run can fail or
+abort. Fork, rewind and changes to the conversation through catch-up or cloud import also invalidate it.
+The projection cache supplies the suggestion to new runtime entries and to `GetShownStateAsync` and
+`ObserveOwnedStateAsync` for sessions without an entry. Restoration requires a host that shows suggestions, the
+setting enabled and a session the user writes in.
 
 ## Compaction
 

@@ -313,21 +313,31 @@ Only you can change these two settings, globally or for a space. A provider can 
 
 ## Prompt suggestions
 
-After a turn, the model suggests what you may write next, such as `go ahead` or `run the tests`. CodeAlta Desktop shows it in the empty prompt, with **Tab or → takes the suggestion** above it.
+After a reply, CodeAlta Desktop may suggest what to write next, such as `run the tests`. The suggestion appears in the empty prompt.
 
-- Press `Tab` or `→` to put it in the prompt. Nothing is sent until you press `Enter`.
-- Type something else and the suggestion goes away; empty the prompt and it comes back. Each turn brings a new one, or none.
-- On the phone, the [Mobile plugin](../plugins/mobile.md#on-the-phone) shows it as a chip above the prompt: tap it to put it in the prompt.
-- For a [session on another machine](../fleet/sessions.md), suggestions appear while both computers have them on, whether that machine runs CodeAlta Desktop or CodeAlta Node. A machine that shows none may need an [update](../fleet/operations.md#update-all-your-machines).
+- Press `Tab` or `→` to insert it. You can edit it before pressing `Enter` to send.
+- Typing hides the suggestion. Clear the prompt to see it again. Once you send a new prompt, CodeAlta discards any late suggestion for the previous reply.
+- On the phone, tap the chip above the prompt in the [Mobile plugin](../plugins/mobile.md#on-the-phone) to insert the suggestion.
 
-The model writes the suggestion at the end of its answer, so it costs no extra request, and CodeAlta removes it from the answer you read. It works with every provider.
+Suggestions are on by default. In **Settings > Sessions > Prompt suggestions**, choose a **Suggestion mode** for your next turn.
 
-Suggestions are on by default. To turn them off, clear **Settings > Sessions > Prompt suggestions > Suggest the next prompt**, or write in `~/.alta/config.toml`:
+- **With the reply** (default) works with every provider. The model includes a suggestion in the same response, and CodeAlta removes it from the answer you read.
+- **Separate request** asks the same provider in the background after the reply. **This extra request may incur charges.** Leave **Suggestion model** blank to use the session model, or enter another model ID from that provider.
+
+The separate request includes excerpts from your recent prompts and the assistant's replies. It omits attachments, tool results and reasoning, and has no tools. CodeAlta skips it in [confidential sessions](../plugins/pseudonymizer.md) and with providers that cannot answer standalone requests.
+
+For a [remote session](../fleet/sessions.md), enable suggestions on both computers. Choose the mode and model on the computer running the session, whether it runs CodeAlta Desktop or CodeAlta Node. If suggestions do not appear, [check for updates](../fleet/operations.md#update-all-your-machines).
+
+To opt into separate requests in `~/.alta/config.toml`, use the following settings.
 
 ```toml
 [sessions]
-prompt_suggestions = false
+prompt_suggestions = true
+prompt_suggestion_mode = "separate"
+prompt_suggestion_model = ""  # Use the session model
 ```
+
+To switch back, set `prompt_suggestion_mode = "inline"`. To turn off both modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
 
 Sub-agents never get suggestions, and CodeAlta TUI shows none.
 
