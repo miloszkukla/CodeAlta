@@ -65,6 +65,9 @@ public sealed record AgentSessionMetadata(
     /// that a reader of the list uses instead of opening the journal.
     /// </summary>
     public string? JournalHeaderJson { get; init; }
+
+    /// <summary>Gets the original ownership of a passive native child.</summary>
+    public AgentNativeSessionBinding? NativeBinding { get; init; }
 }
 
 /// <summary>

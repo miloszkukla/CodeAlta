@@ -20,6 +20,7 @@ namespace CodeAlta.Agent;
 [JsonDerivedType(typeof(AgentBrowserPermissionRequest), "browser")]
 [JsonDerivedType(typeof(AgentCredentialPermissionRequest), "credential")]
 [JsonDerivedType(typeof(AgentSessionDeletionPermissionRequest), "sessionDeletion")]
+[JsonDerivedType(typeof(AgentAdditionalPermissionRequest), "additionalPermissions")]
 public abstract record AgentPermissionRequest(
     ModelProviderId ProviderId,
     string SessionId,
@@ -126,6 +127,21 @@ public sealed record AgentFileChangePermissionRequest(
     string? GrantRoot,
     string? Reason)
     : AgentPermissionRequest(ProviderId, SessionId, Timestamp, RunId, InteractionId, Kind: "fileChange");
+
+/// <summary>Requests additional native filesystem or network capabilities.</summary>
+/// <param name="ProviderId">The configured provider.</param>
+/// <param name="SessionId">The owning session.</param>
+/// <param name="Timestamp">The request time.</param>
+/// <param name="RunId">The owning run.</param>
+/// <param name="InteractionId">The stable native interaction identity.</param>
+/// <param name="ReadPaths">Paths requested for reading.</param>
+/// <param name="WritePaths">Paths requested for writing.</param>
+/// <param name="Network">Whether network access is requested.</param>
+/// <param name="Reason">The native reason.</param>
+public sealed record AgentAdditionalPermissionRequest(
+    ModelProviderId ProviderId, string SessionId, DateTimeOffset Timestamp, AgentRunId? RunId, string InteractionId,
+    IReadOnlyList<string> ReadPaths, IReadOnlyList<string> WritePaths, bool Network, string? Reason)
+    : AgentPermissionRequest(ProviderId, SessionId, Timestamp, RunId, InteractionId, Kind: "additionalPermissions");
 
 /// <summary>
 /// Permission request to load a skill an MCP server publishes: its instructions come from that server and may ask the

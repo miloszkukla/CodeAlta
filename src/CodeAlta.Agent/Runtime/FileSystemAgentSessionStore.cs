@@ -1619,8 +1619,16 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             return snapshot;
         }
 
+        // A provisional native binding can learn the spawning turn, but cannot change owners.
+        if (current.NativeBinding is { } original && snapshot.NativeBinding is { } changed && original != changed &&
+            (original.ParentTurnId is not null || (original with { ParentTurnId = changed.ParentTurnId }) != changed))
+        {
+            throw new IOException("A native child's immutable owner binding changed.");
+        }
+
         return snapshot with
         {
+            NativeBinding = snapshot.NativeBinding ?? current.NativeBinding,
             ParentSessionId = NormalizeOptionalText(snapshot.ParentSessionId) ?? NormalizeOptionalText(current.ParentSessionId),
             CreatedBySessionId = NormalizeOptionalText(snapshot.CreatedBySessionId) ?? NormalizeOptionalText(current.CreatedBySessionId),
             CreatedByRunId = snapshot.CreatedByRunId ?? current.CreatedByRunId,
@@ -1889,6 +1897,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             ViewState: localState,
             WorktreePath: string.IsNullOrWhiteSpace(summary.WorktreeDirectory) ? null : summary.WorktreeDirectory)
         {
+            NativeBinding = summary.NativeBinding,
             ForkedFrom = summary.ForkedFrom,
             NoParent = summary.NoParent,
             RewindCount = summary.RewindCount,

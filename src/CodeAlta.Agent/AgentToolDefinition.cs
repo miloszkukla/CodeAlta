@@ -277,6 +277,10 @@ public sealed record AgentToolResult(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentToolAppResult? App { get; init; }
 
+    /// <summary>Gets whether this is an observed outcome or a placeholder synthesized during replay.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public AgentToolResultOrigin Origin { get; init; }
+
     /// <summary>
     /// Gets the value a script of Code Mode receives for the call, as described by <see cref="AgentToolSpec.OutputSchema"/>,
     /// or null when it receives the text. A script receives it whether or not the call succeeded (a command that exits
@@ -325,6 +329,15 @@ public sealed record AgentToolAppResult(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Arguments { get; init; }
+}
+
+/// <summary>Identifies the evidence behind a persisted tool result.</summary>
+public enum AgentToolResultOrigin
+{
+    /// <summary>The tool produced this outcome.</summary>
+    Observed,
+    /// <summary>Replay synthesized this placeholder without observing a tool outcome.</summary>
+    SyntheticRecovery,
 }
 
 /// <summary>

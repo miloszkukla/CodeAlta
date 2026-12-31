@@ -241,6 +241,18 @@ public class AgentSessionCreateOptions
     /// </summary>
     public IReadOnlyList<AgentToolDefinition>? Tools { get; init; }
 
+    /// <summary>Gets or initializes the host of passive native descendants.</summary>
+    public AgentNativeChildHost? NativeChildren { get => _nativeChildren; init => _nativeChildren = value; }
+    private AgentNativeChildHost? _nativeChildren;
+
+    internal AgentSessionCreateOptions WithNativeChildren(AgentNativeChildHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        var copy = (AgentSessionCreateOptions)MemberwiseClone();
+        copy._nativeChildren = host;
+        return copy;
+    }
+
     /// <summary>
     /// Gets or initializes the built-in tools the session does without, by name (such as <c>shell_command</c>);
     /// <see langword="null"/> or empty for none. A provider that runs its own tools leaves out its counterparts.

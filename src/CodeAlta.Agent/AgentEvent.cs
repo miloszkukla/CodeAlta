@@ -25,6 +25,7 @@ namespace CodeAlta.Agent;
 [JsonDerivedType(typeof(AgentGenericPermissionRequest), "permissionGeneric")]
 [JsonDerivedType(typeof(AgentCommandPermissionRequest), "permissionCommand")]
 [JsonDerivedType(typeof(AgentFileChangePermissionRequest), "permissionFileChange")]
+[JsonDerivedType(typeof(AgentAdditionalPermissionRequest), "permissionAdditionalPermissions")]
 [JsonDerivedType(typeof(AgentSkillPermissionRequest), "permissionSkill")]
 [JsonDerivedType(typeof(AgentBrowserPermissionRequest), "permissionBrowser")]
 [JsonDerivedType(typeof(AgentCredentialPermissionRequest), "permissionCredential")]

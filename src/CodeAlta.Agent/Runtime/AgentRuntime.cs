@@ -67,6 +67,11 @@ public sealed class AgentRuntime : IAsyncDisposable
     /// <summary>Gets the store the sessions of this runtime are read from and written to.</summary>
     internal FileSystemAgentSessionStore SessionStore => Store;
 
+    internal bool HasRetainedProviderWork => _options.Providers.Any(provider => provider.TurnExecutor is IAgentProviderRetainedWork { HasRetainedWork: true });
+
+    internal Task WaitForProviderRetirementAsync()
+        => Task.WhenAll(_options.Providers.Select(provider => provider.TurnExecutor).OfType<IAgentProviderRetainedWork>().Select(provider => provider.WaitForRetirementAsync()));
+
     private FileSystemAgentSessionStore Store
     {
         get
@@ -100,11 +105,16 @@ public sealed class AgentRuntime : IAsyncDisposable
     }
 
     /// <inheritdoc />
-    public Task StopAsync(CancellationToken cancellationToken = default)
+    public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        foreach (var registration in _options.Providers)
+        {
+            if (registration.TurnExecutor is IAgentProviderRetainedWork provider)
+                await provider.ShutdownAsync().ConfigureAwait(false);
+        }
+
         _started = false;
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -235,6 +245,8 @@ public sealed class AgentRuntime : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         cancellationToken.ThrowIfCancellationRequested();
         var snapshot = await Store.ReadTransferSnapshotAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (snapshot.Summary.NativeBinding is not null)
+            throw new NotSupportedException("Native child views cannot change providers.");
         var provider = ResolveResumeProvider(options, snapshot.Summary);
         if (MatchesProvider(snapshot.Summary, provider.Provider))
             throw new InvalidOperationException("Provider transfer requires a different target provider.");
@@ -244,7 +256,8 @@ public sealed class AgentRuntime : IAsyncDisposable
         var summary = TransferSummaryToProvider(snapshot.Summary, options, state);
         cancellationToken.ThrowIfCancellationRequested();
         var candidate = new AgentSession(ProviderId, provider.Provider, summary, state, snapshot.History,
-            Store, provider.TurnExecutor, options, allowProviderContinuation: false, cachedModels: GetCachedModels(provider)) { ModelCatalog = ResolveModelCatalog(provider), SecretMasker = _options.SecretMasker, RequestGate = provider.RequestGate };
+            Store, provider.TurnExecutor, options, allowProviderContinuation: false, cachedModels: GetCachedModels(provider),
+            earlierHistory: null, attachProvider: false) { ModelCatalog = ResolveModelCatalog(provider), SecretMasker = _options.SecretMasker, RequestGate = provider.RequestGate };
         return new AgentPreparedTransfer(candidate, snapshot.Summary, snapshot.State, summary, state, snapshot.Revision);
     }
 
@@ -264,7 +277,26 @@ public sealed class AgentRuntime : IAsyncDisposable
             throw new KeyNotFoundException($"The session '{sessionId}' was not found for runtime '{ProviderId.Value}'.");
         }
 
+        if (summary.NativeBinding is { } native)
+        {
+            if (options.ProviderKey is { } requested && !string.Equals(requested, native.ProviderKey, StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException("Native child views cannot change providers.");
+            if (!_providersByKey.TryGetValue(native.ProviderKey, out var original) || original.TurnExecutor is not IAgentProviderNativeSessions children
+                || await NativeResumeRefusalAsync(options, cancellationToken).ConfigureAwait(false) is not null)
+                return new JournalNativeSessionView(ProviderId, native, Store);
+
+            var nativeState = await Store.GetStateAsync(sessionId, cancellationToken).ConfigureAwait(false)
+                ?? new AgentSessionState { SessionId = sessionId, ProtocolFamily = summary.ProtocolFamily, ProviderKey = native.ProviderKey, UpdatedAt = DateTimeOffset.UtcNow };
+            var nativeHistory = await Store.ReadEventsAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            return await children.ResumeNativeAsync(new(ProviderId, original.Provider, summary, nativeState, nativeHistory, Store, options), native, cancellationToken).ConfigureAwait(false);
+        }
+
         var provider = ResolveResumeProvider(options, summary);
+        // A refused transfer must leave the old provider's continuation intact.
+        if (provider.TurnExecutor is IAgentProviderRecovery &&
+            await NativeResumeRefusalAsync(options, cancellationToken).ConfigureAwait(false) is { } refusal)
+            throw new InvalidOperationException(refusal);
+
         var state = await Store.GetStateAsync(sessionId, cancellationToken).ConfigureAwait(false)
             ?? new AgentSessionState
             {
@@ -293,6 +325,22 @@ public sealed class AgentRuntime : IAsyncDisposable
             await Store.UpsertStateAsync(state, cancellationToken).ConfigureAwait(false);
         }
 
+        if (provider.TurnExecutor is IAgentProviderRecovery recovery)
+        {
+            // A fork or rewind continues with the history at the cut. Replaying a checkpoint from
+            // the source would attach both sessions to its owner or bring back removed turns.
+            if (state.ProviderBranch is not null)
+            {
+                state = state with { ProviderState = null, ProviderSessionId = null, ProviderBranch = null };
+                await Store.UpsertStateAsync(state, cancellationToken).ConfigureAwait(false);
+            }
+
+            var context = new AgentProviderSessionContext(ProviderId, provider.Provider, OverrideSummary(summary, options), state, history, Store, options);
+            var recovered = await recovery.RecoverAsync(context, cancellationToken).ConfigureAwait(false);
+            state = recovered.State;
+            history = recovered.History;
+        }
+
         (summary, state) = await RepairRecoveredUsageAsync(summary, state, history, earlier, provider, options, cancellationToken).ConfigureAwait(false);
 
         return new AgentSession(
@@ -307,6 +355,20 @@ public sealed class AgentRuntime : IAsyncDisposable
             allowProviderContinuation: false,
             cachedModels: GetCachedModels(provider),
             earlierHistory: earlier) { ModelCatalog = ResolveModelCatalog(provider), SecretMasker = _options.SecretMasker, RequestGate = provider.RequestGate };
+    }
+
+    // Recovery can start an agent process before the first turn. Ask the same router a turn asks:
+    // the host resolves its sandbox in RefuseRunAsync, so ProcessHost alone may still be unset.
+    private static async ValueTask<string?> NativeResumeRefusalAsync(AgentSessionResumeOptions options, CancellationToken cancellationToken)
+    {
+        if (options.ProviderBoundary?.IsConfidential == true)
+            return "A native agent cannot resume a confidential session.";
+        if (options.ToolInterceptor?.IsReadOnly == true)
+            return "A native agent cannot resume a read-only session.";
+        if (options.BuiltInToolRouter is not { } router) return null;
+        if (await router.RefuseRunAsync(true, cancellationToken).ConfigureAwait(false) is { } refusal)
+            return refusal;
+        return router.ProcessHost is null ? null : "A native agent cannot resume outside the session's sandbox.";
     }
 
     // What a session read again reads of its journal: what its provider needs, the rest when an action needs it.
@@ -369,6 +431,11 @@ public sealed class AgentRuntime : IAsyncDisposable
             }
         }
     }
+
+    internal bool HasNativeOwner(string ownerId) => _options.Providers.Any(provider => provider.TurnExecutor is IAgentProviderNativeSessions native && native.OwnsOwner(ownerId));
+    internal bool HasNativeStateOwner(AgentSessionState state)
+        => state.ProviderBranch is null && _options.Providers.Any(provider => provider.Provider.ProviderKey == state.ProviderKey
+            && provider.TurnExecutor is IAgentProviderNativeSessions native && native.OwnsStateOwner(state));
 
     private AgentRuntimeProviderRegistration ResolveProvider(string? providerKey)
     {

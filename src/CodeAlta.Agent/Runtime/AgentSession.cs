@@ -4,6 +4,7 @@ using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using CodeAlta.Agent.Harness;
@@ -83,6 +84,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     // One write of nested records at a time, so that they reach the journal in their order.
     private readonly SemaphoreSlim _nestedRecordsWrite = new(1, 1);
     private readonly IDisposable? _backgroundTasksRegistration;
+    private readonly object? _providerAttachment;
+    private readonly SemaphoreSlim? _nativeInputGate;
+    private readonly Queue<(AgentProviderAcceptedInput Accepted, AgentSteerOptions Options)>? _acceptedNativeInputs;
     private readonly IDisposable? _remoteControlRegistration;
     private readonly SemaphoreSlim _stateGate = new(initialCount: 1, maxCount: 1);
     // Turns release the state gate while they run. Serialize their summary snapshots with live Rename separately.
@@ -215,7 +219,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentSessionCreateOptions options,
         bool allowProviderContinuation,
         IReadOnlyList<AgentModelInfo>? cachedModels,
-        AgentSessionEarlierHistory? earlierHistory)
+        AgentSessionEarlierHistory? earlierHistory,
+        bool attachProvider = true)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(summary);
@@ -247,6 +252,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         _firstPromptTitle = earlierHistory is null ? FirstPromptTitle(history) : null;
         _firstPromptTitleUnread = earlierHistory is not null;
         _allowProviderContinuation = allowProviderContinuation;
+        if (summary.NativeBinding is not null)
+            throw new NotSupportedException("Native child views cannot run an independent CodeAlta loop.");
         _summary = summary;
         _state = RebuildLoadedToolsState(RebuildLoadedSkillsState(state, history), history);
         _history = [.. history];
@@ -255,7 +262,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         {
             _historyDeltasByContent[delta.ContentId] = _historyDeltasByContent.GetValueOrDefault(delta.ContentId) + 1;
         }
-        _conversation = ReplayConversation(history, _state, out _lastUsagePrunedMediaCount);
+        _conversation = ReplayConversation(history, _state, out _lastUsagePrunedMediaCount,
+            normalizeMissingResults: turnExecutor is not IAgentProviderReplayPolicy { PreservePendingToolCalls: true });
         if (earlierHistory is { ConversationIncluded: false })
         {
             // The provider holds the conversation of the events not read: it is replayed only when the provider asks.
@@ -267,11 +275,26 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _state = _state with { Usage = AgentUsageFactory.AttachMessageCount(_state.Usage, 0) };
         }
         Provider = provider;
+        if (turnExecutor is IAgentProviderNativeSteering)
+        {
+            _nativeInputGate = new SemaphoreSlim(1, 1);
+            _acceptedNativeInputs = new();
+        }
+
+        if (attachProvider && turnExecutor is IAgentProviderAttachments attachments)
+        {
+            var context = new AgentProviderSessionContext(providerId, provider, summary, _state, history, store, options)
+            {
+                PublishEvents = PublishProviderEvents,
+            };
+            _providerAttachment = attachments.AttachSession(context);
+        }
+
         // A provider that goes on working outside the runs says so to those who listen to the session.
-        _remoteControlRegistration = turnExecutor is IAgentProviderRemoteControl remote
+        _remoteControlRegistration = attachProvider && turnExecutor is IAgentProviderRemoteControl remote
             ? remote.OnRemoteControlChanged(summary.SessionId, PublishRemoteControl)
             : null;
-        _backgroundTasksRegistration = turnExecutor is IAgentProviderBackgroundTasks background
+        _backgroundTasksRegistration = attachProvider && turnExecutor is IAgentProviderBackgroundTasks background
             ? background.OnBackgroundTasksChanged(summary.SessionId, PublishBackgroundTasks)
             : null;
     }
@@ -689,6 +712,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentPermissionRequestHandler MaskedPermissions(AgentPermissionRequestHandler handler)
         => SecretMasker is null ? handler : (request, token) => handler(Masked(request) as AgentPermissionRequest ?? request, token);
 
+    // The provider already journaled these events. Use the same ordered publication and bounded
+    // history as the foreground run, without appending them to the journal twice.
+    private void PublishProviderEvents(IReadOnlyList<AgentEvent> events)
+    {
+        if (_disposed) return;
+        var recorded = SecretMasker?.MaskEvents(events) ?? events;
+        AddToHistory(recorded);
+        PublishEvents(recorded);
+    }
+
     private void Publish(AgentEvent @event)
     {
         lock (_publication)
@@ -876,8 +909,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     instructionBundle.InstructionHash,
                     linkedCts.Token)
                 .ConfigureAwait(false);
-            await AppendUserMessageAsync(options.Input, runId, options.AskId, linkedCts.Token, options.SourceSessionId, options.Provenance,
-                options.IsProviderInitiated, options.IsNonHumanCaller).ConfigureAwait(false);
+            if (options.IsProviderInitiated && _turnExecutor is IAgentProviderNativeContext)
+            {
+                await AppendEventsAsync([new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId,
+                    AgentSessionUpdateKind.Info, "The provider started a turn.")], linkedCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await AppendUserMessageAsync(options.Input, runId, options.AskId, linkedCts.Token, options.SourceSessionId, options.Provenance,
+                    options.IsProviderInitiated, options.IsNonHumanCaller).ConfigureAwait(false);
+            }
 
             _state = _state with
             {
@@ -900,7 +941,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
             var wrap = _options.CreatePluginToolWrapperAsync is { } createWrapper
                 ? await createWrapper(SessionId, linkedCts.Token).ConfigureAwait(false) : null;
-            var runTools = new AgentRunTools(toolMap, wrap, IsDisabled)
+            var runTools = new AgentRunTools(toolMap, wrap, IsDisabled, _turnExecutor is IAgentProviderNativeContext ? InterceptedTool : null)
             {
                 Interactive = !options.IsNonHumanCaller && !options.IsRelayed && !options.IsProviderInitiated
                     && options.SourceSessionId is null && options.Provenance is null && options.AskId is null,
@@ -915,6 +956,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 OnInteractiveAsk = options.OnInteractiveAsk ?? _options.OnInteractiveAsk,
                 Tools = allTools,
+                RunTools = runTools,
+                ExecutionToken = linkedCts.Token,
+                Attachment = _providerAttachment,
                 RunUnmatchedToolAsync = (definition, arguments, token) => RunUnmatchedProviderToolAsync(toolRun, definition, arguments, token),
             });
 
@@ -934,6 +978,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     allTools = next;
                     toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
                     toolRun.Tools = toolMap;
+                }
+
+                if (_nativeInputGate is not null)
+                {
+                    await _nativeInputGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+                    try { await AppendAcceptedNativeInputsAsync(runId).ConfigureAwait(false); }
+                    finally { _nativeInputGate.Release(); }
                 }
 
                 _ = await AppendPendingSteerInputsAsync(runId, linkedCts.Token).ConfigureAwait(false);
@@ -977,15 +1028,33 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         modelIdOverride: isModelOverridden ? runModelId : null)
                     .ConfigureAwait(false);
 
-                // The suggestion is the one of the last answer: an answer without one suggests nothing.
-                nextPrompt = await AppendAssistantMessageAsync(
-                        response,
-                        runId,
-                        instructionBundle.SystemMessage,
-                        instructionBundle.DeveloperInstructions,
-                        modelInfo,
-                        linkedCts.Token)
-                    .ConfigureAwait(false);
+                // A native steer can complete while the turn is streaming. Journal it before the response
+                // and only advance the provider's history reference once both messages are durable.
+                if (_nativeInputGate is not null)
+                    await _nativeInputGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+                try
+                {
+                    var steering = _turnExecutor as IAgentProviderNativeSteering;
+                    if (steering is not null)
+                    {
+                        await AppendAcceptedNativeInputsAsync(runId).ConfigureAwait(false);
+                        response = await steering.RebaseResponseAsync(SessionId, runId, response, _conversation.ToArray(), linkedCts.Token).ConfigureAwait(false);
+                    }
+
+                    // The suggestion is the one of the last answer: an answer without one suggests nothing.
+                    nextPrompt = await AppendAssistantMessageAsync(
+                            response,
+                            runId,
+                            instructionBundle.SystemMessage,
+                            instructionBundle.DeveloperInstructions,
+                            modelInfo,
+                            linkedCts.Token)
+                        .ConfigureAwait(false);
+
+                    if (steering is not null)
+                        await steering.CommitConversationAsync(SessionId, runId, _conversation.ToArray(), linkedCts.Token).ConfigureAwait(false);
+                }
+                finally { _nativeInputGate?.Release(); }
 
                 var toolCalls = response.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>().ToArray();
                 if (toolCalls.Length == 0)
@@ -1227,6 +1296,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         SemaphoreSlim gate,
         CancellationToken cancellationToken)
     {
+        // A failed intent write must prevent execution and cannot become a tool result.
+        if (_turnExecutor is IAgentProviderToolCommit commit)
+            await commit.BeforeToolAsync(SessionId, toolCall, cancellationToken).ConfigureAwait(false);
+
         var initialToolCall = toolCall;
         // Keep the activity kind consistent with the Requested event already emitted for this ActivityId so live
         // projections never orphan an in-flight ToolCall row if late arguments reclassify it as a skill activation.
@@ -1420,10 +1493,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             result = CreateToolExecutionFailureResult(toolCall.Name, ex);
+            if (_turnExecutor is IAgentProviderToolOutcomeOrigin origin)
+                result = result with { Origin = origin.FailureOrigin(SessionId, toolCall.CallId, ex) };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             result = CreateToolExecutionFailureResult(toolCall.Name, ex);
+            if (_turnExecutor is IAgentProviderToolOutcomeOrigin origin)
+                result = result with { Origin = origin.FailureOrigin(SessionId, toolCall.CallId, ex) };
         }
         finally
         {
@@ -1589,6 +1666,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
             }
+
+            // Delivery to an external process follows the canonical result, never the other way round.
+            if (_turnExecutor is IAgentProviderToolCommit resultCommit)
+                await resultCommit.AfterToolAsync(SessionId, toolCall, toolResultPart.Result, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -2115,6 +2196,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        var native = _turnExecutor as IAgentProviderNativeSteering;
+        if (options.ExpectedTurnId is not null && native is null)
+            throw new NotSupportedException("This provider has no native turn identity for steering.");
+
+        AgentRunId runId;
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -2135,13 +2221,39 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 run.Relayed = true;
                 if (run.Tools is { } tools) tools.Interactive = false;
             }
-            _pendingSteerInputs.Enqueue(options);
-            return activeRunId;
+            if (native is null)
+            {
+                _pendingSteerInputs.Enqueue(options);
+                return activeRunId;
+            }
+
+            if (_activeRun is not { Closing: false } active || active.Id != activeRunId)
+                throw new InvalidOperationException("Native steering requires an active run.");
+            runId = activeRunId;
         }
         finally
         {
             _stateGate.Release();
         }
+
+        // Do not block abort on an app-server response. The provider rechecks both identities.
+        await _nativeInputGate!.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // A previous steer or the last response may have held this gate until the run closed.
+            await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (_activeRun is not { Closing: false } active || active.Id != runId || _activeRunId != runId)
+                    throw new InvalidOperationException("The native run ended before the steer was admitted.");
+            }
+            finally { _stateGate.Release(); }
+
+            var accepted = await native.SteerAsync(SessionId, runId, options, cancellationToken).ConfigureAwait(false);
+            _acceptedNativeInputs!.Enqueue((accepted, options));
+            return runId;
+        }
+        finally { _nativeInputGate.Release(); }
     }
 
     /// <inheritdoc />
@@ -2468,7 +2580,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         try
         {
-            if (_turnExecutor is IAgentProviderSessionCleanup providerSessionCleanup)
+            if (_providerAttachment is { } attachment && _turnExecutor is IAgentProviderAttachments attachments)
+            {
+                await attachments.DetachSessionAsync(attachment).ConfigureAwait(false);
+            }
+            else if (_turnExecutor is not IAgentProviderAttachments && _turnExecutor is IAgentProviderSessionCleanup providerSessionCleanup)
             {
                 await providerSessionCleanup.DisposeProviderSessionAsync(SessionId).ConfigureAwait(false);
             }
@@ -2480,6 +2596,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         _pendingSteerInputs.Clear();
         await WriteNestedRecordsAsync().ConfigureAwait(false);
+        _acceptedNativeInputs?.Clear();
+        _nativeInputGate?.Dispose();
         _stateGate.Dispose();
         _summaryGate.Dispose();
         lock (_publication)
@@ -2585,7 +2703,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         run.Release = new RunReleaseDecision(run);
         await run.Release.FinishAsync(
-            () => admitted && lifecycle is not null ? lifecycle.ClosingAsync(run.Id) : Task.CompletedTask,
+            () => !admitted ? Task.CompletedTask
+                : _turnExecutor is IAgentProviderRunLifetime || _nativeInputGate is not null
+                    ? CloseNativeRunAsync(run.Id, lifecycle)
+                    : lifecycle is not null ? lifecycle.ClosingAsync(run.Id) : Task.CompletedTask,
             callerRegistration.DisposeAsync,
             async retain =>
             {
@@ -2631,6 +2752,36 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 }
             }
             }, bodyFailure).ConfigureAwait(false);
+    }
+
+    private async Task CloseNativeRunAsync(AgentRunId runId, AgentRunLifecycle? lifecycle)
+    {
+        List<Exception> failures = [];
+        if (_nativeInputGate is not null)
+        {
+            // An acknowledged input belongs to this run even if an abort prevented the next response.
+            // Leave failed writes to durable provider recovery, never to the next run's input queue.
+            await _nativeInputGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try { await AppendAcceptedNativeInputsAsync(runId).ConfigureAwait(false); }
+            catch (Exception failure) { failures.Add(failure); }
+            finally
+            {
+                _acceptedNativeInputs!.Clear();
+                _nativeInputGate.Release();
+            }
+        }
+        if (_turnExecutor is IAgentProviderRunLifetime lifetime)
+        {
+            try { await lifetime.EndRunAsync(SessionId, runId).ConfigureAwait(false); }
+            catch (Exception failure) { failures.Add(failure); }
+        }
+        if (lifecycle is not null)
+        {
+            try { await lifecycle.ClosingAsync(runId).ConfigureAwait(false); }
+            catch (Exception failure) { failures.Add(failure); }
+        }
+        if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1) throw new AggregateException(failures);
     }
 
     // Shared by the actual Agent finish path and inert fixtures, not by provider/store emulation.
@@ -2965,6 +3116,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             ProcessHost = _options.BuiltInToolRouter?.ProcessHost,
             Conversation = ResolveAttachments(conversation ?? CreateProviderConversation().Messages, modelInfo),
             EarlierConversation = _earlierConversation,
+            CanonicalConversation = _turnExecutor is IAgentProviderNativeContext ? conversation ?? _conversation.ToArray() : null,
+            CommitProviderCheckpoint = _turnExecutor is IAgentProviderNativeContext ? CommitProviderCheckpointAsync : null,
             // The tools of scripts only are never offered to the model: a script calls them through its tool call.
             Tools = ModelTools(tools, takesOver: _turnExecutor is not IAgentProviderToolHost),
             CanUseProviderContinuation = _allowProviderContinuation,
@@ -2988,6 +3141,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentInlineMediaPruneResult CreateProviderConversation()
     {
         var pruned = AgentMediaCompaction.PruneInlineImages(_conversation, ShouldPreserveInlineMediaForActiveRun);
+        if (_turnExecutor is IAgentProviderReplayPolicy { PreservePendingToolCalls: true }) return pruned;
         var recoverMissingToolResultsBeforeIndex = _activeRunConversationStartIndex ?? pruned.Messages.Count;
         var normalized = AgentConversationToolCallRecovery.NormalizeForReplay(
             pruned.Messages,
@@ -3059,6 +3213,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 : null;
         }
 
+        // The native provider measures its own window, including any compaction since its previous answer.
+        if (_turnExecutor is IAgentProviderNativeContext && usage.Window is { CurrentTokens: >= 0 } measured)
+        {
+            return AgentUsageFactory.AttachMessageCount(usage with
+            {
+                Window = measured with { Label = "Active context window" },
+                PromptCacheExpiresAt = AgentUsageFactory.ResolvePromptCacheExpiry(previousUsage, usage),
+            }, conversation.Count);
+        }
+
         // CreateOperationUsage has no message count: prefer the cache-inclusive input and output
         // of this request to a provider total. A window reported alone still covers this response.
         // Providers keeping their own context can count messages from the unread prefix too.
@@ -3119,7 +3283,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             : null;
 
     private async Task AppendUserMessageAsync(AgentInput input, AgentRunId runId, string? askId, CancellationToken cancellationToken, string? sourceSessionId = null,
-        string? provenance = null, bool providerInitiated = false, bool isNonHumanCaller = false)
+        string? provenance = null, bool providerInitiated = false, bool isNonHumanCaller = false, string? nativeClientMessageId = null)
     {
         // What the host says the prompt is; else what its identity says: a turn the provider started by itself, or the
         // answer to a question. A prompt with neither is one the user typed.
@@ -3131,12 +3295,22 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             AgentConversationRole.User,
             MapInputItems(input.Items)) { IsInteractiveUserInput = interactive };
         var now = DateTimeOffset.UtcNow;
+        var serializedInput = SerializeAgentInput(input);
+        var recordedInput = serializedInput;
+        if (nativeClientMessageId is not null)
+        {
+            var identified = JsonNode.Parse(serializedInput.GetRawText())!.AsObject();
+            identified["nativeClientMessageId"] = nativeClientMessageId;
+            using var identifiedDocument = JsonDocument.Parse(identified.ToJsonString());
+            recordedInput = identifiedDocument.RootElement.Clone();
+        }
+
         var rawEvent = new AgentRawEvent(
             ProviderId,
             SessionId,
             now,
             UserMessageEventType,
-            SerializeAgentInput(input),
+            recordedInput,
             runId);
         var userContent = new AgentContentCompletedEvent(
             ProviderId,
@@ -3146,10 +3320,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             AgentContentKind.User,
             // The message of a turn the provider started by itself is not one anyone wrote: its identifier says so, for
             // what lists the prompts of a session as points to continue from.
-            $"{(providerInitiated ? AgentSessionTurn.ProviderPromptPrefix : "user:")}{Guid.CreateVersion7()}",
+            nativeClientMessageId is null
+                ? $"{(providerInitiated ? AgentSessionTurn.ProviderPromptPrefix : "user:")}{Guid.CreateVersion7()}"
+                : $"native:user:{nativeClientMessageId}",
             null,
             RenderUserInput(input.Items),
-            SerializeAgentInput(input),
+            serializedInput,
             askId,
             string.IsNullOrWhiteSpace(sourceSessionId) ? null : sourceSessionId.Trim(),
             provenance,
@@ -3203,6 +3379,25 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         {
             await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task AppendAcceptedNativeInputsAsync(AgentRunId runId)
+    {
+        while (_acceptedNativeInputs!.TryDequeue(out var item))
+        {
+            var (accepted, options) = item;
+            await AppendUserMessageAsync(accepted.Input, runId, null, CancellationToken.None, options.SourceSessionId, options.Provenance,
+                isNonHumanCaller: options.IsNonHumanCaller, nativeClientMessageId: accepted.ClientMessageId).ConfigureAwait(false);
+            await ((IAgentProviderNativeSteering)_turnExecutor).CommitAcceptedInputAsync(SessionId, runId, accepted.ClientMessageId,
+                _conversation.ToArray(), CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask CommitProviderCheckpointAsync(string nativeSessionId, JsonElement checkpoint, CancellationToken cancellationToken)
+    {
+        var candidate = _state with { ProviderSessionId = nativeSessionId, ProviderState = checkpoint, UpdatedAt = DateTimeOffset.UtcNow };
+        await _store.UpsertStateAsync(candidate, cancellationToken).ConfigureAwait(false);
+        _state = candidate;
     }
 
     private async Task<bool> AppendPendingSteerInputsAsync(AgentRunId runId, CancellationToken cancellationToken)
@@ -3366,6 +3561,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentModelInfo? modelInfo,
         CancellationToken cancellationToken)
     {
+        var priorConversationCount = _conversation.Count;
         var hasDurableAssistantOutput = response.AssistantMessage.Parts.Count > 0 || !response.RequiresProviderFollowUp;
         if (hasDurableAssistantOutput)
         {
@@ -3397,7 +3593,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _lastUsagePrunedMediaCount = providerConversation.PrunedMediaCount;
         }
 
-        _state = _state with
+        var candidateState = _state with
         {
             ProviderSessionId = response.ProviderSessionId ?? _state.ProviderSessionId,
             ProviderState = response.ProviderState ?? _state.ProviderState,
@@ -3494,7 +3690,17 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 Usage: effectiveUsage) { Generation = response.Generation });
         }
 
-        await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _conversation.RemoveRange(priorConversationCount, _conversation.Count - priorConversationCount);
+            throw;
+        }
+
+        _state = candidateState;
         await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
         var preview = NormalizeOptionalText(AgentSessionTitleTag.Strip(response.Summary)) ?? ExtractAssistantSummary(response.AssistantMessage);
         await UpdateSummaryAsync(summary => summary with
@@ -4170,12 +4376,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _readFileGuard.Clear();
         }
 
-        AddToHistory(events);
         if (persistenceMode is AgentEventPersistenceMode.DurableCanonical)
         {
             await _store.AppendEventsAsync(_protocolFamily, _providerKey, SessionId, events, cancellationToken).ConfigureAwait(false);
         }
 
+        AddToHistory(events);
         PublishEvents(events);
     }
 
@@ -5465,7 +5671,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         return results;
     }
 
-    private static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items)
+    internal static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items)
     {
         var parts = new List<AgentMessagePart>(items.Count);
         var imageNumber = 0;
@@ -6333,15 +6539,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         return ReplayConversation(history, new AgentSessionState { SessionId = string.Empty, UpdatedAt = DateTimeOffset.UtcNow });
     }
 
-    private static List<AgentConversationMessage> ReplayConversation(
+    internal static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
-        AgentSessionState state)
-        => ReplayConversation(history, state, out _);
+        AgentSessionState state,
+        bool normalizeMissingResults = true)
+        => ReplayConversation(history, state, out _, normalizeMissingResults);
 
     private static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
         AgentSessionState state,
-        out (int Images, int Audio) prunedMediaCount)
+        out (int Images, int Audio) prunedMediaCount, bool normalizeMissingResults = true)
     {
         var conversation = new List<AgentConversationMessage>();
         AgentCompactionCheckpoint? latestCheckpoint = null;
@@ -6461,7 +6668,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
 
         prunedMediaCount = state.Usage is null ? default : AgentMediaCompaction.CountPrunableMedia(conversation, completedMessageCount);
-        var normalized = AgentConversationToolCallRecovery.NormalizeForReplay(conversation);
+        var normalized = normalizeMissingResults ? AgentConversationToolCallRecovery.NormalizeForReplay(conversation) : conversation;
         return ReferenceEquals(normalized, conversation) ? conversation : [.. normalized];
     }
 
@@ -6598,7 +6805,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         ModelProviderRuntimeDescriptor provider,
         IModelProviderTurnExecutor turnExecutor)
     {
-        if (turnExecutor is not IModelProviderModelCatalog modelCatalog)
+        if (turnExecutor is IAgentProviderNativeContext || turnExecutor is not IModelProviderModelCatalog modelCatalog)
         {
             return [];
         }
@@ -6638,6 +6845,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
     private async Task<AgentModelInfo?> ResolveModelInfoAsync(string? modelIdOverride, long? contextSizeOverride, CancellationToken cancellationToken)
     {
+        // A native session reports its own window. Use the catalog already discovered by the host.
+        // Probing the provider here could start another process before the session's sandbox check.
+        var modelCatalog = _turnExecutor is IAgentProviderNativeContext ? null : ModelCatalog ?? _turnExecutor as IModelProviderModelCatalog;
         if (!string.IsNullOrWhiteSpace(modelIdOverride) || contextSizeOverride is not null)
         {
             try
@@ -6649,7 +6859,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     return null;
                 }
 
-                var modelCatalog = ModelCatalog ?? _turnExecutor as IModelProviderModelCatalog;
                 var overrideModel = AgentModelIdentity.FindBestMatch(_cachedModels, targetModelId);
                 var overrideProvisional = overrideModel is not null &&
                     overrideModel.Capabilities?.TryGetValue(AgentModelInfo.ContextProvisionalKey, out var provisionalFlag) == true &&
@@ -6697,7 +6906,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var modelCatalog = ModelCatalog ?? _turnExecutor as IModelProviderModelCatalog;
             // A provisional model (not loaded yet) is read again; an empty catalog is read at all.
             if (modelCatalog is not null && (provisional || _cachedModels.Count == 0))
             {

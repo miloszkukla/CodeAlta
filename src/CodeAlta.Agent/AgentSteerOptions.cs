@@ -60,4 +60,10 @@ public sealed class AgentSteerOptions
 
     // Release copies made for this input only when the run confirms withdrawal. Unlike NotTaken this must never requeue it.
     internal Action? Withdrawn { get; init; }
+
+    /// <summary>
+    /// Gets or initializes the expected native turn identity for a provider with immediate steering.
+    /// Omission targets the native turn captured by the active run.
+    /// </summary>
+    public string? ExpectedTurnId { get; init; }
 }

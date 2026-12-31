@@ -127,7 +127,7 @@ internal static class AgentConversationToolCallRecovery
         return new AgentToolResult(
             Success: false,
             Items: [new AgentToolResultItem.Text(message)],
-            Error: message);
+            Error: message) { Origin = AgentToolResultOrigin.SyntheticRecovery };
     }
 
     private static List<AgentConversationMessage> CopyPriorMessages(

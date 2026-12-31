@@ -27,6 +27,7 @@ public sealed class AgentRunTools
 
     private readonly Registry _registry;
     private readonly Guid? _owner;
+    private readonly Func<string, AgentToolDefinition, AgentToolDefinition>? _bindNative;
 
     /// <summary>True only for a turn started by a direct, local user prompt. Never inferred from permission mode.</summary>
     public bool Interactive { get => _registry.Interactive; internal set => _registry.Interactive = value; }
@@ -39,12 +40,45 @@ public sealed class AgentRunTools
         foreach (var name in registeredNames) _registry.Tools[name] = null;
     }
 
-    internal AgentRunTools(IReadOnlyDictionary<string, AgentToolDefinition> tools, AgentPluginToolWrapper? wrap, Func<string, bool> disabled)
+    internal AgentRunTools(IReadOnlyDictionary<string, AgentToolDefinition> tools, AgentPluginToolWrapper? wrap, Func<string, bool> disabled,
+        Func<AgentToolDefinition, AgentToolDefinition>? interceptRegistration = null)
         : this()
     {
         foreach (var (name, tool) in tools) _registry.Tools.Add(name, tool);
         _registry.Wrap = wrap;
         _registry.Disabled = disabled;
+        // Initial definitions already carry the session's guards and hooks. Registrations made
+        // during a native turn can run before the next request builds a fresh intercepted map.
+        if (interceptRegistration is not null)
+            _bindNative = (name, tool) => ReferenceEquals(tools.GetValueOrDefault(name), tool) ? tool : interceptRegistration(tool);
+    }
+
+    internal AgentRunTools(IReadOnlyDictionary<string, AgentToolDefinition> tools)
+        : this(tools, null, static _ => false)
+    {
+    }
+
+    // The native bridge provides its own discovery. Script-only tools remain accessible only
+    // through a script, even when the caller already knows their names.
+    private static bool ExposedToNative(AgentToolDefinition? tool)
+        => tool is { Spec.Exposure: not AgentToolExposure.Scripts, Spec.SearchesDeferredTools: false };
+
+    internal IReadOnlyList<AgentToolSpec> Specifications()
+    {
+        lock (_registry.Gate)
+        {
+            return [.. _registry.Tools.Where(static pair => ExposedToNative(pair.Value))
+                .Select(static pair => pair.Value!.Spec with { Name = pair.Key })];
+        }
+    }
+
+    internal AgentToolDefinition? Find(string name)
+    {
+        var key = AgentToolBridge.GetRegisteredToolName(name);
+        AgentToolDefinition? tool;
+        lock (_registry.Gate) tool = _registry.Tools.GetValueOrDefault(key);
+        if (!ExposedToNative(tool)) return null;
+        return _bindNative?.Invoke(key, tool!) ?? tool;
     }
 
     private AgentRunTools(Registry registry, Guid owner) => (_registry, _owner) = (registry, owner);

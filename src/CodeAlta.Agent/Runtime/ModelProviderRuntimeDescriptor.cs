@@ -98,6 +98,9 @@ public enum AgentTransportKind
     /// An agent driven over the Agent Client Protocol (ACP), which runs its own loop and tools.
     /// </summary>
     AgentClientProtocol,
+
+    /// <summary>The Codex app-server, driven over its typed JSONL protocol.</summary>
+    CodexAppServer,
 }
 
 /// <summary>

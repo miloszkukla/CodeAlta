@@ -18,6 +18,80 @@ public interface IModelProviderModelCatalog
         CancellationToken cancellationToken = default);
 }
 
+// A provider with durable external outcomes must reconcile before missing results are synthesized.
+internal interface IAgentProviderReplayPolicy
+{
+    bool PreservePendingToolCalls { get; }
+}
+
+// The provider checkpoints its own conversation and may initiate a turn without user input.
+internal interface IAgentProviderNativeContext;
+
+// Native work remains owned across response segments and tool waits until the run is joined.
+internal interface IAgentProviderRunLifetime
+{
+    ValueTask EndRunAsync(string sessionId, AgentRunId runId);
+}
+
+// Effect intent precedes execution; the observed result is journaled before native delivery.
+internal interface IAgentProviderToolCommit
+{
+    ValueTask BeforeToolAsync(string sessionId, AgentMessagePart.ToolCall call, CancellationToken cancellationToken);
+    ValueTask AfterToolAsync(string sessionId, AgentMessagePart.ToolCall call, AgentToolResult result, CancellationToken cancellationToken);
+}
+
+// An attachment can retire while its provider still owns descendants or background work.
+internal sealed record AgentProviderSessionContext(ModelProviderId ProviderId, ModelProviderRuntimeDescriptor Provider,
+    AgentSessionSummary Summary, AgentSessionState State, IReadOnlyList<AgentEvent> History,
+    IAgentSessionJournalStore Store, AgentSessionCreateOptions Options)
+{
+    // These non-conversation events have already been committed by their original process owner.
+    internal Action<IReadOnlyList<AgentEvent>>? PublishEvents { get; init; }
+}
+
+internal interface IAgentProviderAttachments
+{
+    object AttachSession(AgentProviderSessionContext context);
+    ValueTask DetachSessionAsync(object attachment);
+}
+
+// Native children are resumed through their original owner, before any generic loop or replay repair.
+internal interface IAgentProviderNativeSessions
+{
+    bool OwnsOwner(string ownerId);
+    bool OwnsStateOwner(AgentSessionState state);
+    Task<IAgentSession> ResumeNativeAsync(AgentProviderSessionContext context, AgentNativeSessionBinding binding, CancellationToken cancellationToken);
+}
+
+// Releasing a parent attachment is different from shutting down its retained process owners.
+internal interface IAgentProviderRetainedWork
+{
+    bool HasRetainedWork { get; }
+    Task WaitForRetirementAsync();
+    Task ShutdownAsync();
+}
+
+// Recovery runs before constructing the generic conversation, without inventing observed outcomes.
+internal interface IAgentProviderRecovery
+{
+    Task<AgentProviderRecoveryResult> RecoverAsync(AgentProviderSessionContext context, CancellationToken cancellationToken);
+}
+
+internal sealed record AgentProviderRecoveryResult(AgentSessionState State, IReadOnlyList<AgentEvent> History);
+
+internal sealed record AgentProviderAcceptedInput(string ClientMessageId, AgentInput Input);
+
+internal interface IAgentProviderNativeSteering
+{
+    Task<AgentProviderAcceptedInput> SteerAsync(string sessionId, AgentRunId runId, AgentSteerOptions options, CancellationToken cancellationToken);
+    ValueTask CommitAcceptedInputAsync(string sessionId, AgentRunId runId, string clientMessageId,
+        IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken);
+    ValueTask<AgentTurnResponse> RebaseResponseAsync(string sessionId, AgentRunId runId, AgentTurnResponse response,
+        IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken);
+    ValueTask CommitConversationAsync(string sessionId, AgentRunId runId,
+        IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// A turn executor that keeps something for each session (a process of an agent CLI): the session releases it when
 /// it is closed.
@@ -75,6 +149,10 @@ public sealed record AgentProviderRunContext(
     /// exposed tool map atomically when <see cref="IAgentProviderToolHost.AttachRun"/> is called.
     /// </summary>
     public IReadOnlyList<AgentToolDefinition>? Tools { get; init; }
+
+    internal AgentRunTools? RunTools { get; init; }
+    internal CancellationToken ExecutionToken { get; init; }
+    internal object? Attachment { get; init; }
 
     /// <summary>
     /// Gets or initializes a handler that runs an already-exposed CodeAlta tool invoked directly over a provider's MCP
@@ -438,6 +516,12 @@ internal sealed class AgentTurnExecutionException : Exception
 /// </summary>
 public sealed record AgentTurnRequest
 {
+    // Providers with native effects must be able to await persistence before issuing a request.
+    internal Func<string, JsonElement, CancellationToken, ValueTask>? CommitProviderCheckpoint { get; init; }
+
+    // The durable history identity is independent of media pruning and attachment conversion.
+    internal IReadOnlyList<AgentConversationMessage>? CanonicalConversation { get; init; }
+
     /// <summary>
     /// Gets or initializes the configured provider descriptor.
     /// </summary>
@@ -795,4 +879,9 @@ public sealed record AgentTurnSessionUpdate
     /// unless this is set.
     /// </summary>
     public bool Durable { get; init; }
+}
+
+internal interface IAgentProviderToolOutcomeOrigin
+{
+    AgentToolResultOrigin FailureOrigin(string sessionId, string callId, Exception failure);
 }

@@ -46,6 +46,12 @@ public sealed record ModelProviderDescriptor
     public string ProviderType { get; init; }
 
     /// <summary>
+    /// Gets the native journal protocol when it differs from <see cref="ProviderType"/>.
+    /// A host can check ownership before creating a runtime for a recovered child.
+    /// </summary>
+    public string? NativeSessionProtocol { get; init; }
+
+    /// <summary>
     /// Gets the optional provider endpoint base URI.
     /// </summary>
     public Uri? BaseUri { get; init; }

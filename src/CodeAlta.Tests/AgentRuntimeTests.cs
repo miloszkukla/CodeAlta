@@ -1,12 +1,198 @@
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Tools;
 
 namespace CodeAlta.Tests;
 
 [TestClass]
 public sealed class AgentRuntimeTests
 {
+    [TestMethod]
+    public async Task NativeSteering_AbortJournalsAnAcknowledgedInputInTheOriginalRun()
+    {
+        using var temp = TestTempDirectory.Create();
+        var executor = new NativeSteeringExecutor();
+        await using var runtime = CreateAgentRuntime(temp.Path, executor);
+        await using var session = await runtime.CreateSessionAsync(new()
+        {
+            ProviderKey = "openai", WorkingDirectory = temp.Path,
+            OnPermissionRequest = static (_, _) => throw new AssertFailedException(),
+        });
+        var send = session.SendAsync(new() { Input = AgentInput.Text("initial") });
+        var runId = await executor.Started.Task.WithinAsync(TestTime.Seconds(10));
+        var handedBack = false;
+        await session.SteerAsync(new()
+        {
+            ExpectedRunId = runId, Input = AgentInput.Text("acknowledged"), SourceSessionId = "parent",
+            NotTaken = () => handedBack = true,
+        });
+        await session.AbortAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => send.WithinAsync(TestTime.Seconds(10)));
+
+        var history = await runtime.SessionStore.ReadEventsAsync(session.SessionId);
+        var input = history.OfType<AgentContentCompletedEvent>().Single(item => item.ContentId == "native:user:receipt");
+        Assert.AreEqual(runId, input.RunId);
+        Assert.AreEqual("parent", input.SourceSessionId);
+        Assert.AreEqual("acknowledged", input.Content);
+        Assert.IsFalse(handedBack);
+        Assert.AreEqual(runId, executor.Committed);
+    }
+
+    private sealed class NativeSteeringExecutor : IModelProviderTurnExecutor, IAgentProviderNativeSteering
+    {
+        public TaskCompletionSource<AgentRunId> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public AgentRunId? Committed { get; private set; }
+
+        public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
+            CancellationToken cancellationToken = default)
+        {
+            Started.SetResult(request.RunId);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new AssertFailedException("Expected the turn to be aborted.");
+        }
+
+        public Task<AgentProviderAcceptedInput> SteerAsync(string sessionId, AgentRunId runId, AgentSteerOptions options, CancellationToken cancellationToken)
+            => Task.FromResult(new AgentProviderAcceptedInput("receipt", options.Input));
+        public ValueTask CommitAcceptedInputAsync(string sessionId, AgentRunId runId, string clientMessageId,
+            IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Committed = runId;
+            return ValueTask.CompletedTask;
+        }
+        public ValueTask<AgentTurnResponse> RebaseResponseAsync(string sessionId, AgentRunId runId, AgentTurnResponse response,
+            IReadOnlyList<AgentConversationMessage> conversation, CancellationToken cancellationToken)
+            => throw new AssertFailedException("An aborted turn has no response.");
+        public ValueTask CommitConversationAsync(string sessionId, AgentRunId runId, IReadOnlyList<AgentConversationMessage> conversation,
+            CancellationToken cancellationToken) => throw new AssertFailedException("An aborted turn has no response.");
+    }
+
+    [TestMethod]
+    [DataRow(AgentProviderBranchKind.Fork)]
+    [DataRow(AgentProviderBranchKind.Rewind)]
+    public async Task NativeRecovery_DoesNotReattachTheOriginalProcessAfterBranching(AgentProviderBranchKind kind)
+    {
+        using var temp = TestTempDirectory.Create();
+        var executor = new NativeRecoveryExecutor();
+        await using var runtime = CreateAgentRuntime(temp.Path, executor);
+        var options = new AgentSessionResumeOptions
+        {
+            ProviderKey = "openai",
+            OnPermissionRequest = static (_, _) => throw new AssertFailedException(),
+        };
+        string id;
+        await using (var session = await runtime.CreateSessionAsync(options)) id = session.SessionId;
+        var store = runtime.SessionStore;
+        var state = await store.GetStateAsync(id);
+        Assert.IsNotNull(state);
+        await store.UpsertStateAsync(state with
+        {
+            ProviderSessionId = "source",
+            ProviderState = JsonSerializer.SerializeToElement("source-owner"),
+            ProviderBranch = new AgentProviderBranch(kind, AtEnd: kind == AgentProviderBranchKind.Fork),
+        });
+
+        await using var resumed = await runtime.ResumeSessionAsync(id, options);
+        Assert.IsNotNull(executor.Recovered);
+        Assert.IsNull(executor.Recovered.ProviderSessionId);
+        Assert.IsNull(executor.Recovered.ProviderState);
+        Assert.IsNull((await store.GetStateAsync(id))!.ProviderBranch);
+    }
+
+    [TestMethod]
+    public async Task NativeRecovery_RestrictedChildCanReadHistoryWithoutStartingTheProvider()
+    {
+        using var temp = TestTempDirectory.Create();
+        var executor = new NativeRecoveryExecutor();
+        await using var runtime = CreateAgentRuntime(temp.Path, executor);
+        var options = new AgentSessionResumeOptions
+        {
+            ProviderKey = "openai",
+            ToolInterceptor = AgentToolInterceptor.ReadOnly(null),
+            OnPermissionRequest = static (_, _) => throw new AssertFailedException(),
+        };
+        var binding = new AgentNativeSessionBinding
+        {
+            SessionId = "child", ProviderKey = "openai", WorkingDirectory = temp.Path, NativeSessionId = "native",
+            RootOwnerId = "owner", RootSessionId = "root", RootThreadId = "root-thread", ThreadId = "child-thread",
+            ParentSessionId = "root", ParentThreadId = "root-thread", ParentTurnId = "turn",
+        };
+        var store = runtime.SessionStore;
+        var now = DateTimeOffset.UtcNow;
+        await store.UpsertSessionAsync(new AgentSessionSummary
+        {
+            ProviderId = runtime.ProviderId, SessionId = binding.SessionId, ProviderKey = binding.ProviderKey,
+            ProtocolFamily = "openai-responses", CreatedAt = now, UpdatedAt = now, NativeBinding = binding,
+        });
+        await store.AppendEventsAsync("openai-responses", binding.ProviderKey, binding.SessionId,
+            [new AgentSessionUpdateEvent(runtime.ProviderId, binding.SessionId, now, null, AgentSessionUpdateKind.Info, "recorded")]);
+
+        await using var session = await runtime.ResumeSessionAsync(binding.SessionId, options);
+        var view = Assert.IsInstanceOfType<IAgentNativeSessionView>(session);
+        Assert.IsFalse(view.CanControl);
+        Assert.AreEqual(binding, view.Binding);
+        Assert.AreEqual(binding, (await store.GetSessionAsync(binding.SessionId))!.NativeBinding);
+        Assert.AreEqual("recorded", (await view.GetHistoryAsync()).OfType<AgentSessionUpdateEvent>().Single().Message);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => view.SendAsync(new() { Input = AgentInput.Text("change") }));
+        Assert.IsNull(executor.Recovered);
+    }
+
+    [TestMethod]
+    public void NativeTools_ScriptOnlyToolsCannotBeInvokedByGuessingTheirNames()
+    {
+        var tool = new AgentToolDefinition(new AgentToolSpec("hidden", "A script tool", JsonSerializer.SerializeToElement(new { })),
+            static (_, _) => throw new AssertFailedException());
+        var intercepted = 0;
+        var tools = new AgentRunTools(new Dictionary<string, AgentToolDefinition>(), null, static _ => false,
+            registered => { intercepted++; return registered; });
+        tools.AddScriptTools([tool]);
+        Assert.IsNull(tools.Find("hidden"));
+        Assert.AreEqual(0, tools.Specifications().Count);
+        Assert.AreEqual(0, intercepted);
+
+        tools.Promote([tool]);
+        Assert.IsNotNull(tools.Find("hidden"));
+        Assert.AreEqual(1, intercepted, "A tool promoted mid-turn must go through the session's hooks.");
+        Assert.AreEqual("hidden", tools.Specifications().Single().Name);
+    }
+
+    [TestMethod]
+    public void NativePermissions_RoundTripAsAnEventAndAsAPermissionRequest()
+    {
+        AgentPermissionRequest request = new AgentAdditionalPermissionRequest(new("agent"), "session", DateTimeOffset.UtcNow,
+            new AgentRunId("run"), "interaction", ["read"], ["write"], true, "check");
+        var asEvent = JsonSerializer.Deserialize(((AgentEvent)request).ToJson(), AgentJsonSerializerContext.Default.AgentEvent);
+        var asRequest = JsonSerializer.Deserialize(request.ToJson(), AgentJsonSerializerContext.Default.AgentPermissionRequest);
+        foreach (var value in new AgentEvent?[] { asEvent, asRequest })
+        {
+            var permissions = Assert.IsInstanceOfType<AgentAdditionalPermissionRequest>(value);
+            Assert.AreEqual("read", permissions.ReadPaths.Single());
+            Assert.AreEqual("write", permissions.WritePaths.Single());
+            Assert.IsTrue(permissions.Network);
+        }
+    }
+
+    private sealed class NativeRecoveryExecutor : IModelProviderTurnExecutor, IAgentProviderRecovery, IAgentProviderNativeSessions
+    {
+        public AgentSessionState? Recovered { get; private set; }
+        public bool OwnsOwner(string ownerId) => false;
+        public bool OwnsStateOwner(AgentSessionState state) => false;
+
+        public Task<AgentProviderRecoveryResult> RecoverAsync(AgentProviderSessionContext context, CancellationToken cancellationToken)
+        {
+            Recovered = context.State;
+            return Task.FromResult(new AgentProviderRecoveryResult(context.State, context.History));
+        }
+
+        public Task<IAgentSession> ResumeNativeAsync(AgentProviderSessionContext context, AgentNativeSessionBinding binding, CancellationToken cancellationToken)
+            => throw new AssertFailedException("A restricted child started a native process.");
+
+        public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
+            CancellationToken cancellationToken = default)
+            => throw new AssertFailedException("Recovery started a turn.");
+    }
+
     [TestMethod]
     public async Task AgentRuntime_CreateListResumeAndDelete_Works()
     {
