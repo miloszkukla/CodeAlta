@@ -241,6 +241,9 @@ There is no background copy or offline fallback.
 Plugins that use the connection supplied by `IPluginDatabase` can keep their existing SQL.
 CodeAlta runs the SQL locally, reads the required pages from RavenDB on demand and commits changed
 pages together. There is no local database file. RavenDB queries cannot inspect individual SQL rows.
+Each plugin in a new profile has its own SQL database, so two plugins can write concurrently
+from separate machines. SQL joins across plugins are unavailable in these profiles. Older profiles
+with a shared SQL database keep their original layout and conflicts. Upgrade all hosts together.
 The built-in Statistics plugin queries RavenDB documents directly. Files a plugin opens independently
 stay on disk.
 

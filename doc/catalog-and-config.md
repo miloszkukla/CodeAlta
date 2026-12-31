@@ -106,8 +106,8 @@ to preserve byte offsets. Each append currently rewrites the journal. Binary dat
 attachment on its owning document and is checked against its length and SHA-256 on read. Other
 collections include `CodeAltaProfileItems`, `CodeAltaProjects`, `CodeAltaArtifacts` and `CodeAltaAttachments`.
 
-`CodeAltaPluginSql` holds the [SQL plugin database](#sql-plugin-compatibility) head and page
-documents. RQL can inspect page revisions and lengths. SQL rows are encoded inside the pages.
+`CodeAltaPluginSql` holds each [SQL plugin database](#sql-plugin-compatibility) header, pages
+and prefix registration. RQL can inspect owners, page revisions and lengths. SQL rows are encoded inside the pages.
 Point all clients of a profile at the same RavenDB node and use a non-sharded database. A lagging
 replica can return stale pages, and the head and all changed pages must commit together.
 The built-in Statistics plugin keeps using native documents in `CodeAltaRecords`.
