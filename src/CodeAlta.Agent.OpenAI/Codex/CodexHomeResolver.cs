@@ -10,15 +10,8 @@ internal static class CodexHomeResolver
         string? userProfile = null,
         string? home = null)
     {
-        environment ??= Environment.GetEnvironmentVariables()
-            .Cast<System.Collections.DictionaryEntry>()
-            .ToDictionary(
-                static entry => (string)entry.Key,
-                static entry => entry.Value?.ToString(),
-                StringComparer.OrdinalIgnoreCase);
-
-        if (environment.TryGetValue(Variable, out var codexHome) &&
-            !string.IsNullOrWhiteSpace(codexHome))
+        var codexHome = environment is null ? Environment.GetEnvironmentVariable(Variable) : environment.GetValueOrDefault(Variable);
+        if (!string.IsNullOrWhiteSpace(codexHome))
         {
             return codexHome.Trim();
         }

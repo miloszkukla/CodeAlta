@@ -9,6 +9,23 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class PluginContributionAdapterServiceTests
 {
     [TestMethod]
+    public void ProcessEnvironment_UsesThePlatformsNameComparison()
+    {
+        var variables = new System.Collections.Hashtable { ["NO_PROXY"] = "upper", ["no_proxy"] = "lower" };
+        var snapshot = PluginAdapterOperationOptions.ProcessEnvironment(variables);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.AreEqual(1, snapshot.Count);
+            Assert.AreEqual(snapshot["NO_PROXY"], snapshot["no_proxy"]);
+        }
+        else
+        {
+            Assert.AreEqual("upper", snapshot["NO_PROXY"]);
+            Assert.AreEqual("lower", snapshot["no_proxy"]);
+        }
+    }
+
+    [TestMethod]
     public async Task ExecuteCommandAsync_InvokesMatchingContributionWithOperationContext()
     {
         var (registry, active) = await ActivateAsync<ComprehensivePlugin>();

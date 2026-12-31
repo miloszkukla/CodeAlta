@@ -13,6 +13,15 @@ namespace CodeAlta.Plugins;
 /// </summary>
 public sealed record PluginAdapterOperationOptions
 {
+    // Unix processes can contain both NO_PROXY and no_proxy. Keep the two values distinct.
+    internal static IReadOnlyDictionary<string, string?> ProcessEnvironment(System.Collections.IDictionary variables)
+    {
+        var snapshot = new Dictionary<string, string?>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (System.Collections.DictionaryEntry entry in variables)
+            if (entry.Key is string name) snapshot[name] = entry.Value?.ToString();
+        return snapshot;
+    }
+
     /// <summary>True only after the host positively identified an unrestricted session.</summary>
     public bool UnrestrictedSession { get; init; }
 

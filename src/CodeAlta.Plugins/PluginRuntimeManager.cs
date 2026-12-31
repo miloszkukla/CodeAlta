@@ -504,10 +504,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             ProjectPath = options.ProjectContext?.ProjectPath,
             HasInteractiveUi = !options.IsHeadless,
             ConfigurationPaths = [Path.Combine(options.GlobalRoot, "config.toml")],
-            Environment = Environment.GetEnvironmentVariables()
-                .Cast<System.Collections.DictionaryEntry>()
-                .Where(static entry => entry.Key is string)
-                .ToDictionary(static entry => (string)entry.Key, static entry => entry.Value?.ToString(), StringComparer.OrdinalIgnoreCase),
+            Environment = PluginAdapterOperationOptions.ProcessEnvironment(Environment.GetEnvironmentVariables()),
         };
 
     internal static IReadOnlyList<PluginRoot> BuildRoots(PluginRuntimeManagerOptions options)

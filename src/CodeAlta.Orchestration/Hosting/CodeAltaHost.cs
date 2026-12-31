@@ -1229,10 +1229,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             ConfigurationPaths = [Path.Combine(catalogOptions.GlobalRoot, "config.toml")],
             Environment = options.PluginEnvironment is not null
                 ? new Dictionary<string, string?>(options.PluginEnvironment, StringComparer.OrdinalIgnoreCase)
-                : Environment.GetEnvironmentVariables()
-                .Cast<System.Collections.DictionaryEntry>()
-                .Where(static entry => entry.Key is string)
-                .ToDictionary(static entry => (string)entry.Key, static entry => entry.Value?.ToString(), StringComparer.OrdinalIgnoreCase),
+                : PluginAdapterOperationOptions.ProcessEnvironment(Environment.GetEnvironmentVariables()),
         };
 
     /// <summary>
