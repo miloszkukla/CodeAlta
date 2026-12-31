@@ -747,6 +747,33 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task Prediction_UsesAnEphemeralThreadOutsideTheProjectAndReportsItsUsage()
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server);
+        var request = fixture.CreateStandaloneRequest("Predict.") with { IsPromptPrediction = true, FastMode = false };
+        Assert.IsInstanceOfType<IAgentProviderPromptPredictions>(fixture.Executor);
+        var result = await fixture.Executor.ExecuteStandaloneTurnAsync(request,
+            static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+        var start = server.RequestsOf("thread/start").Single()!.AsObject();
+        Assert.AreNotEqual(fixture.WorkingDirectory, start["cwd"]!.GetValue<string>());
+        Assert.IsTrue(start["ephemeral"]!.GetValue<bool>());
+        Assert.AreEqual(request.SystemMessage, start["baseInstructions"]!.GetValue<string>());
+        Assert.IsNull(start["developerInstructions"]);
+        Assert.IsFalse(start["config"]!["include_environment_context"]!.GetValue<bool>());
+        Assert.IsFalse(start["config"]!["allow_login_shell"]!.GetValue<bool>());
+        Assert.IsFalse(start["config"]!["features.shell_snapshot"]!.GetValue<bool>());
+        Assert.IsFalse(start["config"]!["features.shell_snapshot_v2"]!.GetValue<bool>());
+        Assert.IsTrue(start["config"]!["features.skip_host_skill_discovery"]!.GetValue<bool>());
+        Assert.AreEqual("disabled", start["config"]!["web_search"]!.GetValue<string>());
+        Assert.IsFalse(start["config"]!["features.image_generation"]!.GetValue<bool>());
+        Assert.IsEmpty(server.RequestsOf("thread/sample"));
+        Assert.AreEqual(120L, result.Usage?.LastOperation?.InputTokens);
+        Assert.AreEqual(60L, result.Usage?.LastOperation?.CachedInputTokens);
+        Assert.AreEqual(30L, result.Usage?.LastOperation?.OutputTokens);
+    }
+
+    [TestMethod]
     public async Task AStandaloneTurn_RunsInAnEphemeralReadOnlyThreadWithoutTools_AndStopsItsProcess()
     {
         var server = new CodexAppServerFake

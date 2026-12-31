@@ -11,7 +11,7 @@ namespace CodeAlta.Agent.Mistral;
 /// without its state: <c>store</c> is false, no earlier response is named, and the whole conversation goes with each
 /// request. The models are the ones of the Mistral provider, with their reasoning efforts.
 /// </summary>
-internal sealed class MistralResponsesTurnExecutor(MistralProviderOptions provider) : IModelProviderTurnExecutor, IModelProviderModelCatalog
+internal sealed class MistralResponsesTurnExecutor(MistralProviderOptions provider) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderPromptPredictions
 {
     /// <summary>The protocol family of a Mistral provider on the Responses API.</summary>
     public const string ProtocolFamily = "mistral-responses";

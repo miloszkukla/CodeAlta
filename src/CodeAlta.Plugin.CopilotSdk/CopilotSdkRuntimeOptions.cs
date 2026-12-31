@@ -35,7 +35,8 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
                 ? GitHubTokenProviderResult.FromToken(new() { AccessToken = token, ExpiresIn = 8 * 60 * 60 }) : GitHubTokenProviderResult.Cancel(),
     };
 
-    public async Task<ICopilotSdkClient> StartAsync(string cwd, CancellationToken ct, AgentProcessEnvironment? environment = null, IReadOnlyDictionary<string, string>? sandboxEnvironment = null)
+    public async Task<ICopilotSdkClient> StartAsync(string cwd, CancellationToken ct, AgentProcessEnvironment? environment = null,
+        IReadOnlyDictionary<string, string>? sandboxEnvironment = null, bool prediction = false)
     {
         if (CopilotSdkSettings.Validate(provider, resolveCopilotFolder) is { Count: > 0 } problems) throw new InvalidOperationException(string.Join(" ", problems));
         var path = Settings.Command is { } command ? CopilotSdkSettings.Expand(command) : (await installer.EnsureInstalledAsync(null, ct).ConfigureAwait(false)).Executable;
@@ -46,7 +47,7 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
         var home = Directory.CreateDirectory(Home).FullName;
         return await factory.StartAsync(new CopilotClientOptions
         {
-            Mode = CopilotClientMode.CodingAgent,
+            Mode = prediction ? CopilotClientMode.Empty : CopilotClientMode.CodingAgent,
             GitHub = new() { Token = token, UseLoggedInUser = local },
             Runtime = RuntimeConnection.ForSpawnedStdio(path, environment: ChildEnvironment(environment, sandboxEnvironment), workingDirectory: cwd, baseDirectory: home),
         }, ct).ConfigureAwait(false);

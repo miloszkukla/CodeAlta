@@ -46,6 +46,7 @@ internal sealed class AnthropicAdaptiveThinkingChatClient(IChatClient inner, boo
     /// request is sent <c>speed: "fast"</c> with them, on the Claude API only.
     /// </summary>
     internal const string FastModeKey = "codealta.anthropic.fast_mode";
+    internal const string PredictionKey = "codealta.anthropic.prompt_prediction";
 
     private const string BetaHeader = "anthropic-beta";
 
@@ -74,7 +75,8 @@ internal sealed class AnthropicAdaptiveThinkingChatClient(IChatClient inner, boo
     private ChatOptions? CreateOptions(ChatOptions? options)
     {
         var withThinking = WithFastMode(CreateThinkingOptions(options));
-        if (withThinking is null || !refusalFallback || !TakesDefaultFallback(withThinking.ModelId))
+        if (withThinking is null || !refusalFallback || !TakesDefaultFallback(withThinking.ModelId)
+            || options?.AdditionalProperties?.ContainsKey(PredictionKey) == true)
         {
             return withThinking;
         }

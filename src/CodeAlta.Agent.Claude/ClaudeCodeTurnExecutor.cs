@@ -25,6 +25,7 @@ internal sealed class ClaudeCodeTurnExecutor :
     IAgentProviderInstructionsChannel,
     IAgentProviderCloudSessions,
     IAgentProviderStandaloneTurns,
+    IAgentProviderPromptPredictions,
     IAsyncDisposable
 {
     private readonly ClaudeCodeModelProviderRuntimeOptions _options;
@@ -60,6 +61,9 @@ internal sealed class ClaudeCodeTurnExecutor :
 
     /// <summary>Gets where the reads of the transcripts of the sessions of this executor stopped.</summary>
     internal ClaudeCodeTranscriptPositions TranscriptPositions { get; } = new();
+
+    public IReadOnlyList<AgentModelInfo> KnownPredictionModels(IModelProviderModelCatalog? catalog)
+        => (catalog as ClaudeCodeModelCatalog)?.KnownModels ?? [];
 
     /// <inheritdoc />
     public Task<AgentTurnResponse> ExecuteTurnAsync(

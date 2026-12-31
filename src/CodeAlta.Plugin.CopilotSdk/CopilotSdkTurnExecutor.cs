@@ -16,6 +16,7 @@ internal sealed class CopilotSdkTurnExecutor :
     IAgentProviderPermissionMode,
     IAgentProviderInstructionsChannel,
     IAgentProviderStandaloneTurns,
+    IAgentProviderPromptPredictions,
     IAsyncDisposable
 {
     private readonly CopilotSdkRuntimeOptions _options;
@@ -28,6 +29,8 @@ internal sealed class CopilotSdkTurnExecutor :
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
     }
+
+    public IReadOnlyList<AgentModelInfo> KnownPredictionModels(IModelProviderModelCatalog? catalog) => _options.ModelOptions.Models ?? [];
 
     public Task<AgentTurnResponse> ExecuteTurnAsync(
         AgentTurnRequest request,
@@ -65,6 +68,8 @@ internal sealed class CopilotSdkTurnExecutor :
         ArgumentNullException.ThrowIfNull(onUpdate);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        if (request.IsPromptPrediction && request.ProcessHost is not null)
+            throw new NotSupportedException("A standalone Copilot prediction cannot inherit the session sandbox.");
         await using var session = new CopilotSdkSession(request.SessionId, _options, standalone: true);
         return await session.ExecuteTurnAsync(request, onUpdate, static (_, _) => ValueTask.CompletedTask, stop.Token).ConfigureAwait(false);
     }

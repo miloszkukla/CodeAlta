@@ -65,6 +65,8 @@ internal sealed class ClaudeCodeModelCatalog : IModelProviderModelCatalog
     private DateTimeOffset _cachedAt;
     private (string Path, DateTime Written, string? Version)? _version;
 
+    internal IReadOnlyList<AgentModelInfo> KnownModels => Volatile.Read(ref _cached)?.Models ?? [];
+
     public ClaudeCodeModelCatalog(ClaudeCodeModelProviderRuntimeOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));

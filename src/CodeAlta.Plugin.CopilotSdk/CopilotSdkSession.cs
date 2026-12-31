@@ -73,7 +73,7 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
             var exposed = CopilotSdkToolBridge.Exposed(standalone ? [] : request.Tools);
             var toolsChanged = exposed.Count != _tools.Count || exposed.Any(pair => !_tools.TryGetValue(pair.Key, out var old) || old.Spec != pair.Value.Spec);
             _tools = exposed;
-            var instructions = Instructions(request);
+            var instructions = request.IsPromptPrediction ? request.SystemMessage ?? string.Empty : Instructions(request);
             var hash = HarnessInstructions.Hash(instructions);
             string? preamble = null;
             if (_session is null)
@@ -167,15 +167,28 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
 
     private async Task OpenAsync(AgentTurnRequest request, string? resumeId, string instructions, AgentSandboxSpecification? sandbox, bool interactive, CancellationToken ct)
     {
-        var cwd = sandbox?.WorkingDirectory ?? request.WorkingDirectory ?? Directory.CreateDirectory(options.ProbeDirectory).FullName;
-        _client = await options.StartAsync(cwd, ct, request.Environment, sandbox?.Environment).ConfigureAwait(false);
+        var cwd = sandbox?.WorkingDirectory ?? (request.IsPromptPrediction ? null : request.WorkingDirectory) ?? Directory.CreateDirectory(options.ProbeDirectory).FullName;
+        _client = await options.StartAsync(cwd, ct, request.Environment, sandbox?.Environment, prediction: request.IsPromptPrediction).ConfigureAwait(false);
         SessionOptionsBase config = resumeId is null ? new CreateSessionOptions() : new ResumeSessionOptions { ContinuePendingWork = false };
         var selection = ModelOptionsOf(request);
         config.Model = _model = request.ModelId;
         config.Inference.ReasoningEffort = _effort = selection.ReasoningEffort;
         config.Inference.ContextTier = _contextTier = selection.ContextTier;
         config.WorkingDirectory = cwd;
-        config.SystemMessage = new() { Mode = SystemMessageMode.Append, Content = instructions };
+        config.SystemMessage = new() { Mode = request.IsPromptPrediction ? SystemMessageMode.Replace : SystemMessageMode.Append, Content = instructions };
+        if (request.IsPromptPrediction)
+        {
+            // Host hooks run independently of repository hooks and tool approval, including on startup.
+            config.Hooks.EnableHostHooks = false;
+            config.Git.EnableHostGitOperations = false;
+            config.Skills.Enabled = false;
+            config.Execution.MaxToolTurns = 1;
+            config.State.Memory = new() { Enabled = false };
+            config.State.InfiniteSessions = new() { Enabled = false };
+            config.State.EnableCrossSessionStore = false;
+            config.State.SkipEmbeddingRetrieval = true;
+            config.State.EmbeddingCacheStorage = EmbeddingCacheStorageMode.InMemory;
+        }
         config.Instructions.SkipCustomInstructions = true;
         config.Events.Streaming = true;
         config.Permissions.OnRequest = DecideAsync;

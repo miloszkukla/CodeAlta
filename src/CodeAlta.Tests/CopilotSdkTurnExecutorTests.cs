@@ -592,12 +592,44 @@ public sealed class CopilotSdkTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task Prediction_UsesAutomationAndNoSavedCopilotContext()
+    {
+        await using var f = new Fixture();
+        f.Fake.Script = (_, _) =>
+        {
+            f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "prediction", Content = "ok" } });
+            return Task.CompletedTask;
+        };
+        var request = f.Request with { IsStandalone = true, IsPromptPrediction = true, SystemMessage = "Predict.", DeveloperInstructions = null };
+        Assert.IsInstanceOfType<IAgentProviderPromptPredictions>(f.Executor);
+        await f.Executor.ExecuteStandaloneTurnAsync(request, static (_, _) => ValueTask.CompletedTask, f.Timeout);
+        var config = f.Fake.Config!;
+        Assert.AreEqual(MessageSource.Automation("run"), f.Fake.Messages.Single().Source);
+        Assert.AreEqual(CopilotClientMode.Empty, f.Fake.Options!.Mode);
+        Assert.AreEqual(false, config.Hooks.EnableHostHooks);
+        Assert.AreEqual(false, config.Hooks.EnableRepositoryHooks);
+        Assert.AreEqual(false, config.EnableConfigDiscovery);
+        Assert.AreEqual(false, config.Git.EnableHostGitOperations);
+        Assert.AreEqual(false, config.Skills.Enabled);
+        Assert.IsNotNull(config.Hooks.Handlers!.OnPreToolUse);
+        Assert.AreEqual(SystemMessageMode.Replace, config.SystemMessage!.Mode);
+        Assert.AreNotEqual(request.WorkingDirectory, config.WorkingDirectory);
+        Assert.AreEqual(false, config.State.Memory!.Enabled);
+        Assert.AreEqual(false, config.State.InfiniteSessions!.Enabled);
+        Assert.AreEqual(false, config.State.EnableCrossSessionStore);
+        Assert.AreEqual(true, config.State.SkipEmbeddingRetrieval);
+        Assert.IsEmpty(config.Tools.AvailableTools!);
+        Assert.AreEqual("sdk", f.Fake.DeletedId);
+    }
+
+    [TestMethod]
     public async Task Standalone_HasNoToolsOrApprovalAndDeletesItsTemporarySession()
     {
         await using var f = new Fixture();
         f.Fake.Script = async (_, _) =>
         {
             Assert.IsInstanceOfType<CreateSessionOptions>(f.Fake.Config);
+            Assert.AreEqual(CopilotClientMode.CodingAgent, f.Fake.Options!.Mode);
             Assert.IsEmpty(f.Fake.Config.Tools.Definitions!);
             Assert.IsEmpty(f.Fake.Config.Tools.AvailableTools!);
             Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await f.Fake.Config.Permissions.OnRequest!(new PermissionRequestRead { Intention = "read", Path = "file" }, new()));

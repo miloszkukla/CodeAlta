@@ -16,6 +16,7 @@ internal sealed class CodexCliTurnExecutor :
     IAgentProviderPermissionMode,
     IAgentProviderInstructionsChannel,
     IAgentProviderStandaloneTurns,
+    IAgentProviderPromptPredictions,
     IAsyncDisposable
 {
     private readonly CodexCliRuntimeOptions _options;
@@ -28,6 +29,8 @@ internal sealed class CodexCliTurnExecutor :
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
     }
+
+    public IReadOnlyList<AgentModelInfo> KnownPredictionModels(IModelProviderModelCatalog? catalog) => _options.Profile.Models ?? [];
 
     public Task<AgentTurnResponse> ExecuteTurnAsync(
         AgentTurnRequest request,

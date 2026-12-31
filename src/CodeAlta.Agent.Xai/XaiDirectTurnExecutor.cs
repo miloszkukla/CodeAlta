@@ -6,7 +6,7 @@ using CodeAlta.Agent.OpenAI;
 
 namespace CodeAlta.Agent.Xai;
 
-internal sealed class XaiDirectTurnExecutor : IModelProviderTurnExecutor, IModelProviderModelCatalog
+internal sealed class XaiDirectTurnExecutor : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderPromptPredictions
 {
     private static readonly AgentProviderProfile OpenAIResponsesProfile = new()
     {

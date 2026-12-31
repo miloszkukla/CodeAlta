@@ -297,6 +297,21 @@ public interface IAgentProviderStandaloneTurns
 }
 
 /// <summary>
+/// A turn executor that opts in to automatic prompt predictions. A prediction must use only the supplied text,
+/// suppress hosted and local tools, omit local instructions and avoid saving a conversation. An agent that runs
+/// tools or keeps conversations must also implement <see cref="IAgentProviderStandaloneTurns"/>. A provider
+/// unable to enforce these conditions must refuse the request before sending any text.
+/// </summary>
+public interface IAgentProviderPromptPredictions
+{
+    /// <summary>
+    /// For an agent with standalone turns, returns model metadata already held by the provider. A prediction
+    /// must never start an ordinary discovery process, which may run hooks or load user settings.
+    /// </summary>
+    IReadOnlyList<AgentModelInfo> KnownPredictionModels(IModelProviderModelCatalog? catalog) => [];
+}
+
+/// <summary>
 /// A turn executor whose provider keeps the context of a session and compacts it itself.
 /// </summary>
 public interface IAgentProviderCompaction
@@ -628,6 +643,12 @@ public sealed record AgentTurnRequest
     /// </summary>
     public bool IsStandalone { get; init; }
 
+    /// <summary>
+    /// Whether this standalone request predicts the next user prompt automatically. Providers must keep the
+    /// request tool-free, including any hosted tools their own request customizations would enable.
+    /// </summary>
+    public bool IsPromptPrediction { get; init; }
+
     /// <summary>Whether this request belongs to a child session rather than the root task.</summary>
     public bool IsChildSession { get; init; }
 
@@ -642,6 +663,9 @@ public sealed record AgentTurnRequest
 /// </summary>
 public sealed record AgentTurnResponse
 {
+    /// <summary>Whether a provider refusal or safety decision rules out a next prompt for this turn.</summary>
+    public bool SuppressPromptPrediction { get; init; }
+
     // Measured by the session, not the provider.
     internal AgentGenerationSample? Generation { get; init; }
 

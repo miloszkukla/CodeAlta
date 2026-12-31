@@ -124,7 +124,16 @@ public sealed class AnthropicRefusalFallbackTests
         Assert.IsFalse(updates.Any(static update => update.Kind == AgentSessionUpdateKind.ModelChanged));
     }
 
-    private static async Task<(JsonDocument Body, List<string> Betas)> SendAsync(Uri baseUri, string modelId, bool refusalFallback, AgentReasoningEffort? reasoningEffort = null)
+    [TestMethod]
+    public async Task Prediction_DoesNotAskForARetryOnADifferentModel()
+    {
+        var sent = await SendAsync(new Uri("https://api.anthropic.com"), "claude-opus-5-5", refusalFallback: true, prediction: true);
+        Assert.IsFalse(sent.Body.RootElement.TryGetProperty("fallbacks", out _));
+        Assert.IsFalse(sent.Betas.Contains(Beta));
+    }
+
+    private static async Task<(JsonDocument Body, List<string> Betas)> SendAsync(Uri baseUri, string modelId, bool refusalFallback,
+        AgentReasoningEffort? reasoningEffort = null, bool prediction = false)
     {
         var bodies = new List<(string Body, List<string> Betas)>();
         var stream = AnthropicStopReasonTests.Stream(
@@ -132,7 +141,8 @@ public sealed class AnthropicRefusalFallbackTests
             """{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}""");
         var executor = CreateExecutor(baseUri, stream, bodies, refusalFallback);
 
-        _ = await executor.ExecuteTurnAsync(CreateRequest(baseUri, modelId, reasoningEffort), static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
+        var request = CreateRequest(baseUri, modelId, reasoningEffort) with { IsPromptPrediction = prediction, IsStandalone = prediction };
+        _ = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
 
         Assert.AreEqual(1, bodies.Count, "One request was sent.");
         return (JsonDocument.Parse(bodies[0].Body), bodies[0].Betas);

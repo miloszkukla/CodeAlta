@@ -45,6 +45,8 @@ internal static class ClaudeCodeStandaloneTurn
             throw new ArgumentException("A standalone turn ends with a user message.", nameof(request));
         }
 
+        if (request.IsPromptPrediction && (request.ProcessHost is not null || options.ExtraArguments.Count != 0))
+            throw new NotSupportedException("A restricted Claude Code prediction cannot use a session sandbox or extra CLI arguments.");
         var resolution = options.ResolveExecutable();
         if (resolution.Path is null)
         {
@@ -59,6 +61,9 @@ internal static class ClaudeCodeStandaloneTurn
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        // Avoid launching in the shared temporary directory, which can contain unrelated project files.
+        using var directory = request.IsPromptPrediction ? new PredictionDirectory() : null;
+        if (directory is not null) request = request with { WorkingDirectory = directory.Path };
         var launch = CreateLaunch(resolution.Path, options, request, withoutApiKey: apiKey == ClaudeCodeApiKeyDecision.Ignore);
         var events = Channel.CreateUnbounded<(string? Type, JsonElement Message)>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         var handler = new Handler(events.Writer);
@@ -104,6 +109,18 @@ internal static class ClaudeCodeStandaloneTurn
         }
     }
 
+    private sealed class PredictionDirectory : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("codealta-prediction-");
+        public string Path => _directory.FullName;
+
+        public void Dispose()
+        {
+            try { _directory.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     /// <summary>
     /// Creates the command line of the process: the one of a session, with the model and the effort of the request,
     /// without the tools of CodeAlta, then the options that leave out every tool of the CLI, every MCP server, the hooks,
@@ -116,7 +133,7 @@ internal static class ClaudeCodeStandaloneTurn
             ClaudeCodeLauncher.ToModelOption(request.ModelId),
             ClaudeCodeLauncher.ToEffort(request),
             request.Environment is { IsEmpty: false } environment ? environment : null,
-            ContextSize: request.ContextSize);
+            WithoutShell: request.IsPromptPrediction, ContextSize: request.ContextSize);
         // In the default mode the CLI asks before any tool runs, and is refused.
         var launch = ClaudeCodeLauncher.Create(executable, options, key, newSessionId: null, resumeSessionId: null, withTools: false,
             withoutApiKey: withoutApiKey, permissionMode: "default");
@@ -127,11 +144,12 @@ internal static class ClaudeCodeStandaloneTurn
             "--no-session-persistence",
             // No built-in tool, no MCP server of the settings or of claude.ai, no skill.
             "--tools", "",
-            "--strict-mcp-config",
             "--disable-slash-commands",
             // The hooks of the settings run commands: none runs.
-            "--settings", "{\"disableAllHooks\":true}",
+            "--settings", request.IsPromptPrediction ? "{\"disableAllHooks\":true,\"fastMode\":false}" : "{\"disableAllHooks\":true}",
         ];
+        // Restricted mode already sets --strict-mcp-config.
+        if (!request.IsPromptPrediction) arguments.Add("--strict-mcp-config");
         if (!string.IsNullOrWhiteSpace(request.SystemMessage))
         {
             // The prompt of Claude Code describes its tools and its ways of working: this turn has its own.
@@ -183,6 +201,9 @@ internal static class ClaudeCodeStandaloneTurn
         var parts = new List<AgentMessagePart>();
         (string Kind, string Text)? apiError = null;
         string? messageId = null;
+        string? model = null;
+        JsonElement? usage = null;
+        long? output = null;
         while (true)
         {
             (string? Type, JsonElement Message) @event;
@@ -206,6 +227,10 @@ internal static class ClaudeCodeStandaloneTurn
                     {
                         messageId = ClaudeCodeJson.TryGetObject(stream, "message", out var started) ? ClaudeCodeJson.GetString(started, "id") : null;
                     }
+                    else if (ClaudeCodeJson.GetString(stream, "type") == "message_delta" && ClaudeCodeJson.TryGetObject(stream, "usage", out var streamedUsage))
+                    {
+                        output = ClaudeCodeJson.GetInt64(streamedUsage, "output_tokens");
+                    }
                     else if (ClaudeCodeJson.GetString(stream, "type") == "content_block_delta" &&
                              ClaudeCodeJson.GetInt64(stream, "index") is { } index &&
                              ClaudeCodeJson.TryGetObject(stream, "delta", out var delta) &&
@@ -225,6 +250,8 @@ internal static class ClaudeCodeStandaloneTurn
                 case "assistant" when ClaudeCodeJson.TryGetObject(message, "message", out var assistant) &&
                                       ClaudeCodeJson.TryGetArray(assistant, "content", out var content):
                     var error = ClaudeCodeJson.GetString(message, "error");
+                    model = ClaudeCodeJson.GetString(assistant, "model") ?? model;
+                    if (ClaudeCodeJson.TryGetObject(assistant, "usage", out var assistantUsage)) usage = assistantUsage;
                     foreach (var block in content.EnumerateArray())
                     {
                         if (ClaudeCodeJson.GetString(block, "type") == "text" && ClaudeCodeJson.GetString(block, "text") is { } blockText &&
@@ -250,9 +277,33 @@ internal static class ClaudeCodeStandaloneTurn
                         parts.Add(new AgentMessagePart.Text(result));
                     }
 
-                    return new AgentTurnResponse { AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, parts) };
+                    // This is a new process and conversation. Its result totals are for this one request.
+                    if (ClaudeCodeJson.TryGetObject(message, "usage", out var resultUsage))
+                    {
+                        usage = resultUsage;
+                        output = ClaudeCodeJson.GetInt64(resultUsage, "output_tokens") ?? output;
+                    }
+                    return new AgentTurnResponse
+                    {
+                        AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, parts),
+                        Usage = UsageOf(message, model, usage, output),
+                    };
             }
         }
+    }
+
+    private static AgentSessionUsage? UsageOf(JsonElement result, string? model, JsonElement? usage, long? output)
+    {
+        var cost = ClaudeCodeJson.GetDouble(result, "total_cost_usd");
+        if (usage is null && output is null && cost is null) return null;
+        long? Tokens(string name) => usage is { } value ? ClaudeCodeJson.GetInt64(value, name) : null;
+        var read = Tokens("cache_read_input_tokens");
+        var write = Tokens("cache_creation_input_tokens");
+        var input = Tokens("input_tokens") + (read ?? 0) + (write ?? 0);
+        return new AgentSessionUsage(
+            LastOperation: new AgentOperationUsageSnapshot(model, input, output ?? Tokens("output_tokens"), read, write, read,
+                Cost: cost, DurationMs: ClaudeCodeJson.GetDouble(result, "duration_ms")),
+            Scope: AgentUsageScope.LastOperation, Source: AgentUsageSource.ProviderUsage, UpdatedAt: DateTimeOffset.UtcNow);
     }
 
     private static async Task InterruptAsync(ClaudeCodeConnection connection, TimeSpan timeout)

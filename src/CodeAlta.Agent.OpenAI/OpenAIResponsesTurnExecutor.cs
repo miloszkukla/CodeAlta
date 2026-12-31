@@ -23,7 +23,8 @@ namespace CodeAlta.Agent.OpenAI;
 internal sealed class OpenAIResponsesTurnExecutor(
     OpenAIProviderOptions provider,
     CodexSubscriptionConcurrencyLimiter? codexSubscriptionConcurrencyLimiter = null,
-    TimeProvider? timeProvider = null) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IModelProviderToolDeferral, IAgentProviderSessionCleanup, IAsyncDisposable
+    TimeProvider? timeProvider = null) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IModelProviderToolDeferral, IAgentProviderSessionCleanup,
+    IAgentProviderPromptPredictions, IAsyncDisposable
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.OpenAI");
     private static readonly ResponseReasoningEffortLevel XHighReasoningEffortLevel = new("xhigh");
@@ -112,6 +113,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(onUpdate);
         ArgumentNullException.ThrowIfNull(onSessionUpdate);
+        OpenAIModelRequestOverrides.CheckPredictionOptions(provider, request);
 
         // What the error of the turn says of its requests: how many were sent, over which transport, and the id the
         // provider gave the last one.
@@ -168,8 +170,9 @@ internal sealed class OpenAIResponsesTurnExecutor(
                             request.SessionId,
                             request.RunId,
                             request.Provider,
-                             turnState,
-                             requestContext));
+                            turnState,
+                            requestContext,
+                            request.IsPromptPrediction));
                     var fullOptions = await CreateRequestPayloadAsync(request, requestContext, cancellationToken).ConfigureAwait(false);
                     if (prunedAudio)
                     {
@@ -195,6 +198,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         $"request attempt={attempt} session={request.SessionId} run={request.RunId.Value} transport={initialTransport}");
                     ResponseResult? completedResponse = null;
                     ResponseResult? latestResponse = null;
+                    var refused = false;
                     var streamedOutputItems = new SortedDictionary<int, ResponseItem>();
                     var streamedOutputItemIds = new Dictionary<int, string>();
                     var streamedReasoningSummarySections = new HashSet<(string ItemId, int SummaryIndex)>();
@@ -302,6 +306,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                                         cancellationToken).ConfigureAwait(false);
                                     break;
                                 case StreamingResponseRefusalDeltaUpdate refusalDelta when !string.IsNullOrEmpty(refusalDelta.Delta):
+                                    refused = true;
                                     attemptState.EmittedAssistantDelta = true;
                                     await onUpdate(
                                         new AgentTurnDelta
@@ -534,6 +539,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     LogCodexDiagnostic("response", request, attempt, completedResponse.Id);
                     return new AgentTurnResponse
                     {
+                        SuppressPromptPrediction = refused || completedResponse.OutputItems.OfType<MessageResponseItem>()
+                            .Any(static item => item.Content.Any(static part => part.Kind == ResponseContentPartKind.Refusal)),
                         AssistantMessage = assistantMessage,
                         AssistantPartContentIds = assistantPartContentIds,
                         Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
@@ -1718,6 +1725,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 cancellationToken).ConfigureAwait(false);
         }
 
+        if (request.IsPromptPrediction && (options.Tools.Count != 0 || options.PreviousResponseId is not null))
+            throw new NotSupportedException("Predictions cannot use tools or a previous response.");
         return options;
     }
 

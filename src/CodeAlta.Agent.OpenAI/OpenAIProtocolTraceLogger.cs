@@ -27,7 +27,8 @@ internal sealed class OpenAIProtocolTraceLogger
         AgentTurnRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (options?.Enabled != true || string.IsNullOrWhiteSpace(options.StateRootPath))
+        // A temporary prediction has no session to own the transcript or remove it on deletion.
+        if (request.IsPromptPrediction || options?.Enabled != true || string.IsNullOrWhiteSpace(options.StateRootPath))
         {
             return null;
         }
@@ -46,7 +47,7 @@ internal sealed class OpenAIProtocolTraceLogger
         OpenAIResponsesClientFactoryContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (options?.Enabled != true || string.IsNullOrWhiteSpace(options.StateRootPath))
+        if (context.IsPromptPrediction || options?.Enabled != true || string.IsNullOrWhiteSpace(options.StateRootPath))
         {
             return null;
         }

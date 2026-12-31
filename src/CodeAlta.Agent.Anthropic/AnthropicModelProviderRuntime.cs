@@ -455,6 +455,10 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
 
     private static void ConfigureOptions(AgentTurnRequest request, ChatOptions options)
     {
+        // Automatic predictions must never opt into a retry on another model.
+        if (request.IsPromptPrediction)
+            (options.AdditionalProperties ??= [])[AnthropicAdaptiveThinkingChatClient.PredictionKey] = true;
+
         // The adaptive thinking client sends the highest effort of the client (ExtraHigh) as the one the model lists, and
         // as max when the session asks for Max, which the client has no level for.
         var highestEffort = request.ReasoningEffort == AgentReasoningEffort.Max ? "max" : ReadHighestEffort(request.ModelInfo);

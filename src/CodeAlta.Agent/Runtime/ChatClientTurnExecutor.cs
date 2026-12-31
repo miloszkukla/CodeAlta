@@ -21,7 +21,7 @@ internal delegate (IReadOnlyList<ChatMessage> Messages, ChatOptions Options) Cha
 /// <summary>
 /// Shared turn executor for provider SDKs that expose <see cref="IChatClient"/>.
 /// </summary>
-internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IModelProviderModelCatalog, IModelProviderToolDeferral
+internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IModelProviderModelCatalog, IModelProviderToolDeferral, IAgentProviderPromptPredictions
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.Runtime");
 

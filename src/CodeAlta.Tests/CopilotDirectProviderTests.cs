@@ -581,6 +581,33 @@ public sealed class CopilotDirectProviderTests
     }
 
     [TestMethod]
+    public async Task CopilotDirect_DoesNotMisclassifyAnAutomaticPredictionAsAnInteractiveRequest()
+    {
+        var executor = new CopilotDirectTurnExecutor(new CopilotDirectProviderOptions
+        {
+            ProviderKey = "copilot",
+            HttpClient = new HttpClient(new StubHandler(_ => throw new InvalidOperationException("No call expected."))),
+        });
+        var request = new AgentTurnRequest
+        {
+            Provider = new ModelProviderRuntimeDescriptor
+            {
+                ProviderKey = "copilot", DisplayName = "Copilot", ProtocolFamily = "copilot", TransportKind = AgentTransportKind.OpenAIChatCompletions,
+            },
+            ProviderId = new ModelProviderId("copilot"),
+            ModelId = "gpt-test",
+            SessionId = "prediction",
+            RunId = new AgentRunId("prediction"),
+            IsStandalone = true,
+            IsPromptPrediction = true,
+            Conversation = [new(AgentConversationRole.User, [new AgentMessagePart.Text("Predict.")])],
+            Tools = [],
+            State = new AgentSessionState { SessionId = "prediction", UpdatedAt = DateTimeOffset.UtcNow },
+        };
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask));
+    }
+
+    [TestMethod]
     public async Task CopilotDirect_ChatCompletions_SendsCopilotHeadersAndStreamsText()
     {
         var handler = new StubHandler(request =>

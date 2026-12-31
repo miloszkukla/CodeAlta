@@ -362,7 +362,8 @@ internal sealed record OpenAIResponsesClientFactoryContext(
     AgentRunId RunId,
     ModelProviderRuntimeDescriptor Provider,
     CodexTurnState? TurnState = null,
-    CodexSubscriptionRequestContext? RequestContext = null);
+    CodexSubscriptionRequestContext? RequestContext = null,
+    bool IsPromptPrediction = false);
 
 internal sealed record OpenAIResponsesWebSocketSessionFactoryContext(
     string? ModelId,

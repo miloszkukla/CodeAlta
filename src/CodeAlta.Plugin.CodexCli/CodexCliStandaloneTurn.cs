@@ -34,6 +34,8 @@ internal static class CodexCliStandaloneTurn
 
     private sealed record TurnEndedEvent(Turn Turn) : Event;
 
+    private sealed record UsageEvent(ThreadTokenUsage Usage) : Event;
+
     private sealed record ClosedEvent(string Message) : Event;
 
     /// <summary>Runs <paramref name="request"/> on its own, and stops the app-server it started once it ends.</summary>
@@ -46,7 +48,11 @@ internal static class CodexCliStandaloneTurn
         Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
         CancellationToken cancellationToken)
     {
-        var workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory) ? options.ProbeDirectory : request.WorkingDirectory;
+        // thread/sample inherits the source's full context and hosted tools. An isolated prediction must
+        // instead start a clean thread outside the project, even when the source thread is still open.
+        if (request.IsPromptPrediction && request.ProcessHost is not null)
+            throw new NotSupportedException("A standalone Codex prediction cannot inherit the session sandbox.");
+        var workingDirectory = request.IsPromptPrediction || string.IsNullOrWhiteSpace(request.WorkingDirectory) ? options.ProbeDirectory : request.WorkingDirectory;
         var command = await options.ResolveCommandAsync(progress: null, cancellationToken).ConfigureAwait(false);
         try
         {
@@ -93,7 +99,7 @@ internal static class CodexCliStandaloneTurn
                 await StartTurnAsync(client, request, threadId, workingDirectory, requests.Token).ConfigureAwait(false);
             }
 
-            return await ReadTurnAsync(events.Reader, options, onUpdate, cancellationToken).ConfigureAwait(false);
+            return await ReadTurnAsync(events.Reader, options, request.ModelId, onUpdate, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is CodexConnectionClosedException or TimeoutException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
@@ -124,8 +130,9 @@ internal static class CodexCliStandaloneTurn
                     Cwd = workingDirectory,
                     ApprovalPolicy = new AskForApproval.Untrusted(),
                     Sandbox = SandboxMode.ReadOnly,
-                    DeveloperInstructions = AgentInstructionText.Compose(request),
-                    Config = CreateThreadConfig(workingDirectory),
+                    BaseInstructions = request.IsPromptPrediction ? request.SystemMessage : null,
+                    DeveloperInstructions = request.IsPromptPrediction ? null : AgentInstructionText.Compose(request),
+                    Config = CreateThreadConfig(workingDirectory, request.IsPromptPrediction),
                     Model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId,
                     Ephemeral = true,
                     ServiceName = "codealta",
@@ -171,13 +178,14 @@ internal static class CodexCliStandaloneTurn
     }
 
     // Streams the text and the reasoning of the turn until it ends.
-    private static async Task<AgentTurnResponse> ReadTurnAsync(ChannelReader<Event> events, CodexCliRuntimeOptions options,
+    private static async Task<AgentTurnResponse> ReadTurnAsync(ChannelReader<Event> events, CodexCliRuntimeOptions options, string? model,
         Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken)
     {
         var text = new StringBuilder();
         var reasoning = new StringBuilder();
         var streamed = new HashSet<string>(StringComparer.Ordinal);
         string? textItem = null;
+        AgentSessionUsage? usage = null;
         while (true)
         {
             var next = await events.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -194,6 +202,13 @@ internal static class CodexCliStandaloneTurn
 
             switch (next)
             {
+                case UsageEvent updated:
+                    var last = updated.Usage.Last;
+                    usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(model, last.InputTokens, last.OutputTokens,
+                            last.CachedInputTokens, last.CacheWriteInputTokens, last.CachedInputTokens, last.ReasoningOutputTokens),
+                        Scope: AgentUsageScope.LastOperation, Source: AgentUsageSource.ProviderUsage, UpdatedAt: DateTimeOffset.UtcNow);
+                    break;
                 case DeltaEvent delta:
                     streamed.Add(delta.ItemId);
                     var value = delta.Text;
@@ -225,6 +240,7 @@ internal static class CodexCliStandaloneTurn
                     {
                         AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [.. parts]),
                         AssistantPartContentIds = ids,
+                        Usage = usage,
                     };
                 case ClosedEvent closed:
                     throw new AgentProviderFailureException($"{options.ProviderName} stopped: {closed.Message}", new AgentFailureInfo(AgentFailureKind.Unavailable));
@@ -257,6 +273,9 @@ internal static class CodexCliStandaloneTurn
 
         switch (notification)
         {
+            case ThreadTokenUsageUpdatedNotification usage:
+                events.TryWrite(new UsageEvent(usage.TokenUsage));
+                break;
             case AgentMessageDeltaNotification delta:
                 events.TryWrite(new DeltaEvent(AgentContentKind.Assistant, delta.ItemId, delta.Delta));
                 break;
@@ -307,13 +326,22 @@ internal static class CodexCliStandaloneTurn
 
     // The configuration of the thread, over the config.toml of the home: no web search, the tools of Codex that can be
     // turned off turned off, and the folder untrusted, so that Codex loads nothing of the project.
-    private static Dictionary<string, JsonElement> CreateThreadConfig(string workingDirectory)
+    private static Dictionary<string, JsonElement> CreateThreadConfig(string workingDirectory, bool prediction)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             writer.WriteString("web_search", "disabled");
+            if (prediction)
+            {
+                // Omit host paths and shell metadata, and do not source the user's login profile.
+                writer.WriteBoolean("include_environment_context", false);
+                writer.WriteBoolean("allow_login_shell", false);
+                writer.WriteBoolean("features.shell_snapshot", false);
+                writer.WriteBoolean("features.shell_snapshot_v2", false);
+                writer.WriteBoolean("features.skip_host_skill_discovery", true);
+            }
             foreach (var feature in (string[])["shell_tool", "view_image", "sleep_tool", "image_generation"])
             {
                 writer.WriteBoolean("features." + feature, false);

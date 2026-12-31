@@ -12,7 +12,7 @@ using XenoAtom.Logging;
 
 namespace CodeAlta.Agent.OpenAI;
 
-internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : IModelProviderTurnExecutor, IModelProviderModelCatalog
+internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderPromptPredictions
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.OpenAI");
 
@@ -43,6 +43,10 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(onUpdate);
         ArgumentNullException.ThrowIfNull(onSessionUpdate);
+        OpenAIModelRequestOverrides.CheckPredictionOptions(provider, request);
+        if (request.IsPromptPrediction && NormalizeMaxOutputTokensFieldName(request.Provider.Profile?.MaxTokensFieldName)
+            is not ("max_completion_tokens" or "max_tokens" or "max_output_tokens"))
+            throw new NotSupportedException("The provider has a custom output limit field.");
 
         try
         {
@@ -100,6 +104,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         CancellationToken cancellationToken)
     {
         var streamedToolCalls = new Dictionary<int, StreamingToolCallState>();
+        var refused = false;
         var streamedAssistantContent = new StringBuilder();
         var streamedReasoning = new StringBuilder();
         var assistantContentId = $"assistant:{Guid.CreateVersion7()}";
@@ -134,6 +139,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
 
             if (!string.IsNullOrEmpty(update.RefusalUpdate))
             {
+                refused = true;
                 streamedAssistantContent.Append(update.RefusalUpdate);
                 await EmitAsync(AgentContentKind.Assistant, assistantContentId, update.RefusalUpdate).ConfigureAwait(false);
             }
@@ -226,6 +232,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
             $"### turn end provider={request.Provider.ProviderKey} session={request.SessionId} run={request.RunId.Value} completion={completionId ?? "<none>"} model={modelId ?? "<none>"}");
         return new AgentTurnResponse
         {
+            SuppressPromptPrediction = refused || finishReason == ChatFinishReason.ContentFilter,
             AssistantMessage = assistantMessage,
             AssistantPartContentIds = assistantPartContentIds,
             Usage = CreateUsage(request, modelId, usage),

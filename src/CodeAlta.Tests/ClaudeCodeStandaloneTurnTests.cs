@@ -68,6 +68,33 @@ public sealed class ClaudeCodeStandaloneTurnTests
     }
 
     [TestMethod]
+    public async Task Prediction_UsesRestrictedModeAndStandardSpeedAndReportsItsUsage()
+    {
+        var cli = new ClaudeCodeFakeCli
+        {
+            OnUserMessage = static (process, message) =>
+            {
+                Assert.IsTrue(Directory.Exists(process.Launch.WorkingDirectory));
+                Assert.AreNotEqual(Path.GetTempPath(), process.Launch.WorkingDirectory);
+                process.EmitTextTurn("msg_1", "ok", message);
+                return Task.CompletedTask;
+            },
+        };
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var response = await ExecuteAsync(executor, CreateRequest() with { IsPromptPrediction = true, FastMode = false });
+        Assert.IsFalse(Directory.Exists(cli.Last.Launch.WorkingDirectory));
+        var arguments = cli.Last.Launch.Arguments.ToList();
+        CollectionAssert.Contains(arguments, "--restricted");
+        Assert.AreEqual(string.Empty, arguments[arguments.IndexOf("--tools") + 1]);
+        var settings = JsonElement.Parse(arguments[arguments.IndexOf("--settings") + 1]);
+        Assert.IsTrue(settings.GetProperty("disableAllHooks").GetBoolean());
+        Assert.IsFalse(settings.GetProperty("fastMode").GetBoolean());
+        Assert.AreEqual(2400L, response.Usage?.LastOperation?.InputTokens);
+        Assert.AreEqual(12L, response.Usage?.LastOperation?.OutputTokens);
+        Assert.AreEqual(0.01, response.Usage?.LastOperation?.Cost);
+    }
+
+    [TestMethod]
     public async Task Turn_GivesNoEffort_ToAModelThatDoesNotListIt()
     {
         var cli = new ClaudeCodeFakeCli();

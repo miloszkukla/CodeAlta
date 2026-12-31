@@ -87,6 +87,11 @@ internal sealed class CopilotDirectTurnExecutor : IModelProviderTurnExecutor, IM
         ArgumentNullException.ThrowIfNull(onUpdate);
         ArgumentNullException.ThrowIfNull(onSessionUpdate);
 
+        // A new automated interaction is neither an interactive prompt nor a follow-up of a tool call.
+        // Only the SDK adapter has an explicit Automation source for it.
+        if (request.IsPromptPrediction)
+            throw new NotSupportedException("Copilot Direct does not support automated prompt predictions.");
+
         var endpointKind = CopilotEndpointDispatcher.Resolve(request.ModelInfo);
         try
         {

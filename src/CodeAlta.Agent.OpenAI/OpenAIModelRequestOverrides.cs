@@ -1,9 +1,22 @@
 using CodeAlta.Agent.ModelCatalog;
+using CodeAlta.Agent.Runtime;
 
 namespace CodeAlta.Agent.OpenAI;
 
 internal static class OpenAIModelRequestOverrides
 {
+    // Raw patches can replace the tool list, inject a conversation id or enable a gateway's own search.
+    // Do not silently drop unfamiliar fields either: they can constrain routing or data retention.
+    internal static void CheckPredictionOptions(OpenAIProviderOptions provider, AgentTurnRequest request)
+    {
+        if (!request.IsPromptPrediction) return;
+        var overrides = MergeExtraBody(provider.ExtraBody, Find(provider.ModelRequestOverrides, request.ModelId));
+        if (!request.IsStandalone || request.Tools.Count != 0 ||
+            overrides?.Keys.Any(static key => key.Trim() is not ("stream_options" or "enable_thinking" or "preserve_thinking"
+                or "reasoning_split" or "thinking" or "temperature" or "top_p" or "top_k")) == true)
+            throw new NotSupportedException("The provider request settings are incompatible with isolated predictions.");
+    }
+
     public static AgentModelRequestOverride? Find(
         IReadOnlyDictionary<string, AgentModelRequestOverride>? overrides,
         string? modelId)

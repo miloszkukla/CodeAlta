@@ -27,6 +27,58 @@ namespace CodeAlta.Tests;
 public sealed class OpenAIRawApiModelProviderRuntimeTests
 {
     [TestMethod]
+    [DataRow("tools", false)]
+    [DataRow("enable_search", true)]
+    [DataRow("previous_response_id", false)]
+    [DataRow("plugins", true)]
+    public async Task Prediction_RejectsExtraBodyThatCanAddToolsOrContext(string field, bool modelOverride)
+    {
+        var responses = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("response", "gpt-test", "OK")]]);
+        var chat = new RecordingOpenAIChatClient(
+        [
+            OpenAIChatModelFactory.StreamingChatCompletionUpdate(completionId: "chat", contentUpdate: [ChatMessageContentPart.CreateTextPart("OK")], model: "gpt-test"),
+        ]);
+        var body = new Dictionary<string, object?> { [field] = field == "tools" ? new[] { new Dictionary<string, object?> { ["type"] = "web_search" } } : true };
+        var options = new OpenAIProviderOptions
+        {
+            ProviderKey = "openai",
+            ResponsesClientFactory = _ => responses,
+            ChatClientFactory = _ => chat,
+            ExtraBody = modelOverride ? null : body,
+            ModelRequestOverrides = modelOverride ? new Dictionary<string, AgentModelRequestOverride> { ["gpt-test"] = new() { ExtraBody = body } } : null,
+        };
+        await using var responsesExecutor = new OpenAIResponsesTurnExecutor(options);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => responsesExecutor.ExecuteTurnAsync(
+            CreateTurnRequest() with { IsStandalone = true, IsPromptPrediction = true }, static (_, _) => ValueTask.CompletedTask));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => new OpenAIChatTurnExecutor(options).ExecuteTurnAsync(
+            CreateChatTurnRequest() with { IsStandalone = true, IsPromptPrediction = true }, static (_, _) => ValueTask.CompletedTask));
+        Assert.IsEmpty(responses.Requests);
+        Assert.IsEmpty(chat.Requests);
+    }
+
+    [TestMethod]
+    public async Task Prediction_DoesNotLeaveAnUnownedProtocolTrace()
+    {
+        using var temp = TestTempDirectory.Create();
+        var trace = new OpenAIProtocolTraceOptions { Enabled = true, StateRootPath = temp.Path };
+        var client = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("response", "gpt-test", "OK")]]);
+        OpenAIResponsesClientFactoryContext? seen = null;
+        var options = new OpenAIProviderOptions
+        {
+            ProviderKey = "openai",
+            ProtocolTracing = trace,
+            ResponsesClientContextFactory = context => { seen = context; return client; },
+        };
+        var request = CreateTurnRequest() with { IsStandalone = true, IsPromptPrediction = true };
+        await using var executor = new OpenAIResponsesTurnExecutor(options);
+        await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        Assert.IsNotNull(seen);
+        Assert.IsNull(OpenAIProtocolTraceLogger.Create(trace, seen));
+        Assert.IsNull(OpenAIProtocolTraceLogger.Create(trace, request));
+        Assert.IsFalse(File.Exists(new AgentRuntimePathLayout(temp.Path).GetSessionTraceFilePath(request.SessionId)));
+    }
+
+    [TestMethod]
     public void OpenAIAudio_OnlyPlatformTransportsOptIn()
     {
         var platform = new OpenAIProviderOptions { ProviderKey = "openai", Profile = new AgentProviderProfile() };
