@@ -189,31 +189,38 @@ public sealed class PluginRuntimeEndToEndTests
             .BuildAsync(new PluginBuildRequest { Package = package, ForceRebuild = true });
         AssertIfFileBasedBuildIsUnsupported(buildResult);
         Assert.IsTrue(buildResult.Succeeded, BuildFailureMessage(buildResult));
-        await using var application = new CodeAlta.Catalog.ApplicationDatabase(new CodeAlta.Catalog.ApplicationDatabaseOptions
+        // Build once, then activate the same assembly on both storage backends.
+        foreach (var documents in new[] { false, true })
         {
-            DatabasePath = Path.Combine(temp.Path, "data", "alta.sqlite3"),
-        });
+            await using var application = new CodeAlta.Catalog.ApplicationDatabase(new CodeAlta.Catalog.ApplicationDatabaseOptions
+            {
+                DatabasePath = Path.Combine(temp.Path, documents ? "documents" : "data", "alta.sqlite3"),
+                InMemory = documents,
+            });
 
-        var loadResult = new PluginAssemblyLoader().Load(buildResult);
-        Assert.IsTrue(loadResult.Succeeded, string.Join(Environment.NewLine, loadResult.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-        var discoveredType = new PluginTypeDiscoveryService().Discover(loadResult).Single();
-        var activation = await new PluginRuntimeActivator(new PluginContributionRegistry()).ActivateAsync(
-            discoveredType,
-            package,
-            loadResult.LoadContext,
-            new PluginActivationOptions { HostInfo = CreateHostInfo(temp.Path), ApplicationDatabase = application });
+            var loadResult = new PluginAssemblyLoader().Load(buildResult);
+            Assert.IsTrue(loadResult.Succeeded, string.Join(Environment.NewLine, loadResult.Diagnostics.Select(static diagnostic => diagnostic.Message)));
+            var discoveredType = new PluginTypeDiscoveryService().Discover(loadResult).Single();
+            var activation = await new PluginRuntimeActivator(new PluginContributionRegistry()).ActivateAsync(
+                discoveredType,
+                package,
+                loadResult.LoadContext,
+                new PluginActivationOptions { HostInfo = CreateHostInfo(temp.Path), ApplicationDatabase = application });
 
-        Assert.IsTrue(activation.Succeeded, string.Join(Environment.NewLine, activation.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-        var prefix = PluginDatabase.CreateTablePrefix(discoveredType.Descriptor.RuntimeKey);
-        var text = await application.ReadAsync("test", async (connection, token) =>
-        {
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"SELECT text FROM {prefix}notes;";
-            return (string?)await command.ExecuteScalarAsync(token);
-        });
-        Assert.AreEqual("written by a source plugin", text);
-        Assert.AreEqual(1, await application.GetVersionAsync(PluginDatabase.GetOwner(discoveredType.Descriptor.RuntimeKey)));
-        await activation.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(activation.Succeeded, string.Join(Environment.NewLine, activation.Diagnostics.Select(static diagnostic => diagnostic.Message)));
+            var prefix = PluginDatabase.CreateTablePrefix(discoveredType.Descriptor.RuntimeKey);
+            var owner = PluginDatabase.GetOwner(discoveredType.Descriptor.RuntimeKey);
+            var text = await application.ReadAsync(owner, async (connection, token) =>
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = $"SELECT text FROM {prefix}notes;";
+                return (string?)await command.ExecuteScalarAsync(token);
+            });
+            Assert.AreEqual("written by a source plugin", text);
+            Assert.AreEqual(1, await application.GetVersionAsync(owner));
+            await activation.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(!documents, File.Exists(application.DatabasePath));
+        }
     }
 
     [TestMethod]
