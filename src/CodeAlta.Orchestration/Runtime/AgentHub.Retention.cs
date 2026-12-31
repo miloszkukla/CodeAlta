@@ -56,8 +56,20 @@ public sealed partial class AgentHub
         string? resumeId, CancellationToken cancellationToken)
     {
         var providerId = ResolveProviderId(options);
-        // A provider that waits for its key (a vault to unlock) is asked for it first: the session starts once it runs.
+        // A locked replacement must not prompt for credentials just to show a native journal.
+        // If a runtime really is needed, drop all claims and locks before waiting for the user.
+        if (resumeId is not null && _modelProviderRegistry.TryGetProvider(providerId, out var descriptor) && descriptor.WaitsFor is not null)
+        {
+            var existing = await TryPrepareSessionAsync(options, resumeId, providerId, allowStart: false, cancellationToken).ConfigureAwait(false);
+            if (existing is not null) return existing;
+        }
         await _modelProviderRegistry.WaitForProviderAsync(providerId, cancellationToken).ConfigureAwait(false);
+        return (await TryPrepareSessionAsync(options, resumeId, providerId, allowStart: true, cancellationToken).ConfigureAwait(false))!;
+    }
+
+    private async Task<AgentSessionHandle?> TryPrepareSessionAsync(AgentSessionCreateOptions options, string? resumeId,
+        ModelProviderId providerId, bool allowStart, CancellationToken cancellationToken)
+    {
         lock (_disposalGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -119,6 +131,11 @@ public sealed partial class AgentHub
                         session = new JournalNativeSessionView(providerId, native, store!);
                     }
                 }
+            }
+            if (!allowStart && runtime is null)
+            {
+                protection.Dispose();
+                return null;
             }
             runtime ??= await InvokeOriginalAsync(() => CreateStartedProviderRuntimeAsync(providerId, cancellationToken)).ConfigureAwait(false);
             runtime.RetainProtection(protection);

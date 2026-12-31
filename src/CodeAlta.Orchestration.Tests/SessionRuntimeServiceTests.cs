@@ -17,9 +17,10 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class SessionRuntimeServiceTests
 {
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task NativeChildHost_RespectsDelegationAndBindsInteractionsToTheChildTurn(bool allowDelegation)
+    [DataRow(true, false)]
+    [DataRow(false, false)]
+    [DataRow(true, true)]
+    public async Task NativeChildHost_RespectsDelegationAndBindsInteractionsToTheChildTurn(bool allowDelegation, bool readOnlyCatalog)
     {
         using var temp = new TempDirectory();
         var provider = new ModelProviderId("inert");
@@ -27,7 +28,7 @@ public sealed class SessionRuntimeServiceTests
         var recorder = new ToolSchemaRecordingProviderRuntime.Recorder();
         registry.RegisterOrReplace(new(provider, "Inert"), () => new ToolSchemaRecordingProviderRuntime(provider, recorder));
         await using var hub = new AgentHub(registry, temp.Path);
-        await using var runtime = CreateRuntime(temp.Path, hub);
+        await using var runtime = CreateRuntime(temp.Path, hub, readOnlyCatalog);
         var root = CreateSession("root-session", provider, temp.Path);
         root.Options = new() { SubSessions = allowDelegation, Private = true };
         var journal = new SessionViewCatalog(new CatalogOptions { GlobalRoot = temp.Path }).JournalStore;
@@ -38,7 +39,7 @@ public sealed class SessionRuntimeServiceTests
         await journal.AppendStateAsync(root, new() { ProviderKey = provider.Value, Options = root.Options, PermissionMode = "acceptEdits" });
         await runtime.EnsureCoordinatorSessionAsync(root, CreateOptions(provider, temp.Path));
         var host = recorder.NativeChildren;
-        if (!allowDelegation)
+        if (!allowDelegation || readOnlyCatalog)
         {
             Assert.IsNull(host);
             return;
@@ -995,7 +996,7 @@ public sealed class SessionRuntimeServiceTests
         return results;
     }
 
-    private static SessionRuntimeService CreateRuntime(string root, AgentHub hub)
+    private static SessionRuntimeService CreateRuntime(string root, AgentHub hub, bool readOnlyCatalog = false)
     {
         var options = new CatalogOptions { GlobalRoot = root };
         var sessionViewCatalog = new SessionViewCatalog(options);
@@ -1003,7 +1004,7 @@ public sealed class SessionRuntimeServiceTests
         return new SessionRuntimeService(
             hub,
             agentSessionCatalog,
-            new ProjectCatalog(options),
+            new ProjectCatalog(options) { IsReadOnly = readOnlyCatalog },
             sessionViewCatalog,
             new AgentInstructionTemplateProvider(catalogOptions: options),
             options);

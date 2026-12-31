@@ -90,7 +90,9 @@ public sealed class CodexNativeAgentHubTests
     }
 
     [TestMethod]
-    public async Task OriginalProviderKeyWithChangedType_OpensTheNativeJournalWithoutCreatingTheReplacementRuntime()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OriginalProviderKeyWithChangedType_OpensTheNativeJournalWithoutCreatingTheReplacementRuntime(bool locked)
     {
         await using var fixture = new CodexAgentHubFixture();
         var childAttached = new TaskCompletionSource<IAgentNativeSessionView>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -111,7 +113,11 @@ public sealed class CodexNativeAgentHubTests
         await fixture.Hub.DisposeAsync().AsTask().WithinAsync(TestTime.Seconds(5));
         var creations = 0;
         await using var registry = new ModelProviderRegistry();
-        registry.RegisterOrReplace(new(new("codex-server"), "Changed original key", "openai-responses"), () => { creations++; throw new AssertFailedException("A changed provider type cannot own a saved native child."); });
+        if (locked)
+            registry.RegisterWaiting(new(new("codex-server"), "Locked replacement", "openai-responses") { WaitsFor = "vault" },
+                _ => throw new AssertFailedException("Opening a journal must not ask the replacement provider to unlock its vault."));
+        else
+            registry.RegisterOrReplace(new(new("codex-server"), "Changed original key", "openai-responses"), () => { creations++; throw new AssertFailedException("A changed provider type cannot own a saved native child."); });
         var protection = new SessionRetentionProtection();
         protection.SealParticipants(["fixture"]);
         Assert.IsTrue(protection.Publish("fixture", [], true));

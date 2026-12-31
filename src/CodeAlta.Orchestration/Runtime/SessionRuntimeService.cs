@@ -2712,7 +2712,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ProviderBoundary = providerBoundary,
             // Where its built-in tools run: in the worker of its sandbox while it is sandboxed, read at each call.
             BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots, worktree ?? options.WorkingDirectory, processEnvironment),
-            NativeChildren = AgentSessionOptions.Of(session.Options).SubSessions ? CreateNativeChildHost() : null,
+            NativeChildren = !_projectCatalog.IsReadOnly && AgentSessionOptions.Of(session.Options).SubSessions ? CreateNativeChildHost() : null,
             OnPermissionRequest = options.OnPermissionRequest,
             OnUserInputRequest = options.OnUserInputRequest,
             OnConversationHeld = AskWhenConversationHeld ? ConversationHolds.Handler : null,

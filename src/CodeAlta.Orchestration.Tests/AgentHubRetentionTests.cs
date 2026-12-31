@@ -9,6 +9,27 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class AgentHubRetentionTests
 {
     [TestMethod]
+    public async Task Resume_WaitsForTheVaultOutsideTheJournalClaimAndShutdown()
+    {
+        await using var f = new Fixture();
+        await f.SeedJournal();
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Registry.RegisterWaiting(new(new("inert"), "Waiting", "inert") { WaitsFor = "vault" },
+            _ => { asked.TrySetResult(); return released.Task; });
+        var resume = f.Keep(f.Resume());
+        try
+        {
+            await asked.Task.WithinAsync(TestTime.Seconds(5));
+            f.AssertRetirable("target");
+            await f.Hub.DisposeAsync().AsTask().WithinAsync(TestTime.Seconds(5));
+        }
+        finally { released.TrySetResult(false); }
+        await Assert.ThrowsExactlyAsync<ModelProviderWaitingException>(() => resume);
+        Assert.AreEqual(0, f.FactoryCalls);
+    }
+
+    [TestMethod]
     public async Task RetirementRefusesEveryPreparationBeforeProviderFactory()
     {
         await using var f = new Fixture();
@@ -431,15 +452,16 @@ public sealed class AgentHubRetentionTests
         internal int FactoryCalls;
         internal bool ExpectDisposalFailure;
 
+        internal ModelProviderRegistry Registry { get; } = new();
+
         internal Fixture()
         {
             Directory.CreateDirectory(Root);
             Protection.SealParticipants(["fixture"]);
             Assert.IsTrue(Protection.Publish("fixture", [], true));
             Runtime = new Runtime(Session);
-            var registry = new ModelProviderRegistry();
-            registry.RegisterOrReplace(Runtime.Descriptor, () => { FactoryCalls++; OnFactory?.Invoke(); return Runtime; });
-            Hub = new AgentHub(registry, Root, null, this);
+            Registry.RegisterOrReplace(Runtime.Descriptor, () => { FactoryCalls++; OnFactory?.Invoke(); return Runtime; });
+            Hub = new AgentHub(Registry, Root, null, this);
         }
 
         public IDisposable? TryProtectSession(string id) { OnSpecificClaim?.Invoke(id); return Protection.TryProtectSession(id); }
