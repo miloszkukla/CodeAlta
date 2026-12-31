@@ -409,7 +409,9 @@ public sealed class OpenAICodexSubscriptionPipelineTests
     }
 
     [TestMethod]
-    public void SdkFactory_UsesConfiguredNetworkTimeout()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SdkFactory_UsesConfiguredNetworkTimeout(bool isPromptPrediction)
     {
         var openAiOptions = CreateClientOptions(new OpenAIProviderOptions
         {
@@ -420,7 +422,7 @@ public sealed class OpenAICodexSubscriptionPipelineTests
         {
             ProviderKey = "azure-openai",
             NetworkTimeout = TimeSpan.FromMinutes(7),
-        });
+        }, isPromptPrediction);
         var codexOptions = CreateClientOptions(new OpenAIProviderOptions
         {
             ProviderKey = "codex",
@@ -2323,13 +2325,13 @@ public sealed class OpenAICodexSubscriptionPipelineTests
         return (OpenAIClientOptions)method.Invoke(null, [provider])!;
     }
 
-    private static AzureOpenAIClientOptions CreateAzureClientOptions(OpenAIProviderOptions provider)
+    private static AzureOpenAIClientOptions CreateAzureClientOptions(OpenAIProviderOptions provider, bool isPromptPrediction)
     {
         var method = typeof(OpenAIProviderSdkFactory).GetMethod(
             "CreateAzureOpenAIClientOptions",
             BindingFlags.NonPublic | BindingFlags.Static)
             ?? throw new InvalidOperationException("Azure OpenAI client option factory was not found.");
-        return (AzureOpenAIClientOptions)method.Invoke(null, [provider, null])!;
+        return (AzureOpenAIClientOptions)method.Invoke(null, [provider, null, isPromptPrediction])!;
     }
 
     private static bool TryCreateWebSocketResponseUpdateMessage(
