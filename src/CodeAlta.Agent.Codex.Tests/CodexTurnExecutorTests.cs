@@ -231,7 +231,9 @@ public sealed class CodexTurnExecutorTests
         await using var executor = new CodexTurnExecutor(factory.CreateOptions());
         var segment = await ExecuteAsync(executor, Request([User("run")]));
 
-        var result = await ResolveAsync(executor, segment.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>().Single());
+        var call = segment.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>().Single();
+        var result = await ResolveAsync(executor, call);
+        await AssertFinalAfterToolAsync(executor, segment, call, result, "command failed");
 
         Assert.IsFalse(result.Success);
         Assert.AreEqual("exit 7", result.Items.OfType<AgentToolResultItem.Text>().Single().Value);
@@ -269,6 +271,7 @@ public sealed class CodexTurnExecutorTests
         });
 
         var result = await ResolveAsync(executor, call, registered);
+        await AssertFinalAfterToolAsync(executor, response, call, result, "done");
 
         Assert.AreEqual(success, result.Success);
         using var details = JsonDocument.Parse(result.Items.OfType<AgentToolResultItem.Text>().Single().Value);
@@ -607,6 +610,17 @@ public sealed class CodexTurnExecutorTests
     internal static Task<AgentTurnResponse> ExecuteAsync(CodexTurnExecutor executor, AgentTurnRequest request)
         => executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).WithinAsync(Timeout);
     private static string[] TextInputs(JsonElement frame) => frame.GetProperty("params").GetProperty("input").EnumerateArray().Select(item => item.GetProperty("text").GetString()!).ToArray();
+    // A native tool outcome can arrive before the last assistant message. Consume that message
+    // before disposing the executor, so the scripted server can finish writing the turn.
+    private static async Task AssertFinalAfterToolAsync(CodexTurnExecutor executor, AgentTurnResponse segment,
+        AgentMessagePart.ToolCall call, AgentToolResult result, string expected)
+    {
+        var final = await ExecuteAsync(executor, Request([User("run"), segment.AssistantMessage,
+            new(AgentConversationRole.Tool, [new AgentMessagePart.ToolResult(call.CallId, result)])], segment));
+        Assert.AreEqual(expected, final.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
+        Assert.IsFalse(final.RequiresProviderFollowUp);
+    }
+
     private static Task<AgentToolResult> ResolveAsync(CodexTurnExecutor executor, AgentMessagePart.ToolCall call, AgentToolDefinition? registered = null)
     {
         var tool = executor.ResolveTool("session", call, registered)!;
