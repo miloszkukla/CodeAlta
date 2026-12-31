@@ -87,13 +87,19 @@ public sealed partial class AgentSession
                 async Task PublishAsync()
                 {
                     // The settings or provider registration can change while this completion waits on the actor.
-                    if (IsCurrent()) await PublishPredictionResultAsync(result, runId, cancellationToken).ConfigureAwait(false);
+                    if (result.Suggestion is { } text && IsCurrent() && SecretMasker?.Contains(text) != true)
+                        await PublishPromptSuggestionAsync(text, runId, cancellationToken).ConfigureAwait(false);
                 }
 
+                Func<Task>? recordUsage = result.UsageEvent(ProviderId, SessionId) is { } usage
+                    ? () => RecordPredictionUsageAsync(usage, runId) : null;
                 if (_options.PredictionPublisher is { } publisher)
-                    await publisher.PublishAsync(runId, PublishAsync, cancellationToken).ConfigureAwait(false);
+                    await publisher.PublishAsync(runId, PublishAsync, cancellationToken, recordUsage).ConfigureAwait(false);
                 else
+                {
+                    if (recordUsage is not null) await recordUsage().ConfigureAwait(false);
                     await PublishAsync().ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (pending.Source.IsCancellationRequested) { }
             catch (Exception error)
@@ -116,18 +122,34 @@ public sealed partial class AgentSession
         }
     }
 
-    private async Task PublishPredictionResultAsync(AgentPredictionResult result, AgentRunId runId, CancellationToken superseded)
+    // The operation has no run of its own. A newer run may be computing compaction offsets from its
+    // history. Hand it the append to perform at release, without blocking the actor on the run.
+    internal async Task RecordPredictionUsageAsync(AgentSessionUpdateEvent usage, AgentRunId sourceRun)
     {
-        // Count a billed abstention too. The request has no run of its own. Do not replace the live context
-        // meter, the last answer's usage or the operation used for compaction when the session is reopened.
-        if (!superseded.IsCancellationRequested && result.UsageEvent(ProviderId, SessionId) is { } usage)
+        await _stateGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            var events = MaskSessionEvents([usage]);
+            if (_disposed || usage.SessionId != SessionId || usage.ProviderId != ProviderId) return;
+            if (_activeRun is { } run && run.Id != sourceRun)
+                (run.DeferredPredictionUsage ??= []).Add(usage);
+            else
+                await AppendPredictionUsageAsync([usage]).ConfigureAwait(false);
+        }
+        finally { _stateGate.Release(); }
+    }
+
+    private async Task AppendPredictionUsageAsync(IReadOnlyList<AgentEvent> usage)
+    {
+        try
+        {
+            var events = MaskSessionEvents(usage);
             await _store.AppendEventsAsync(_protocolFamily, _providerKey, SessionId, events, CancellationToken.None).ConfigureAwait(false);
             AddToHistory(events);
         }
-
-        if (result.Suggestion is { } text && SecretMasker?.Contains(text) != true)
-            await PublishPromptSuggestionAsync(text, runId, superseded).ConfigureAwait(false);
+        catch (Exception)
+        {
+            // A failed accounting write must not fail the run releasing the journal or be retried after a partial append.
+            if (LogManager.IsInitialized) Logger.Warn($"Prompt prediction skipped session={SessionId} reason=usage_write_failed");
+        }
     }
 }

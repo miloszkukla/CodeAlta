@@ -331,6 +331,12 @@ public sealed partial class AgentHub : IAsyncDisposable
             }, cancellationToken)).ConfigureAwait(false);
     }
 
+    internal async Task<bool> RecordPredictionUsageAsync(AgentSessionHandleId handle, AgentSessionUpdateEvent usage, AgentRunId sourceRun)
+    {
+        var entry = await AcquireSessionEntryAsync(handle, CancellationToken.None).ConfigureAwait(false);
+        return await ExecuteReferencedAsync(entry, () => entry.Coordinator.RecordPredictionUsageAsync(usage, sourceRun)).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Retrieves the stored history for the active session attachment (best effort).
     /// </summary>
@@ -1172,6 +1178,13 @@ public sealed partial class AgentHub : IAsyncDisposable
             {
                 _controlGate.Release();
             }
+        }
+
+        public async Task<bool> RecordPredictionUsageAsync(AgentSessionUpdateEvent usage, AgentRunId sourceRun)
+        {
+            if (_session is not AgentSession session) return false;
+            await session.RecordPredictionUsageAsync(usage, sourceRun).ConfigureAwait(false);
+            return true;
         }
 
         public async Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken cancellationToken)

@@ -95,22 +95,30 @@ public sealed partial class SessionRuntimeService
                 sandbox.IsSandboxed, turn.Input.Model) || !Current()) return;
 
             var result = await strategy.PredictAsync(turn.Input, Current, token).ConfigureAwait(false);
-            if (!Current() || !TryHoldForWrite(id, out var lease)) return;
+            if (result.Usage is null && result.Suggestion is null) return;
+            if (!TryHoldForWrite(id, out var lease)) return;
             using (lease)
             {
                 await GetActorForWork(id).QueryAsync(async actorToken =>
                 {
-                    if (!Current()) return false;
+                    if (_forwarding.IsClosed || _transitions.ContainsKey(id) || _cloudWork.ContainsKey(id)) return false;
                     var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
                     var state = await store.GetStateAsync(id, actorToken).ConfigureAwait(false);
                     var summary = await store.GetSessionSummaryAsync(id, actorToken).ConfigureAwait(false);
-                    if (state is null || state.UpdatedAt != turn.Input.State.UpdatedAt || state.ProviderKey != key
-                        || summary is null || summary.ProviderKey != key || summary.PromptSuggestion is not null || !Current()) return false;
+                    if (state is null || state.ProviderKey != key || state.ProviderTransferEventOffset != turn.Input.State.ProviderTransferEventOffset
+                        || summary is null || summary.ProviderKey != key || summary.CreatedAt != session.CreatedAt) return false;
+
+                    // An intervening send supersedes the suggestion but may already have attached a new writer.
+                    // Give that writer the operation instead of appending behind its in-memory history.
+                    var usage = result.UsageEvent(summary.ProviderId, id);
+                    if (_entries.TryGetValue(id, out var entry))
+                        return usage is not null && entry.ProviderKey == key && !entry.Attachment.IsRetiring && !entry.IsTerminated
+                            && await _agentHub.RecordPredictionUsageAsync(entry.SessionHandleId, usage, turn.Input.RunId).ConfigureAwait(false);
 
                     List<AgentEvent> events = [];
-                    if (result.UsageEvent(summary.ProviderId, id) is { } usage)
-                        events.AddRange(_agentHub.SecretMasker?.MaskEvents([usage]) ?? [usage]);
-                    if (result.Suggestion is { } text && _agentHub.SecretMasker?.Contains(text) != true)
+                    if (usage is not null) events.AddRange(_agentHub.SecretMasker?.MaskEvents([usage]) ?? [usage]);
+                    if (result.Suggestion is { } text && state.UpdatedAt == turn.Input.State.UpdatedAt
+                        && summary.PromptSuggestion is null && Current() && _agentHub.SecretMasker?.Contains(text) != true)
                         events.Add(FileSystemAgentSessionStore.CreateSummarySnapshotEvent(
                             summary with { PromptSuggestion = text, PromptSuggestionRunId = turn.Input.RunId }));
                     if (events.Count == 0) return false;

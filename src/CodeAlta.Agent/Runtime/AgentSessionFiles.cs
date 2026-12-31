@@ -156,6 +156,8 @@ public sealed record AgentSessionSummary
             ModelId = modelId,
             ReasoningEffort = reasoningEffort,
             Usage = state.Usage,
+            PromptSuggestion = null,
+            PromptSuggestionRunId = null,
             UpdatedAt = state.UpdatedAt,
         };
 }

@@ -2566,6 +2566,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
         internal Exception? OriginalBodyFailure { get; set; }
         internal Task? Finish { get; set; }
         internal RunReleaseDecision? Release { get; set; }
+        internal List<AgentEvent>? DeferredPredictionUsage { get; set; }
         // State gate owns admission flags. Only the one worker can ever cancel this source.
         internal bool CancellationReserved { get; set; }
         internal bool CancellationSealed { get; set; }
@@ -2623,7 +2624,12 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                 {
                     // Logical turn completion may already have cleared _activeRunId. Release only
                     // this exact source lifetime, after all original work and source disposal.
-                    if (ReferenceEquals(_activeRun, run)) _activeRun = null;
+                    if (ReferenceEquals(_activeRun, run))
+                    {
+                        if (run.DeferredPredictionUsage is { } usage)
+                            await AppendPredictionUsageAsync(usage).ConfigureAwait(false);
+                        _activeRun = null;
+                    }
                 }
                 finally { _stateGate.Release(); }
                 // The run failed or was aborted with steers it had accepted (the answer of a child) and not taken: they

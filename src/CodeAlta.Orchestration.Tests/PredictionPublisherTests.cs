@@ -11,6 +11,90 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class PredictionPublisherTests
 {
     [TestMethod]
+    public void PredictionUsageCountsTowardsTotalsButNeverRestoresTheSessionWindow()
+    {
+        var provider = new ModelProviderId("test");
+        var now = DateTimeOffset.UtcNow;
+        var main = new AgentSessionUsage(new AgentWindowUsageSnapshot(120, 4000, 2),
+            new AgentOperationUsageSnapshot("main", 100, 20) { IsTemporaryOverride = true },
+            UpdatedAt: now, PromptCacheExpiresAt: now.AddMinutes(5));
+        var prediction = new AgentPredictionResult(null, new AgentOperationUsageSnapshot("other", 50, 5, Cost: 0.1, CostUnit: "USD"));
+        AgentEvent[] history =
+        [
+            new AgentSessionUpdateEvent(provider, "session", now, new AgentRunId("run"), AgentSessionUpdateKind.UsageUpdated, null, Usage: main),
+            prediction.UsageEvent(provider, "session")!,
+        ];
+        Assert.AreEqual(main, AgentUsageFactory.RecoverUsageFromHistory(history));
+        Assert.IsNull(AgentUsageFactory.RecoverUsageFromHistory(history, skipDurableEvents: 1));
+        var outcome = SessionOutcome.From(history, isRunning: false);
+        Assert.AreEqual(main, outcome.FinalUsage);
+        Assert.AreEqual(2, outcome.Usage.OperationCount);
+        Assert.AreEqual(175L, outcome.Usage.TotalTokens);
+        Assert.AreEqual(0.1, outcome.Usage.Cost);
+        Assert.IsNull(SessionOutcome.From([history[1]], isRunning: false).FinalUsage);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DisabledOrSupersededPredictionRecordsItsUsageOnceWithoutPublishing(bool supersede)
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        var config = new CodeAltaConfigStore(host.CatalogOptions);
+        config.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Usage")).SessionId;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<AgentTurnResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Predict = (_, _) => { started.TrySetResult(); return answer.Task; };
+        try
+        {
+            await SendAsync(host, id);
+            await started.Task.WithinAsync(TestDeadlines.Hang);
+            config.SaveGlobalPromptSuggestions(false);
+            if (supersede) await SendAsync(host, id);
+        }
+        finally { answer.TrySetResult(ScriptedTurnProvider.Answer("""{"suggestion":"too late"}""")); }
+
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        using var deadline = new CancellationTokenSource(TestDeadlines.Hang);
+        while (!(await store.ReadUsageUpdatesAsync(id)).Any(static update => update.Operation.Initiator == "prompt-prediction"))
+            await Task.Delay(10, deadline.Token);
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(id).WithinAsync(TestDeadlines.Hang));
+        var summary = await store.GetSessionSummaryAsync(id);
+        Assert.IsNotNull(summary);
+        Assert.IsNull(summary.PromptSuggestion);
+        Assert.HasCount(1, (await store.ReadUsageUpdatesAsync(id)).Where(static update => update.Operation.Initiator == "prompt-prediction"));
+    }
+
+    [TestMethod]
+    public async Task ProviderSelectionClearsAnAlreadySavedSuggestion()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new Provider(root.GlobalRoot);
+        await using var host = await CreateHostAsync(root, provider);
+        var id = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Transfer")).SessionId;
+        await SendAsync(host, id);
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        var original = await store.GetSessionSummaryAsync(id);
+        Assert.IsNotNull(original);
+        var run = host.RuntimeService.LastRunIdOf(id);
+        Assert.IsNotNull(run);
+        await provider.Publisher!.PublishAsync(run.Value,
+            () => store.UpsertSessionAsync(original with { PromptSuggestion = "old", PromptSuggestionRunId = run }), CancellationToken.None);
+        Assert.AreEqual("old", (await store.GetSessionSummaryAsync(id))?.PromptSuggestion);
+        var before = await host.RuntimeService.ReadProviderSelectionAsync(id);
+        Assert.IsNotNull(before);
+        Assert.AreEqual("ok", await host.RuntimeService.SelectOwnedProviderAsync(before, "target").WithinAsync(TestDeadlines.Hang));
+        var after = await store.GetSessionSummaryAsync(id);
+        Assert.IsNotNull(after);
+        Assert.AreEqual("target", after.ProviderKey);
+        Assert.IsNull(after.PromptSuggestion);
+        Assert.IsNull(after.PromptSuggestionRunId);
+    }
+
+    [TestMethod]
     public async Task PredictionFinishingDuringProviderSelection_CannotOverwriteTheNewProvider()
     {
         await using var root = new HeadlessTestRoot();
@@ -171,7 +255,10 @@ public sealed class PredictionPublisherTests
     }
 
     [TestMethod]
-    public async Task NewPromptCancelsARequestedImportedPredictionBeforeItsLateAnswer()
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task ImportedPredictionRecordsUsageAfterSettingsChangeOrNewPrompt(bool supersede, bool holdNewRun)
     {
         await using var root = new HeadlessTestRoot();
         var provider = new Provider(root.GlobalRoot);
@@ -185,19 +272,35 @@ public sealed class PredictionPublisherTests
         var answer = new TaskCompletionSource<AgentTurnResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         provider.Predict = (_, token) => { started.TrySetResult(token); return answer.Task; };
         var opening = host.Commands.CatchUpExternalTurnsAsync(id);
+        var mainStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (holdNewRun) provider.Main = ScriptedTurnProvider.WaitThenReply(release.Task, "done", mainStarted);
+        Task? sending = null;
         try
         {
             var token = await started.Task.WithinAsync(TestDeadlines.Hang);
             config.SaveGlobalPromptSuggestions(false);
-            await SendAsync(host, id);
-            Assert.IsTrue(token.IsCancellationRequested);
+            if (supersede)
+            {
+                sending = SendAsync(host, id);
+                await (holdNewRun ? mainStarted.Task : sending).WithinAsync(TestDeadlines.Hang);
+                Assert.IsTrue(token.IsCancellationRequested);
+            }
+            answer.TrySetResult(ScriptedTurnProvider.Answer("""{"suggestion":"too late"}"""));
+            Assert.AreEqual("appended", await opening.WithinAsync(TestDeadlines.Hang));
         }
-        finally { answer.TrySetResult(ScriptedTurnProvider.Answer("""{"suggestion":"too late"}""")); }
-        Assert.AreEqual("appended", await opening.WithinAsync(TestDeadlines.Hang));
+        finally
+        {
+            answer.TrySetCanceled();
+            release.TrySetResult();
+        }
+        if (sending is not null) await sending.WithinAsync(TestDeadlines.Hang);
         var summary = await host.SessionViewCatalog.JournalStore.CreateSessionStore().GetSessionSummaryAsync(id);
         Assert.IsNotNull(summary);
-        Assert.AreEqual("done", summary.Summary);
+        Assert.AreEqual(supersede ? "done" : "External answer", summary.Summary);
         Assert.IsNull(summary.PromptSuggestion);
+        var updates = await host.SessionViewCatalog.JournalStore.CreateSessionStore().ReadUsageUpdatesAsync(id);
+        Assert.HasCount(1, updates.Where(static update => update.Operation.Initiator == "prompt-prediction"));
     }
 
     private static AgentExternalTurns ExternalTurn(bool human)
@@ -240,6 +343,7 @@ public sealed class PredictionPublisherTests
         public string Root { get; } = root;
         public IPredictionPublisher? Publisher { get; set; }
         public AgentExternalTurns External { get; set; } = AgentExternalTurns.Unchanged;
+        public Func<AgentTurnRequest, CancellationToken, Task<AgentTurnResponse>>? Main { get; set; }
         public Func<AgentTurnRequest, CancellationToken, Task<AgentTurnResponse>>? Predict { get; set; }
         public ModelProviderDescriptor Descriptor { get; } = new(new("prediction-test"), "Prediction Test")
         {
@@ -274,7 +378,7 @@ public sealed class PredictionPublisherTests
             public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
                 CancellationToken cancellationToken = default)
                 => request.IsStandalone ? provider.Predict!(request, cancellationToken)
-                    : Task.FromResult(ScriptedTurnProvider.Answer("done") with { ProviderState = JsonSerializer.SerializeToElement(0) });
+                    : provider.Main?.Invoke(request, cancellationToken) ?? Task.FromResult(ScriptedTurnProvider.Answer("done") with { ProviderState = JsonSerializer.SerializeToElement(0) });
 
             public Task<AgentExternalTurns> ReadExternalTurnsAsync(AgentSessionState state, string workingDirectory, CancellationToken cancellationToken)
             {

@@ -4,5 +4,6 @@ namespace CodeAlta.Agent;
 // other session writes. The returned task owns the callback through completion, including after cancellation.
 internal interface IPredictionPublisher
 {
-    Task PublishAsync(AgentRunId runId, Func<Task> publish, CancellationToken cancellationToken);
+    // A provider can report a billed operation even after a new run supersedes the suggestion.
+    Task PublishAsync(AgentRunId runId, Func<Task> publish, CancellationToken cancellationToken, Func<Task>? recordUsage = null);
 }
