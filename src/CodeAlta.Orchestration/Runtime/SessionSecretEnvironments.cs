@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -154,7 +155,7 @@ public sealed class SessionSecretEnvironments
         {
             try
             {
-                foreach (var admission in JsonSerializer.Deserialize(File.ReadAllBytes(_path), SessionEnvironmentJson.Default.ListSessionEnvironmentAdmission) ?? [])
+                foreach (var admission in JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_path), SessionEnvironmentJson.Default.ListSessionEnvironmentAdmission) ?? [])
                 {
                     if (admission is { SessionId.Length: > 0, Admission.Environment.Length: > 0 }) admissions[admission.SessionId] = admission;
                 }
@@ -178,7 +179,7 @@ public sealed class SessionSecretEnvironments
         if (_path is null) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            if (!ProfileFile.IsRemote(_path)) Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             SafeFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes([.. admissions.Values.OrderBy(static admission => admission.AdmittedAt)],
                 SessionEnvironmentJson.Default.ListSessionEnvironmentAdmission));
         }

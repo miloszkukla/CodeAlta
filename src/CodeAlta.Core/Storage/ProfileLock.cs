@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CodeAlta.Core.IO;
 
@@ -16,6 +18,7 @@ namespace CodeAlta.Core.Storage;
 public sealed class ProfileLock : IDisposable, IAsyncDisposable
 {
     private static readonly TimeSpan Retry = TimeSpan.FromMilliseconds(50);
+    private static readonly ConcurrentDictionary<string, byte> Active = new(StringComparer.Ordinal);
     private IDisposable? _held;
 
     private ProfileLock(IDisposable held) => _held = held;
@@ -40,9 +43,10 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
         => AcquireAsync(path, Timeout.InfiniteTimeSpan, cancellationToken);
 
     /// <summary>Acquires the lock of a shared writer, waiting up to the timeout.</summary>
-    public static async ValueTask<ProfileLock> AcquireAsync(string path, TimeSpan timeout, CancellationToken cancellationToken = default)
+    public static async ValueTask<ProfileLock> AcquireAsync(string path, TimeSpan timeout, CancellationToken cancellationToken = default,
+        string? resourcePath = null)
     {
-        if (Remote(path, out var key) is not { } store)
+        if (Remote(path, out var key, resourcePath) is not { } store)
             return new ProfileLock(await LockFile.AcquireAsync(path, timeout, cancellationToken).ConfigureAwait(false));
         var started = Stopwatch.GetTimestamp();
         while (true)
@@ -62,14 +66,23 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
 
     // Only the protected item selects remote storage. A lock on a machine resource can share a
     // directory with documents, e.g. a package installer or a local service in the profile root.
-    private static IProfileDocuments? Remote(string path, out string key)
+    private static IProfileDocuments? Remote(string path, out string key, string? resourcePath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var full = Path.GetFullPath(path);
-        var directory = Path.GetDirectoryName(full)!;
-        key = Path.Combine(directory, ".locks", Path.GetFileName(full) + ".json");
-        var resource = full.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) ? full[..^5] : full;
-        return ProfileDocuments.For(resource);
+        key = full;
+        var resource = resourcePath ?? (full.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) ? full[..^5] : full);
+        if (ProfileDocuments.RegisteredRoot(resource) is not { } root) return null;
+
+        // A writer may move or delete the protected folder while holding this lock. Keep it
+        // outside that subtree, under the same name on hosts with different physical roots.
+        var name = Path.GetRelativePath(root, full).Replace(Path.DirectorySeparatorChar, '/');
+        if (Path.IsPathRooted(name) || name == ".." || name.StartsWith("../", StringComparison.Ordinal))
+            throw new ArgumentException("The writer lock must belong to the same storage root.", nameof(path));
+        if (OperatingSystem.IsWindows()) name = name.ToLowerInvariant();
+        var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
+        key = Path.Combine(root, ".locks", "writers", id + ".json");
+        return ProfileDocuments.For(key) ?? throw new IOException("The document provider does not cover writer locks.");
     }
 
     /// <summary>Takes a second, shared instance lock after local process admission. Returns null for a local profile.</summary>
@@ -137,6 +150,7 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         var witness = new FileStream(WitnessPath(digest), options);
         var attempted = false;
+        Active[digest] = 0;
         try
         {
             witness.Write(proof);
@@ -145,10 +159,11 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
             var version = store.Commit([new(path, buffer.ToArray(), previous?.Version ?? "", Json: true)])[0];
             if (string.IsNullOrEmpty(version)) throw new IOException("The lock was committed without an ownership version.");
             if (abandoned is not null) TryDelete(abandoned);
-            return new ProfileLock(new DocumentOwner(store, path, version, witness));
+            return new ProfileLock(new DocumentOwner(store, path, version, witness, digest));
         }
         catch (ProfileConflictException)
         {
+            Active.TryRemove(digest, out _);
             witness.Dispose();
             TryDelete(witness.Name);
             return null;
@@ -156,6 +171,7 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
         catch
         {
             // A lost response may follow a successful commit. Keep the closed witness for recovery.
+            Active.TryRemove(digest, out _);
             witness.Dispose();
             if (!attempted) TryDelete(witness.Name);
             throw;
@@ -176,17 +192,30 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
         try
         {
             using var json = JsonDocument.Parse(document.Content);
-            if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("witness", out var element)
-                || element.ValueKind != JsonValueKind.String || element.GetString() is not { Length: 64 } digest
+            if (json.RootElement.ValueKind != JsonValueKind.Object
+                || !json.RootElement.TryGetProperty("pid", out var pid) || pid.ValueKind != JsonValueKind.Number || !pid.TryGetInt32(out var id) || id <= 0
+                || !json.RootElement.TryGetProperty("acquiredUtc", out var acquired) || acquired.ValueKind != JsonValueKind.String || !acquired.TryGetDateTimeOffset(out _)
+                || !json.RootElement.TryGetProperty("witness", out var element) || element.ValueKind != JsonValueKind.String || element.GetString() is not { Length: 64 } digest
                 || !digest.All(char.IsAsciiHexDigit)) return null;
+            // Even a copy of the exact proof must not displace a live owner after a temp-file
+            // replacement. Locally we also know which handles have been explicitly released.
+            if (Active.ContainsKey(digest)) return null;
             var path = WitnessPath(digest);
             using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
             Span<byte> proof = stackalloc byte[32];
             if (probe.Length != proof.Length) return null;
             probe.ReadExactly(proof);
-            return Convert.ToHexString(SHA256.HashData(proof)) == digest ? path : null;
+            if (Convert.ToHexString(SHA256.HashData(proof)) != digest) return null;
+            if (id == Environment.ProcessId) return path;
+            try
+            {
+                using var owner = Process.GetProcessById(id);
+                return owner.HasExited ? path : null;
+            }
+            catch (ArgumentException) { return path; } // The recorded process no longer exists.
         }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException
+            or InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
         {
             return null;
         }
@@ -198,14 +227,18 @@ public sealed class ProfileLock : IDisposable, IAsyncDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
 
-    private sealed class DocumentOwner(IProfileDocuments store, string path, string version, FileStream witness) : IDisposable
+    private sealed class DocumentOwner(IProfileDocuments store, string path, string version, FileStream witness, string digest) : IDisposable
     {
         public void Dispose()
         {
             // Never delete a replacement. A transport failure leaves the witness for a later acquisition.
             try { store.Commit([new(path, null, version)]); }
             catch (ProfileConflictException) { }
-            finally { witness.Dispose(); }
+            finally
+            {
+                Active.TryRemove(digest, out _);
+                witness.Dispose();
+            }
             TryDelete(witness.Name);
         }
     }

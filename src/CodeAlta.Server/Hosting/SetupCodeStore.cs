@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Server.Hosting;
 
@@ -26,7 +27,7 @@ public enum SetupCodeCheck
 }
 
 /// <summary>
-/// The one-time setup code of a server without an owner, in a file of its data root that only its user reads, so that
+/// The one-time setup code of a server without an owner, in the private storage of its data root, so that
 /// <c>altaserver setup-code</c> prints or renews it beside a running server. It ends with the setup, with its expiry,
 /// or after a few wrong attempts.
 /// </summary>
@@ -69,13 +70,26 @@ public sealed class SetupCodeStore
     /// <param name="lifetime">How long a new code works.</param>
     /// <returns>The code.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="lifetime"/> is not positive.</exception>
-    public SetupCode GetOrCreate(TimeSpan lifetime) => GetCurrent() ?? Create(lifetime);
+    public SetupCode GetOrCreate(TimeSpan lifetime)
+    {
+        using var held = LockDocument();
+        return GetCurrent() ?? CreateCore(lifetime);
+    }
 
     /// <summary>Makes a new code in place of any other.</summary>
     /// <param name="lifetime">How long it works.</param>
     /// <returns>The code.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="lifetime"/> is not positive.</exception>
     public SetupCode Create(TimeSpan lifetime)
+    {
+        using var held = LockDocument();
+        return CreateCore(lifetime);
+    }
+
+    private ProfileLock? LockDocument() => ProfileFile.IsRemote(_path)
+        ? ProfileLock.Acquire(_path + ".lock", TimeSpan.FromSeconds(10)) : null;
+
+    private SetupCode CreateCore(TimeSpan lifetime)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lifetime, TimeSpan.Zero);
         Span<char> chars = stackalloc char[CodeLength];
@@ -104,7 +118,7 @@ public sealed class SetupCodeStore
                 if (++_failedAttempts >= MaxFailedAttempts)
                 {
                     _failedAttempts = 0;
-                    Consume();
+                    ConsumeIfCurrent(code);
                 }
             }
 
@@ -115,8 +129,19 @@ public sealed class SetupCodeStore
     }
 
     /// <summary>Removes the code: after the setup, it never works again.</summary>
-    public void Consume()
+    public void Consume() => ConsumeIfCurrent(null);
+
+    private void ConsumeIfCurrent(SetupCode? expected)
     {
+        if (ProfileDocuments.For(_path) is { } documents)
+        {
+            var current = documents.Get(_path);
+            if (current is null || expected is not null && JsonSerializer.Deserialize(current.Content, SetupCodeJsonContext.Default.SetupCode) != expected) return;
+            try { documents.Commit([new(_path, null, current.Version)]); }
+            catch (ProfileConflictException) { /* Another process renewed or consumed this code. */ }
+            return;
+        }
+
         try
         {
             File.Delete(_path);
@@ -131,7 +156,7 @@ public sealed class SetupCodeStore
     {
         try
         {
-            using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = ProfileFile.Open(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return JsonSerializer.Deserialize(stream, SetupCodeJsonContext.Default.SetupCode);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException)
@@ -142,6 +167,12 @@ public sealed class SetupCodeStore
 
     private void Write(SetupCode code)
     {
+        if (ProfileFile.IsRemote(_path))
+        {
+            ProfileFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(code, SetupCodeJsonContext.Default.SetupCode));
+            return;
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temporary = _path + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))

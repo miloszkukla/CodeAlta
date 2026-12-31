@@ -152,7 +152,7 @@ internal sealed class NodeEnvironmentGate
             if (used.Contains(approvalId, StringComparer.Ordinal)) return false;
             used.Add(approvalId);
             if (used.Count > MaximumUsed) used.RemoveRange(0, used.Count - MaximumUsed);
-            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_usedPath)!);
+            if (!ProfileFile.IsRemote(_usedPath)) Directory.CreateDirectory(Path.GetDirectoryName(_usedPath)!);
             // A missing list takes no approval as used: it is never missing while it is replaced.
             SafeFile.WriteAllBytesWithoutGap(_usedPath, JsonSerializer.SerializeToUtf8Bytes(used, NodeEnvironmentJsonContext.Default.ListString));
             return true;

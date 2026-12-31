@@ -6,6 +6,9 @@ namespace CodeAlta.Core.Storage;
 /// </summary>
 public interface INativeProfileStorage
 {
+    /// <summary>Private paths outside the profile that browser and sandbox policies must also protect.</summary>
+    IReadOnlyList<string> PrivatePaths => [];
+
     /// <summary>Returns the physical directory for CodeAlta-managed Git worktrees.</summary>
     string WorktreesRoot(string globalRoot);
 

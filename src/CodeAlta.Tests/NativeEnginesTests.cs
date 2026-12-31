@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using CodeAlta.Core.Storage;
 using CodeAlta.NativeEngines;
 
 namespace CodeAlta.Tests;
@@ -8,6 +9,50 @@ namespace CodeAlta.Tests;
 [TestClass]
 public sealed class NativeEnginesTests
 {
+    [TestMethod]
+    public async Task VerifiedPackages_RestoreWithoutNetworkAndRejectCorruptParts()
+    {
+        using var fixture = new Fixture();
+        var root = Path.GetDirectoryName(fixture.Target)!;
+        var packages = new PackageDocuments(root);
+        using var registration = ProfileDocuments.Register(root, packages);
+        var content = RandomNumberGenerator.GetBytes(4 * 1024 * 1024 + 7);
+        fixture.Handler.Files["/model.bin"] = content;
+        var file = new PinnedFile("model.bin", content.Length, Convert.ToHexStringLower(SHA256.HashData(content)));
+
+        async Task Install(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            await fixture.Downloads.DownloadAsync(new Uri("https://example.test/model.bin"), file, folder, new Progress(), default);
+        }
+
+        await Install(fixture.Target);
+        var records = packages.List(packages.PackageRoot + Path.DirectorySeparatorChar);
+        Assert.HasCount(3, records);
+        fixture.Handler.Files.Clear();
+        var other = Path.Combine(root, "other");
+        await Install(other);
+        CollectionAssert.AreEqual(content, File.ReadAllBytes(Path.Combine(other, file.Name)));
+
+        var part = records.Single(x => x.Content.Length == 7);
+        packages.Commit([new(part.Path, [.. part.Content.Select(b => (byte)~b)])]);
+        var destination = Path.Combine(root, "corrupt");
+        var error = await Assert.ThrowsAsync<PinnedDownloadException>(() => Install(destination));
+        Assert.AreEqual("checksum", error.Code);
+        Assert.IsEmpty(Directory.GetFiles(destination));
+    }
+
+    private sealed class PackageDocuments(string root) : INativeProfileStorage, IProfileDocuments
+    {
+        private readonly InMemoryProfileDocuments _documents = new();
+        public string PackageRoot => Path.Combine(root, "packages");
+        public string WorktreesRoot(string globalRoot) => throw new NotSupportedException();
+        public string BrowserProfilesRoot(string stateRoot) => throw new NotSupportedException();
+        public ProfileDocument? Get(string path) => _documents.Get(path);
+        public IReadOnlyList<ProfileDocument> List(string prefix) => _documents.List(prefix);
+        public IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes) => _documents.Commit(changes);
+    }
+
     [TestMethod]
     public async Task InstallFolder_DownloadsChecksAndNamesTheFolder()
     {

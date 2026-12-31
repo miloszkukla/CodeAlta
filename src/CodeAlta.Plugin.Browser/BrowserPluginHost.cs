@@ -1,4 +1,5 @@
 using CodeAlta.Agent;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Browser;
 
@@ -98,7 +99,8 @@ public sealed class BrowserPluginHost
     /// </summary>
     public IReadOnlyList<string> SecretRoots
     {
-        get => _secretRoots ?? [];
+        get => ProfileDocuments.NativeFor(StateRoot) is { PrivatePaths.Count: > 0 } native
+            ? [.. _secretRoots ?? [], .. native.PrivatePaths] : _secretRoots ?? [];
         init => _secretRoots = [.. (value ?? throw new ArgumentNullException(nameof(value))).Where(static root => !string.IsNullOrWhiteSpace(root)).Select(Path.GetFullPath)];
     }
 
