@@ -164,6 +164,11 @@ internal sealed partial class CodexSession
 
     internal async Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken token)
     {
+        // thread/compact/start accepts only a thread id. Do not silently run an unconditional
+        // compaction or persist one-off summary instructions in the conversation.
+        if (!string.IsNullOrWhiteSpace(request.CompactionInstructions))
+            throw new NotSupportedException("Native Codex does not accept custom compaction instructions. Remove the instructions to compact this thread.");
+
         using var operation = Leases.Acquire(CodexOwnerLeases.Kind.Operation);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _ownerLifetime.Token);
         deadline.CancelAfter(options.ControlTimeout);

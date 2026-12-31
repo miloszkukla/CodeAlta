@@ -53,11 +53,21 @@ internal sealed partial class CodexSession
         var p = request.Parameters;
         return InteractionAsync(request, p.ThreadId, p.TurnId, async (run, ct) =>
         {
-            if (p.AdditionalPermissions is not null || p.NetworkApprovalContext is not null || string.IsNullOrWhiteSpace(p.Command) || string.IsNullOrWhiteSpace(p.Cwd?.Value) ||
+            var action = p.Kind switch
+            {
+                CommandExecutionApprovalKind.Command => "Run a command",
+                CommandExecutionApprovalKind.WriteStdin => "Send input to a running terminal",
+                CommandExecutionApprovalKind.HumanCommand => "Run a user command",
+                _ => null,
+            };
+            var cwd = p.Cwd?.Value;
+            if (action is null || p.AdditionalPermissions is not null || p.NetworkApprovalContext is not null || string.IsNullOrWhiteSpace(p.Command) || string.IsNullOrWhiteSpace(cwd) ||
                 p.AvailableDecisions is { } offered && !offered.Any(static value => value is CommandExecutionApprovalDecision.Accept or CommandExecutionApprovalDecision.AcceptForSession))
                 return new() { Decision = new CommandExecutionApprovalDecision.Cancel() };
+            if (p.EnvironmentId is { } environment) action += $" in Codex environment \"{JsonEncodedText.Encode(environment)}\"";
+            var reason = string.IsNullOrWhiteSpace(p.Reason) ? action + "." : $"{action}. {p.Reason}";
             var decision = await run.OnPermissionRequest(new AgentCommandPermissionRequest(_request!.ProviderId, sessionId, DateTimeOffset.UtcNow, run.RunId,
-                CallId(p.TurnId, p.ItemId) + ":approval:" + (p.ApprovalId ?? request.Id.ToString()), null, p.Command, p.Cwd?.Value ?? _request.WorkingDirectory, null, p.Reason, null, null, null) { RequiresUserDecision = true }, ct).ConfigureAwait(false);
+                CallId(p.TurnId, p.ItemId) + ":approval:" + (p.ApprovalId ?? request.Id.ToString()), null, p.Command, cwd, null, reason, null, null, null) { RequiresUserDecision = true }, ct).ConfigureAwait(false);
             CommandExecutionApprovalDecision native = decision.Kind switch
             {
                 AgentPermissionDecisionKind.AllowOnce => new CommandExecutionApprovalDecision.Accept(),

@@ -8,6 +8,26 @@ namespace CodeAlta.Agent.Codex.Tests;
 public sealed class CodexControlTests
 {
     [TestMethod]
+    public async Task NativeCompaction_DoesNotDiscardRequestedInstructionsOrAlterTheThread()
+    {
+        await using var fixture = new CodexAcceptanceFixture();
+        await fixture.CreateSessionAsync();
+        await fixture.Session!.SendAsync(new() { Input = AgentInput.Text("initial") });
+        var outcome = await ((IAgentCompactionOutcomeProvider)fixture.Session)
+            .CompactWithOutcomeAsync(new AgentCompactionOptions { Instructions = "Keep the worktree history." })
+            .WithinAsync(TestTime.Seconds(5));
+
+        Assert.IsNotNull(outcome);
+        Assert.IsFalse(outcome.Success);
+        StringAssert.Contains(outcome.Message, "instructions");
+        Assert.IsEmpty(fixture.Server.Requests("thread/compact/start"));
+        Assert.IsEmpty(fixture.Server.Requests("thread/inject_items"));
+        await fixture.Session.SendAsync(new() { Input = AgentInput.Text("continue") });
+        Assert.AreEqual(1, fixture.Factory.Connections.Count);
+        Assert.AreEqual(2, fixture.Server.Requests("turn/start").Length);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task CoreSteering_IdenticalInputsHaveDistinctDurableIdsAndAreSentOnlyOnce(bool concurrent)

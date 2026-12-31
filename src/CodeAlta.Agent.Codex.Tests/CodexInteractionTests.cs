@@ -43,6 +43,48 @@ public sealed class CodexInteractionTests
     }
 
     [TestMethod]
+    [DataRow("command", "Run a command")]
+    [DataRow("writeStdin", "Send input to a running terminal")]
+    [DataRow("humanCommand", "Run a user command")]
+    public async Task CommandApproval_PresentsActionAndEnvironmentWithOriginalReason(string kind, string action)
+    {
+        AgentPermissionRequest? prompt = null;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (request, _) => { prompt = request; return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); };
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            request["kind"] = kind;
+            request["environmentId"] = "remote-linux";
+            return request;
+        });
+
+        Assert.AreEqual("accept", reply.GetProperty("result").GetProperty("decision").GetString());
+        var command = Assert.IsInstanceOfType<AgentCommandPermissionRequest>(prompt);
+        Assert.IsTrue(command.RequiresUserDecision);
+        Assert.AreEqual("echo test", command.Command);
+        Assert.AreEqual("/workspace", command.WorkingDirectory);
+        Assert.AreEqual($"{action} in Codex environment \"remote-linux\". Test approval", command.Reason);
+    }
+
+    [TestMethod]
+    public async Task UnknownCommandApprovalKind_CancelsWithoutPrompting()
+    {
+        var prompts = 0;
+        await using var fixture = new BridgeFixture([]);
+        fixture.Permission = (_, _) => { prompts++; return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); };
+        var reply = await RunInteractionAsync(fixture, "item/commandExecution/requestApproval", (thread, turn) =>
+        {
+            var request = Approval(thread, turn);
+            request["kind"] = "futureAction";
+            return request;
+        });
+
+        Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("decision").GetString());
+        Assert.AreEqual(0, prompts);
+    }
+
+    [TestMethod]
     public async Task UnavailableCommandDecision_CancelsTheNativeRequest()
     {
         await using var fixture = new BridgeFixture([]);
