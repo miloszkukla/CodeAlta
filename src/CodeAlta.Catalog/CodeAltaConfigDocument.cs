@@ -295,6 +295,14 @@ public sealed class CodeAltaSessionSettingsDocument
     [JsonPropertyName("prompt_suggestions")]
     public bool? PromptSuggestions { get; set; }
 
+    /// <summary>Gets or sets how a suggestion is generated, <c>inline</c> by default or <c>separate</c>.</summary>
+    [JsonPropertyName("prompt_suggestion_mode")]
+    public string? PromptSuggestionMode { get; set; }
+
+    /// <summary>Gets or sets the model id for separate suggestions. The session model is used when absent.</summary>
+    [JsonPropertyName("prompt_suggestion_model")]
+    public string? PromptSuggestionModel { get; set; }
+
     /// <summary>
     /// Gets or sets whether the window lists the Claude Code conversations started in VS Code or a terminal that no
     /// session continues, to import them; true when absent.

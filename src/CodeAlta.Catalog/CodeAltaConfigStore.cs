@@ -2070,37 +2070,70 @@ public sealed partial class CodeAltaConfigStore
         Save(_options.ConfigPath, document);
     }
 
-    /// <summary>
-    /// Reads whether the model of a session the user writes in suggests the next prompt at the end of each turn, from
-    /// the user's configuration file (<c>[sessions] prompt_suggestions</c>).
-    /// </summary>
-    /// <returns>The choice; true when the file says nothing or cannot be read.</returns>
-    public bool LoadGlobalPromptSuggestions()
+    /// <summary>Reads the prompt suggestion choices from one version of the user's configuration file.</summary>
+    /// <returns>The choices, defaulting to inline suggestions when the file is absent or unreadable.</returns>
+    public PromptSuggestionSettings LoadGlobalPromptSuggestionSettings()
     {
         try
         {
-            return ReadSharedGlobalDocument().Sessions?.PromptSuggestions != false;
+            var sessions = ReadSharedGlobalDocument().Sessions;
+            var enabled = sessions?.PromptSuggestions != false;
+            // Do not make an extra request with an unintended model if a hand-written override is invalid.
+            if (PromptSuggestionSettings.GetModelError(sessions?.PromptSuggestionModel) is not null)
+                return PromptSuggestionSettings.Default with { Enabled = enabled };
+            var mode = PromptSuggestionSettings.ParseMode(sessions?.PromptSuggestionMode) ?? PromptSuggestionMode.Inline;
+            return new(enabled, mode, sessions?.PromptSuggestionModel);
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {
-            return true;
+            return PromptSuggestionSettings.Default;
         }
     }
 
-    /// <summary>
-    /// Persists whether the model of a session the user writes in suggests the next prompt at the end of each turn.
-    /// The default (true) is not written.
-    /// </summary>
-    /// <param name="enabled">The choice.</param>
-    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
-    public void SaveGlobalPromptSuggestions(bool enabled)
+    /// <summary>Reads whether the user wants prompt suggestions, on by default.</summary>
+    public bool LoadGlobalPromptSuggestions() => LoadGlobalPromptSuggestionSettings().Enabled;
+
+    /// <summary>Reads the user's choice of how to generate suggestions, inline by default.</summary>
+    public PromptSuggestionMode LoadGlobalPromptSuggestionMode() => LoadGlobalPromptSuggestionSettings().Mode;
+
+    /// <summary>Reads the model id for separate requests, or null to use the session model.</summary>
+    public string? LoadGlobalPromptSuggestionModel() => LoadGlobalPromptSuggestionSettings().Model;
+
+    /// <summary>Turns prompt suggestions on or off while keeping the user's mode and model.</summary>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings" path="/exception"/>
+    public void SaveGlobalPromptSuggestions(bool enabled) => SaveGlobalPromptSuggestionSettings(enabled, null, null);
+
+    /// <summary>Saves the mode without changing the model or turning suggestions on or off.</summary>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings" path="/exception"/>
+    public void SaveGlobalPromptSuggestionMode(PromptSuggestionMode mode) => SaveGlobalPromptSuggestionSettings(null, mode, null);
+
+    /// <summary>Saves the model for separate suggestions. A blank or null value restores the session model.</summary>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings" path="/exception"/>
+    public void SaveGlobalPromptSuggestionModel(string? model) => SaveGlobalPromptSuggestionSettings(null, null, model ?? string.Empty);
+
+    /// <summary>Changes one or more prompt suggestion settings under the file lock. Null leaves a setting unchanged.</summary>
+    /// <param name="enabled">Whether to offer suggestions.</param>
+    /// <param name="mode">How to generate them.</param>
+    /// <param name="model">A model id for separate requests, or an empty string to use the session model.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The mode is unknown.</exception>
+    /// <exception cref="ArgumentException">The model id is invalid.</exception>
+    /// <exception cref="InvalidDataException">The existing configuration is invalid.</exception>
+    /// <exception cref="IOException">The configuration cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only or ignores the user's file.</exception>
+    public void SaveGlobalPromptSuggestionSettings(bool? enabled, PromptSuggestionMode? mode, string? model)
     {
         ThrowIfReadOnly();
+        ThrowIfUserConfigIgnored();
+        if (enabled is null && mode is null && model is null) return;
+        if (PromptSuggestionSettings.GetModelError(model) is { } error) throw new ArgumentException(error, nameof(model));
+        var modeName = mode is { } choice ? PromptSuggestionSettings.NameOf(choice) : null;
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
         var document = LoadDocument(_options.ConfigPath);
-        NormalizeDocument(document);
-        document.Sessions ??= new CodeAltaSessionSettingsDocument();
-        document.Sessions.PromptSuggestions = enabled ? null : false;
+        var sessions = document.Sessions ??= new CodeAltaSessionSettingsDocument();
+        if (enabled is not null) sessions.PromptSuggestions = enabled;
+        if (modeName is not null) sessions.PromptSuggestionMode = modeName;
+        if (model is not null) sessions.PromptSuggestionModel = model;
         Save(_options.ConfigPath, document);
     }
 
@@ -2903,6 +2936,10 @@ public sealed partial class CodeAltaConfigStore
         NormalizeDocument(document);
         _ = Storage.StorageSettings.Read(document.Storage);
         _ = Speech.SpeechSettings.Read(document.Speech);
+        if (document.Sessions?.PromptSuggestionMode is { } mode && PromptSuggestionSettings.ParseMode(mode) is null)
+            throw new InvalidDataException("sessions.prompt_suggestion_mode must be inline or separate.");
+        if (PromptSuggestionSettings.GetModelError(document.Sessions?.PromptSuggestionModel) is { } error)
+            throw new InvalidDataException(error);
         _ = Network.ProxySettings.Read(document.Network?.Proxy);
         _ = Search.SearchSettings.Read(document.Search, validateBudget: true);
         _ = ModelTiers.ModelSettings.Read(document.Models);
@@ -3303,10 +3340,15 @@ public sealed partial class CodeAltaConfigStore
                 : null;
             // The default is to suggest the next prompt: the absence of the setting.
             if (sessions.PromptSuggestions is not false) sessions.PromptSuggestions = null;
+            // Keep the model across mode changes. Leave unknown modes for validation.
+            if (PromptSuggestionSettings.ParseMode(sessions.PromptSuggestionMode) is { } mode)
+                sessions.PromptSuggestionMode = mode == PromptSuggestionMode.Inline ? null : PromptSuggestionSettings.NameOf(mode);
+            sessions.PromptSuggestionModel = NormalizeModel(sessions.PromptSuggestionModel);
             // The default is to list the Claude Code conversations: the absence of the setting.
             if (sessions.ClaudeCodeConversations is not false) sessions.ClaudeCodeConversations = null;
             if (sessions.ArchivePolicies is { Count: 0 }) sessions.ArchivePolicies = null;
-            if (sessions is { Title: null, PromptSuggestions: null, ClaudeCodeConversations: null, ArchivePolicies: null })
+            if (sessions is { Title: null, PromptSuggestions: null, PromptSuggestionMode: null, PromptSuggestionModel: null,
+                ClaudeCodeConversations: null, ArchivePolicies: null })
             {
                 document.Sessions = null;
             }

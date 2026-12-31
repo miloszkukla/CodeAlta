@@ -63,6 +63,66 @@ public sealed class CodeAltaConfigOverlayTests
     }
 
     [TestMethod]
+    public void PromptSuggestions_AreInlineByDefault_AndTheSwitchKeepsModeAndModel()
+    {
+        using var fixture = new Fixture(string.Empty, strict: true);
+        var store = fixture.Store;
+        Assert.AreEqual(new PromptSuggestionSettings(true, PromptSuggestionMode.Inline, null), store.LoadGlobalPromptSuggestionSettings());
+
+        store.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        Assert.AreEqual("separate", store.LoadGlobal().Sessions?.PromptSuggestionMode);
+        store.SaveGlobalPromptSuggestionModel("  small/model:1  ");
+        store.SaveGlobalPromptSuggestions(false);
+        Assert.IsTrue(store.ValidateEffectiveGlobalConfig().IsValid);
+        Assert.AreEqual(new PromptSuggestionSettings(false, PromptSuggestionMode.Separate, "small/model:1"), store.LoadGlobalPromptSuggestionSettings());
+        var text = File.ReadAllText(store.ConfigPath);
+        StringAssert.Contains(text, "prompt_suggestions = false");
+        StringAssert.Contains(text, "prompt_suggestion_mode = \"separate\"");
+        StringAssert.Contains(text, "prompt_suggestion_model = \"small/model:1\"");
+
+        store.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Inline, null);
+        Assert.AreEqual("small/model:1", store.LoadGlobal().Sessions?.PromptSuggestionModel);
+        Assert.AreEqual(PromptSuggestionMode.Inline, store.LoadGlobalPromptSuggestionMode());
+        store.SaveGlobalPromptSuggestionModel("");
+        Assert.AreEqual(PromptSuggestionSettings.Default, store.LoadGlobalPromptSuggestionSettings());
+        Assert.IsNull(store.LoadGlobal().Sessions, "Restoring the defaults leaves no session settings.");
+        Assert.IsFalse(File.ReadAllText(store.ConfigPath).Contains("[sessions]", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void AModeOverlay_DoesNotEnableSuggestionsOrLeakIntoASave()
+    {
+        using var fixture = new Fixture("[sessions]\nprompt_suggestions = false\n", strict: true,
+            overlays: [CodeAltaConfigOverlay.FromAssignment("sessions.prompt_suggestion_mode=separate")]);
+        var store = fixture.Store;
+        Assert.AreEqual(new PromptSuggestionSettings(false, PromptSuggestionMode.Separate, null), store.LoadGlobalPromptSuggestionSettings());
+        store.SaveGlobalPromptSuggestionModel("small");
+        Assert.IsFalse(store.LoadGlobalPromptSuggestions());
+        Assert.AreEqual("small", store.LoadGlobalPromptSuggestionModel());
+        Assert.IsFalse(File.ReadAllText(store.ConfigPath).Contains("prompt_suggestion_mode", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void InvalidSuggestionChoices_NeverOptIntoAnExtraRequest()
+    {
+        using var fixture = new Fixture("[sessions]\nprompt_suggestions = false\nprompt_suggestion_mode = 'unknown'\n");
+        var store = fixture.Store;
+        Assert.IsFalse(store.ValidateEffectiveGlobalConfig().IsValid);
+        Assert.AreEqual(new PromptSuggestionSettings(false, PromptSuggestionMode.Inline, null), store.LoadGlobalPromptSuggestionSettings());
+
+        store.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, "small");
+        var before = File.ReadAllText(store.ConfigPath);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => store.SaveGlobalPromptSuggestionMode((PromptSuggestionMode)10));
+        Assert.ThrowsExactly<ArgumentException>(() => store.SaveGlobalPromptSuggestionModel(new string('m', 257)));
+        Assert.ThrowsExactly<ArgumentException>(() => store.SaveGlobalPromptSuggestionSettings(false, null, "two\nlines"));
+        Assert.AreEqual(before, File.ReadAllText(store.ConfigPath), "An invalid change leaves every field alone.");
+
+        File.WriteAllText(store.ConfigPath, "[sessions]\nprompt_suggestion_mode = 'separate'\nprompt_suggestion_model = \"two\\nlines\"\n");
+        Assert.IsFalse(store.ValidateEffectiveGlobalConfig().IsValid);
+        Assert.AreEqual(PromptSuggestionSettings.Default, store.LoadGlobalPromptSuggestionSettings());
+    }
+
+    [TestMethod]
     public void AnAssignment_IsADottedKeyAndATomlValue()
     {
         static string Content(string assignment) => CodeAltaConfigOverlay.FromAssignment(assignment).Content.Trim().ReplaceLineEndings("\n");
@@ -265,6 +325,7 @@ public sealed class CodeAltaConfigOverlayTests
             () => store.SaveGlobalConfigContent("[chat]\n"),
             () => store.SaveGlobalDefaultProvider("codex"),
             () => store.SaveGlobalSessionTitleMode(CodeAlta.Agent.AgentSessionTitleMode.Model),
+            () => store.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, "small"),
             () => store.SaveGlobalDisabledTools(["webget"]),
             () => store.SaveGlobalSkillEnabled("a", true),
             () => store.SaveGlobalPluginEnabled("mcp", false),

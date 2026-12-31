@@ -57,7 +57,9 @@ internal static class CodeAltaConfigDocumentCopy
                 : null,
             Sessions = document.Sessions is { } sessions ? new CodeAltaSessionSettingsDocument
             {
-                Title = sessions.Title, PromptSuggestions = sessions.PromptSuggestions, ClaudeCodeConversations = sessions.ClaudeCodeConversations,
+                Title = sessions.Title, PromptSuggestions = sessions.PromptSuggestions,
+                PromptSuggestionMode = sessions.PromptSuggestionMode, PromptSuggestionModel = sessions.PromptSuggestionModel,
+                ClaudeCodeConversations = sessions.ClaudeCodeConversations,
                 ArchivePolicies = sessions.ArchivePolicies?.Select(static policy => new CodeAltaSessionArchivePolicyDocument
                 {
                     Labels = Copy(policy.Labels), Automations = Copy(policy.Automations), OlderThanDays = policy.OlderThanDays, KeepLast = policy.KeepLast,
