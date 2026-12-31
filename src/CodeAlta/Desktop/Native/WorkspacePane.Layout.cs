@@ -70,7 +70,7 @@ internal sealed partial class WorkspacePane
     private void Transfer(SessionTab tab, WorkspacePane to)
     {
         SavePrompt();
-        RemoveTab(tab);
+        RemoveTab(tab, moving: true);
         to._tabs.Add(tab);
         to._window.Activate();
         to.Select(tab);

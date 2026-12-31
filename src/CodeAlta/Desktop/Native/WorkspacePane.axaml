@@ -67,6 +67,7 @@
                     <MenuFlyout>
                       <MenuItem Header="Search workspace…" Click="SearchClick" />
                       <MenuItem Header="Browser…" Click="BrowserClick" />
+                      <MenuItem Header="Agent browser…" Click="AgentBrowserClick" />
                       <MenuItem Header="Open in editor or file manager…" Click="EditorsClick" />
                       <Separator />
                       <MenuItem Header="Spaces" Click="SpacesClick" />

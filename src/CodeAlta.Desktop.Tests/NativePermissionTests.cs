@@ -19,6 +19,50 @@ public sealed class NativePermissionTests
         new(Guid.NewGuid(), "run", kind, null, null, null, null, DateTimeOffset.UnixEpoch);
 
     [TestMethod]
+    public async Task BrowserFileReview_RequiresAnUnambiguousProviderAndReasonAndAllowsOnlyOnce()
+    {
+        var permission = Remote(Request("providerAction"));
+        var complete = permission.Request with
+        {
+            ProviderId = new ModelProviderId("local-provider"),
+            Reason = "Browser upload of report.pdf",
+        };
+        AgentPermissionDecisionKind? resolved = null;
+        NativeRequest Review(SessionPermissionSnapshot request) => NativeRequests.Permission(new(permission.Handle, request),
+            (handle, decision, _, _) =>
+            {
+                Assert.AreEqual(permission.Handle, handle);
+                resolved = decision;
+                return ValueTask.FromResult(true);
+            });
+        foreach (var incomplete in new[]
+        {
+            complete with { Reason = null },
+            complete with { Reason = "  " },
+            complete with { Shortened = true },
+            complete with { OutsideSandbox = true },
+            complete with { Command = "git status" },
+            complete with { GrantRoot = "/project" },
+            complete with { WorkingDirectory = "/project" },
+            complete with { Browser = new("Chromium", "Default", null) },
+        })
+        {
+            var invalid = Review(incomplete);
+            CollectionAssert.AreEqual(new[] { "Deny" }, invalid.Choices.ToArray());
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => invalid.RespondAsync("Allow once", default));
+            Assert.IsNull(resolved);
+        }
+        var review = Review(complete);
+        StringAssert.Contains(review.Detail, "local-provider");
+        StringAssert.Contains(review.Detail, "Browser upload of report.pdf");
+        CollectionAssert.AreEqual(new[] { "Allow once", "Deny" }, review.Choices.ToArray());
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => review.RespondAsync("Allow always", default));
+        Assert.IsNull(resolved);
+        await review.RespondAsync("Allow once", default);
+        Assert.AreEqual(AgentPermissionDecisionKind.AllowOnce, resolved);
+    }
+
+    [TestMethod]
     public async Task RemotePermission_IncompleteOrShortenedDetailsCannotBeApproved()
     {
         var command = Request("commandExecution") with { Command = "git status", WorkingDirectory = "/project" };

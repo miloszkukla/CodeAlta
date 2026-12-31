@@ -102,6 +102,9 @@ internal sealed class SessionPermissionsService
             value.Kind != "credential" && value.Credential is not null) return false;
         return value.Kind switch
         {
+            "providerAction" => Text(value.Reason, 1024, true) && !value.OutsideSandbox &&
+                value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null &&
+                value.Skill is null && value.Browser is null && value.SessionDeletion is null,
             "commandExecution" => Text(value.Command, 4096, true) && Text(value.WorkingDirectory, 1024, true) && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
             "fileChange" => Text(value.GrantRoot, 1024, true) && value.Command is null && value.WorkingDirectory is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
             "browser" => value.Browser is { } browser && Identity(browser.Browser) && Identity(browser.Profile) && (browser.Site is null || Identity(browser.Site))

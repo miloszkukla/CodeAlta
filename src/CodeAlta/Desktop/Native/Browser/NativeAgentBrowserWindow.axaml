@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CodeAlta.Desktop.Native.NativeAgentBrowserWindow" x:ClassModifier="internal"
+        Title="Agent browser · CodeAlta" Icon="/Assets/alta.png"
+        Width="695" Height="685" MinWidth="490" MinHeight="460"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="22" RowSpacing="14">
+    <StackPanel Spacing="6">
+      <TextBlock Text="Agent browser" FontSize="20" FontWeight="SemiBold" />
+      <TextBlock Text="The agent uses a temporary browser separate from your Browser window, personal tabs and sign-ins."
+                 Classes="muted" TextWrapping="Wrap" />
+    </StackPanel>
+    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="15">
+        <Border Classes="panel" Padding="16">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Current session" Classes="label" />
+            <TextBlock x:Name="SessionName" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <SelectableTextBlock x:Name="Scope" TextWrapping="Wrap" FontSize="12" Opacity=".8" />
+            <TextBlock x:Name="Status" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+        <TextBlock TextWrapping="Wrap" Text="Allowing access lets the agent open sites, inspect pages, fill and submit forms, and capture screenshots. Page contents can be sent to the session’s model. The session’s sandbox still applies." />
+        <TextBlock Classes="muted" TextWrapping="Wrap" Text="Access applies to this session until you revoke it, close its tab or quit CodeAlta. Closing this dialog leaves the setting unchanged." />
+        <StackPanel x:Name="Activity" IsVisible="False" Spacing="10">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="7">
+            <TextBlock Text="Agent tabs" Classes="label" VerticalAlignment="Center" />
+            <Button x:Name="Capture" Grid.Column="1" Click="CaptureClick" Content="Preview selected tab" />
+            <Button Grid.Column="2" Click="RefreshClick" Content="Refresh" />
+          </Grid>
+          <TextBlock x:Name="Pages" TextWrapping="Wrap" />
+          <Image x:Name="Preview" IsVisible="False" MaxHeight="450" Stretch="Uniform" AutomationProperties.Name="Read-only page preview" />
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+    <TextBlock Grid.Row="2" x:Name="Notice" Classes="muted" TextWrapping="Wrap" />
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="ChangeAccess" Click="ChangeClick" />
+      <Button Click="CloseClick" IsCancel="True" Content="Close" />
+    </StackPanel>
+  </Grid>
+</Window>

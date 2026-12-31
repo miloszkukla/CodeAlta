@@ -63,10 +63,14 @@ internal static class NativeDesktopHost
         DesktopMcpServer? listening = null;
         var relay = new Search.DesktopSearchRelay();
         var journals = DesktopPlugins.CreateJournalCatalog(catalog);
+        var agents = new NativeAgentBrowsers(catalog);
         var builtIns = DesktopPlugins.BuiltInsFor(launch.Profile).Select(definition => definition.Id == "statistics"
             ? DesktopPlugins.StatisticsDefinition(journals, new StatisticsArchiveStore(catalog.StateRoot)) : definition)
-            .Append(Search.DesktopSearchPlugin.Definition(relay)).ToArray();
-        var browser = new NativeBrowser(() => DesktopBrowser.ReservedPorts(DesktopMcpEndpoint.For(launch).Port, listening?.ListeningPort, ports.Current()));
+            .Append(Search.DesktopSearchPlugin.Definition(relay))
+            .Append(DesktopPlugins.BrowserDefinition(agents.Host, PluginFrontends.Desktop)).ToArray();
+        var browser = new NativeBrowser(() => DesktopBrowser.ReservedPorts(DesktopMcpEndpoint.For(launch).Port,
+            listening?.ListeningPort, [.. ports.Current(), .. agents.Host.DebuggingPorts]));
+        agents.Host.ReservedPorts = browser.ReservedPorts;
         await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
         {
             GlobalRoot = profile.GlobalRoot, StateRoot = profile.StateRoot, CurrentProjectPath = roots.Project,
@@ -102,6 +106,8 @@ internal static class NativeDesktopHost
                     launch.Developer ? Environment.GetEnvironmentVariable("CODEALTA_DEV_COPILOT_MANAGED_SETTINGS") : null),
         }, token).ConfigureAwait(false);
 
+        await using var agentBrowsers = agents;
+        agents.Attach(host);
         var epoch = Guid.NewGuid().ToString("D");
         var canvases = new NativeCanvases(broker, epoch, browser);
         broker.Attach(host.PluginRuntime, () => canvases.Space);
@@ -200,7 +206,7 @@ internal static class NativeDesktopHost
                 OpenTeamAutomation = servers is null ? null : servers.OpenTeamAutomationAsync,
             },
             new BookmarksService(bookmarks, BookmarksService.Sessions(host.WorkspaceReads), epoch, host.RetentionProtection),
-            reminders, ForSpace, mcp, ui, speech, browser, canvases) { InitialSpaceId = initialSpace };
+            reminders, ForSpace, mcp, ui, speech, browser, agents, canvases) { InitialSpaceId = initialSpace };
         try
         {
             token.ThrowIfCancellationRequested();

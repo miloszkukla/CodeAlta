@@ -117,6 +117,8 @@ internal sealed partial class WorkspacePane : UserControl
     {
         await _lifetime.CancelAsync();
         foreach (var tab in _tabs) tab.Cancel();
+        if (_window.Services is { } services)
+            await Task.WhenAll(SessionIds.Select(services.Agents.RevokeAsync));
 
         if (_remoteWindow is { } remote) await remote.ShutDownAsync();
         if (_browser is { } browser) await browser.ShutDownAsync();
@@ -277,6 +279,13 @@ internal sealed partial class WorkspacePane : UserControl
             AutomationProperties.SetName(close, $"Close {name}");
             close.Click += (_, _) => _ = RunAsync(() => CloseTabAsync(tab));
             var group = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Children = { select, close } };
+            if (tab.Session is { } session && _window.Services?.Agents.Allowed(session.Id) == true)
+            {
+                var access = new Button { Content = "Agent browser", FontSize = 11, Classes = { "flat" }, Foreground = Brush.Parse("#78D9B6") };
+                ToolTip.SetTip(access, "Agent browser access is on for this session. Inspect tabs or revoke access.");
+                access.Click += (_, _) => { Select(tab); _ = RunAsync(ShowAgentBrowserAsync); };
+                group.Children.Insert(1, access);
+            }
             var border = new Border { Child = group, CornerRadius = new CornerRadius(6) };
             if (tab == _current)
             {
@@ -302,12 +311,13 @@ internal sealed partial class WorkspacePane : UserControl
         RemoveTab(tab);
     }
 
-    private void RemoveTab(SessionTab tab)
+    private void RemoveTab(SessionTab tab, bool moving = false)
     {
         var index = _tabs.IndexOf(tab);
         if (index < 0) return;
         _tabs.RemoveAt(index);
         tab.Cancel();
+        if (!moving && tab.Session is { } session) _window.Services?.Agents.Release(session.Id);
         if (_current != tab) RebuildTabs();
         else if (_tabs.Count > 0) Select(_tabs[Math.Min(index, _tabs.Count - 1)]);
         else Open(tab.Project, null);

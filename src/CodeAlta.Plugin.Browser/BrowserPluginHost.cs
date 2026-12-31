@@ -223,6 +223,17 @@ public sealed class BrowserPluginHost
 
     private BrowserPlugin? _plugin;
 
+    /// <summary>
+    /// Optional per-session consent for isolated, agent-only browsers. A canceled token means access is off.
+    /// Revocation also cancels calls already in flight.
+    /// </summary>
+    internal Func<string, CancellationToken>? SessionAccess { get; init; }
+
+    internal BrowserPlugin? Current => Volatile.Read(ref _plugin);
+
+    internal bool Permitted(string? sessionId) => SessionAccess is null ||
+        (!string.IsNullOrWhiteSpace(sessionId) && !SessionAccess(sessionId).IsCancellationRequested);
+
     /// <summary>Takes the browser tools back from a session: the window gave it its UI tools, which have the same names.</summary>
     /// <param name="sessionId">The session.</param>
     public void ReleaseTools(string sessionId)

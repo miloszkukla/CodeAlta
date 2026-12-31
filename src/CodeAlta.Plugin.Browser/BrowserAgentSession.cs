@@ -27,6 +27,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
     private readonly Dictionary<string, Task<string?>> _asking = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _lifetime = new();
     private BrowserSession? _session;
+    private ProjectFileServer? _projectFiles;
     private BrowserSandboxProxy? _proxy;
     private string? _uploads;
     private int _calls;
@@ -83,6 +84,16 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
 
     /// <summary>Gets the number of open tabs of the session; 0 while its browser is closed.</summary>
     public int PageCount => Volatile.Read(ref _session)?.PageCount ?? 0;
+
+    // A revocable session must not leave project URLs usable after its grant ends.
+    internal Uri ServeProject(string root, string path)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            return (_projectFiles ??= new ProjectFileServer(() => _host.SecretRoots)).Address(root, path);
+        }
+    }
 
     /// <summary>Gets whether the tabs of the session are open.</summary>
     public bool IsOpen => Volatile.Read(ref _session)?.Browser is not null;
@@ -451,6 +462,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
     /// <returns>Null when it may, else why not.</returns>
     public async ValueTask<string?> CheckAsync(Uri url, BrowserRequestKind kind, bool asking, CancellationToken cancellationToken)
     {
+        if (!_host.Permitted(SessionId)) return "Browser access was revoked for this session.";
         if (IsLoopback(url) && url.Port is var port && ReservedPorts().Contains(port))
         {
             return $"{url.GetLeftPart(UriPartial.Authority)} is a port of CodeAlta itself: a page of the browser never reaches it.";
@@ -459,6 +471,8 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
         if (kind == BrowserRequestKind.Resource) return null;
         if (url.Scheme == Uri.UriSchemeFile)
         {
+            if (_host.SessionAccess is not null)
+                return "Open project files with `alta browser open` after the user approves serving the project.";
             // A page of a file shows any other file of this computer in a frame, a load no request gate sees: a sandboxed
             // session would read outside its sandbox.
             if (Sandbox is not null)
@@ -562,7 +576,12 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
     }
 
     private static bool IsLoopback(Uri url)
-        => url.IsLoopback || url.Host is "0.0.0.0" or "[::]" || (IPAddress.TryParse(url.Host.Trim('[', ']'), out var address) && (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)));
+    {
+        if (url.IsLoopback || url.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!IPAddress.TryParse(url.Host.Trim('[', ']'), out var address)) return false;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        return IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
+    }
 
     /// <summary>A name for a folder of a session.</summary>
     internal static string SafeName(string sessionId)
@@ -576,6 +595,9 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await _lifetime.CancelAsync().ConfigureAwait(false);
+        ProjectFileServer? files;
+        lock (_gate) files = _projectFiles;
+        if (files is not null) await files.DisposeAsync().ConfigureAwait(false);
         if (Annotations is { } annotations) await annotations.DisposeAsync().ConfigureAwait(false);
         await CloseTabsAsync(closeShared: false).ConfigureAwait(false);
         BrowserSandboxProxy? proxy;

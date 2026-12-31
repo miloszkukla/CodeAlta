@@ -14,7 +14,7 @@ internal sealed record NativeWork(WorkItemsService WorkItems, IssuesService Issu
 /// <summary>The host lends these to all the panes and windows. It disposes them after the last window closes.</summary>
 internal sealed record NativeServices(AltaCommandDispatcher Commands, NativeRemote? Remote, LocalSearchService Search, AutomationsService Automations,
     BookmarksService Bookmarks, ReminderService Reminders, Func<string?, NativeWork> Work,
-    DesktopMcpServer Mcp, NativeUiTools Ui, NativeSpeech Speech, NativeBrowser Browser, NativeCanvases Canvases)
+    DesktopMcpServer Mcp, NativeUiTools Ui, NativeSpeech Speech, NativeBrowser Browser, NativeAgentBrowsers Agents, NativeCanvases Canvases)
 {
     internal string? InitialSpaceId { get; init; }
 
