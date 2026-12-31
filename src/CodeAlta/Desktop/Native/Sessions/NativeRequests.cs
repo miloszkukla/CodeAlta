@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.LiveTool;
+using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Orchestration.Runtime;
 
@@ -20,7 +21,11 @@ internal sealed class NativeRequests(ISessionHost host, string sessionId)
     {
         var commands = await host.ListPermissionsAsync(sessionId, token).ConfigureAwait(false);
         if (commands.Entries.FirstOrDefault() is { } command)
-            return Current(command.Handle, () => Permission(command, host));
+        {
+            if (command.Handle.Attempt != command.Request.Handle || command.Handle.Attempt.SessionId != sessionId)
+                throw new InvalidOperationException("The permission does not match the selected session.");
+            return Current(command.Handle, () => Permission(command, host.ResolvePermissionAsync));
+        }
 
         var inputs = await host.ListUserInputsAsync(sessionId, token).ConfigureAwait(false);
         if (inputs.Entries.FirstOrDefault() is { } input)
@@ -66,10 +71,15 @@ internal sealed class NativeRequests(ISessionHost host, string sessionId)
         return field.ToString();
     }
 
-    internal static NativeRequest Permission(SessionOwnedPermissionSnapshot command, ISessionHost permissions)
+    internal static NativeRequest Permission(SessionOwnedPermissionSnapshot command,
+        Func<SessionOwnedPermissionHandle, AgentPermissionDecisionKind, string?, CancellationToken, ValueTask<bool>> resolve)
     {
         var item = command.Request;
-        var detail = Lines(item.OutsideSandbox ? "This command will run outside the sandbox." : null,
+        // A node may omit details it cannot represent, even without setting Shortened.
+        var complete = SessionPermissionsService.HasCompleteDetails(item);
+        var canAllow = complete && !item.Shortened;
+        var detail = !complete ? "Details are missing or invalid. Review this request on the computer running the session."
+            : Lines(item.OutsideSandbox ? "This command will run outside the sandbox." : null,
             Field("Provider", item.ProviderId.Value), Field("Working directory", item.WorkingDirectory),
             Field("Command", item.Command), Field("Allow file changes under", item.GrantRoot), Field("Reason", item.Reason),
             item.Browser is { } browser ? Lines(Field("Browser", browser.Browser), Field("Profile", browser.Profile),
@@ -80,16 +90,17 @@ internal sealed class NativeRequests(ISessionHost host, string sessionId)
                 skill.Dynamic ? "The server generates these files." : $"{skill.FileCount} files · {skill.TotalBytes:N0} bytes") : null,
             item.SessionDeletion is { } deletion ? Field($"Delete {deletion.Count} sessions", deletion.Detail) : null,
             item.Shortened ? "The host shortened the request. It cannot be approved here." : null);
-        return new($"Permission · {item.Kind}", detail, item.Shortened ? ["Deny"] : ["Allow once", "Deny"], false,
+        return new(complete ? $"Permission · {item.Kind}" : "Incomplete permission request", detail, canAllow ? ["Allow once", "Deny"] : ["Deny"], false,
             async (answer, token) =>
             {
                 var decision = answer switch
                 {
-                    "Allow once" when !item.Shortened => AgentPermissionDecisionKind.AllowOnce,
+                    "Allow once" when canAllow => AgentPermissionDecisionKind.AllowOnce,
                     "Deny" => AgentPermissionDecisionKind.Deny,
-                    _ => AgentPermissionDecisionKind.Cancel,
+                    null => AgentPermissionDecisionKind.Cancel,
+                    _ => throw new InvalidOperationException("This request cannot be approved here."),
                 };
-                Check(await permissions.ResolvePermissionAsync(command.Handle, decision, null, token).ConfigureAwait(false));
+                Check(await resolve(command.Handle, decision, null, token).ConfigureAwait(false));
             });
     }
 

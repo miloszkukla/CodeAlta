@@ -65,26 +65,9 @@ internal sealed class SessionPermissionsService
             var attempts = new HashSet<Guid>();
             foreach (var entry in page.Entries)
             {
-                // Each kind is held to its own complete shape: what the other kind carries must be absent, so a
-                // half-filled request is refused rather than shown with a blank command or a blank folder.
-                var shaped = entry?.Request is { } value && value.Kind switch
-                {
-                    "commandExecution" => Text(value.Command, 4096, true) && Text(value.WorkingDirectory, 1024, true) && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
-                    "fileChange" => Text(value.GrantRoot, 1024, true) && value.Command is null && value.WorkingDirectory is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
-                    "browser" => value.Browser is { } browser && Identity(browser.Browser) && Identity(browser.Profile) && (browser.Site is null || Identity(browser.Site))
-                        && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.SessionDeletion is null,
-                    "skill" => value.Skill is { } skill && Identity(skill.Server) && Identity(skill.Name) && Text(skill.Uri, 1024, true)
-                        && skill.FileCount >= 0 && skill.TotalBytes is >= 0 and <= int.MaxValue && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Browser is null && value.SessionDeletion is null,
-                    "credential" => value.Credential is { } credential && credential.Action is "bind" or "unbind" or "add_provider" or "remove_provider" or AgentCredentialPermissionRequest.SignInAction
-                        && Identity(credential.Subject) && Text(credential.Detail, 1024, true)
-                        && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
-                    AgentSessionDeletionPermissionRequest.SessionDeletionKind => value.SessionDeletion is { Count: > 0 } deletion && Text(deletion.Detail, 4096, true)
-                        && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.Credential is null,
-                    _ => false,
-                };
                 if (entry?.Handle is not { } handle || entry.Request is not { } summary || handle.Attempt is null
                     || handle.Attempt != summary.Handle || handle.Attempt.SessionId != request.SessionId
-                    || !shaped || !Identity(summary.ProviderId.Value) || !Text(summary.Reason, 1024, false)
+                    || !HasCompleteDetails(summary)
                     || !attempts.Add(handle.Attempt.AttemptId)) return Error("wire_limit");
                 var wireHandle = new SessionPermissionCommandHandle(handle.OperationId.ToString("D"), handle.RuntimeInstanceId.ToString("D"),
                     handle.AttachmentGeneration.ToString(CultureInfo.InvariantCulture), handle.Attempt.SessionId,
@@ -109,6 +92,29 @@ internal sealed class SessionPermissionsService
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { return Error("read_failed"); }
+    }
+
+    internal static bool HasCompleteDetails(SessionPermissionSnapshot value)
+    {
+        // Each kind is held to its own complete shape: what the other kind carries must be absent, so a
+        // half-filled request is refused rather than shown with a blank command or a blank folder.
+        if (!Identity(value.ProviderId.Value) || !Text(value.Reason, 1024, false) ||
+            value.Kind != "credential" && value.Credential is not null) return false;
+        return value.Kind switch
+        {
+            "commandExecution" => Text(value.Command, 4096, true) && Text(value.WorkingDirectory, 1024, true) && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
+            "fileChange" => Text(value.GrantRoot, 1024, true) && value.Command is null && value.WorkingDirectory is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
+            "browser" => value.Browser is { } browser && Identity(browser.Browser) && Identity(browser.Profile) && (browser.Site is null || Identity(browser.Site))
+                && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.SessionDeletion is null,
+            "skill" => value.Skill is { } skill && Identity(skill.Server) && Identity(skill.Name) && Text(skill.Uri, 1024, true)
+                && skill.FileCount >= 0 && skill.TotalBytes is >= 0 and <= int.MaxValue && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Browser is null && value.SessionDeletion is null,
+            "credential" => value.Credential is { } credential && credential.Action is "bind" or "unbind" or "add_provider" or "remove_provider" or AgentCredentialPermissionRequest.SignInAction
+                && Identity(credential.Subject) && Text(credential.Detail, 1024, true)
+                && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.SessionDeletion is null,
+            AgentSessionDeletionPermissionRequest.SessionDeletionKind => value.SessionDeletion is { Count: > 0 } deletion && Text(deletion.Detail, 4096, true)
+                && value.Command is null && value.WorkingDirectory is null && value.GrantRoot is null && value.Skill is null && value.Browser is null && value.Credential is null,
+            _ => false,
+        };
     }
 
     [NeoRpcMethod("resolve")]
