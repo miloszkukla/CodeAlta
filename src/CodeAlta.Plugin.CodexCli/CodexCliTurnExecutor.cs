@@ -72,17 +72,29 @@ internal sealed class CodexCliTurnExecutor :
         return await CodexCliStandaloneTurn.ExecuteAsync(_options, request, onUpdate, stop.Token).ConfigureAwait(false);
     }
 
+    public bool CanSampleThread(AgentSessionState state, bool allowWebSearch)
+        => Volatile.Read(ref _disposed) == 0 && state.ProviderKey == _options.ProviderKey && state.ProviderBranch is null
+            && _sessions.TryGetValue(state.SessionId, out var session) && session.CanSampleThread(state, allowWebSearch);
+
+    public Task<IReadOnlyList<AgentModelInfo>> GetSamplingModelsAsync(AgentSessionState state, CancellationToken cancellationToken)
+        => SamplingSession(state, cancellationToken).GetSamplingModelsAsync(state, cancellationToken);
+
     public Task<AgentTurnResponse> SampleThreadAsync(AgentSessionState state, string instructions, string? modelId,
-        AgentReasoningEffort? effort, CancellationToken cancellationToken)
+        AgentReasoningEffort? effort, bool allowWebSearch, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
+        return SamplingSession(state, cancellationToken).SampleThreadAsync(state, instructions, modelId, effort, allowWebSearch, cancellationToken);
+    }
+
+    private CodexCliSession SamplingSession(AgentSessionState state, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
-        ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (state.ProviderKey != _options.ProviderKey || state.ProviderBranch is not null
             || !_sessions.TryGetValue(state.SessionId, out var session))
             throw new NotSupportedException("The source session is not loaded by this Codex provider.");
-        return session.SampleThreadAsync(state, instructions, modelId, effort, cancellationToken);
+        return session;
     }
 
     public void AttachRun(AgentProviderRunContext context)

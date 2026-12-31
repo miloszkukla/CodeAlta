@@ -171,9 +171,11 @@ public sealed partial class SessionPromptSuggestionTests
     private sealed class SamplingProvider : AnsweringProvider, IAgentProviderThreadSampling
     {
         public (AgentSessionState State, string Instructions, string? Model, AgentReasoningEffort? Effort)? Sample { get; private set; }
+        public bool Available { get; set; } = true;
+        public bool CanSampleThread(AgentSessionState state, bool allowWebSearch) => Available;
 
         public Task<AgentTurnResponse> SampleThreadAsync(AgentSessionState state, string instructions, string? modelId,
-            AgentReasoningEffort? effort, CancellationToken cancellationToken)
+            AgentReasoningEffort? effort, bool allowWebSearch, CancellationToken cancellationToken)
         {
             Sample = (state, instructions, modelId, effort);
             return Task.FromResult(ScriptedTurnProvider.Answer("""{"suggestion":"run tests"}"""));

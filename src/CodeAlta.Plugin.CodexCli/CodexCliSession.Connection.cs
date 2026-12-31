@@ -90,6 +90,10 @@ internal sealed partial class CodexCliSession
 
         public bool ThreadSamplingEnabled { get; init; }
 
+        // The server inherits this setting at thread/start, resume or fork. A later turn's
+        // disabled tools do not change the configuration of an already loaded thread.
+        public bool WebSearchEnabled { get; init; }
+
         public string? LastCompletedTurnId { get; set; }
 
         public bool TurnActive => Volatile.Read(ref _turnActive) != 0;
@@ -219,6 +223,7 @@ internal sealed partial class CodexCliSession
             InSandbox = request.ProcessHost is not null,
             Endpoint = endpoint,
             ThreadSamplingEnabled = request.EnableThreadSampling && request.ProcessHost is null,
+            WebSearchEnabled = WebSearchOf(request),
         };
         _ = client.Completion.ContinueWith(
             static (_, state) =>
@@ -254,7 +259,7 @@ internal sealed partial class CodexCliSession
     private async Task OpenThreadAsync(AgentTurnRequest request, Connection connection, CancellationToken cancellationToken)
     {
         var instructions = CreateInstructions(request);
-        var config = CreateThreadConfig(connection, WebSearchOf(request), request.ContextSize);
+        var config = CreateThreadConfig(connection, connection.WebSearchEnabled, request.ContextSize);
         var approval = ApprovalPolicyOf(_permissionMode);
         var model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId;
         try

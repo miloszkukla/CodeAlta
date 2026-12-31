@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using XenoAtom.Logging;
 
@@ -32,6 +33,8 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
     };
 
     internal override bool UsesProviderThread => Settings.Mode == PromptSuggestionMode.CodexThread;
+    internal override bool CanSampleThread(IAgentProviderThreadSampling sampler, AgentSessionState state)
+        => sampler.CanSampleThread(state, Settings.AllowWebSearch);
     internal override IPredictionEligibilityPolicy Eligibility => new SessionPredictionEligibility(ProviderKey, Settings, EffectiveMode);
     internal IPredictionContextProvider Context { get; init; } = TranscriptPredictionContext.Instance;
 
@@ -42,6 +45,9 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
         var model = Settings.ModelFor(ProviderKey);
         var sessionModel = input.SessionModel ?? Hub.SelectionProviders.FirstOrDefault(descriptor =>
             string.Equals(descriptor.ProviderId.Value, ProviderKey, StringComparison.OrdinalIgnoreCase))?.DefaultModelId;
+        // When the user leaves the choice to Codex, only its completed foreground turn knows
+        // the model. A one-turn override is not evidence of the session default.
+        if (UsesProviderThread && input.Model is null) sessionModel ??= input.ReportedModel;
         var sourceModel = input.Model ?? sessionModel;
         var target = model ?? sessionModel;
         var instructions = Instructions(Settings.PromptVersion);
@@ -63,7 +69,7 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
             if (!isCurrent()) return default;
             var (text, usage, actualModel) = UsesProviderThread
                 ? await Hub.SamplePromptPredictionAsync(ProviderKey, target, Settings.Effort, model is not null,
-                    input, PrepareAsync, cancellationToken).ConfigureAwait(false)
+                    Settings.AllowWebSearch, input, PrepareAsync, cancellationToken).ConfigureAwait(false)
                 : await Hub.AskPromptPredictionAsync(ProviderKey, target, Settings.Effort, model is not null, input.State,
                     input.WorkingDirectory, instructions, PrepareAsync, cancellationToken).ConfigureAwait(false);
             var parsed = Parse(text);

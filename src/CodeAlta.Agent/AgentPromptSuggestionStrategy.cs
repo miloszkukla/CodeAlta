@@ -11,6 +11,7 @@ internal abstract record AgentPromptSuggestionStrategy
     internal abstract record Separate : AgentPromptSuggestionStrategy
     {
         internal virtual bool UsesProviderThread => false;
+        internal virtual bool CanSampleThread(IAgentProviderThreadSampling sampler, AgentSessionState state) => true;
         internal virtual IPredictionEligibilityPolicy Eligibility => PredictionEligibilityPolicy.Default;
 
         internal abstract Task<AgentPredictionResult> PredictAsync(AgentPredictionInput input,

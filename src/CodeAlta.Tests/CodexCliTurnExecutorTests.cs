@@ -759,9 +759,9 @@ public sealed class CodexCliTurnExecutorTests
         var sampler = Assert.IsInstanceOfType<IAgentProviderThreadSampling>(fixture.Runtime.CreateProviderRegistration().TurnExecutor);
         await fixture.RunAsync([.. conversation, User("two")]);
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
-            sampler.SampleThreadAsync(stale, "Predict.", null, null, CancellationToken.None));
+            sampler.SampleThreadAsync(stale, "Predict.", null, null, allowWebSearch: true, CancellationToken.None));
 
-        var response = await sampler.SampleThreadAsync(fixture.State, "Predict.", "gpt-mini", AgentReasoningEffort.Low, CancellationToken.None);
+        var response = await sampler.SampleThreadAsync(fixture.State, "Predict.", "gpt-mini", AgentReasoningEffort.Low, allowWebSearch: true, CancellationToken.None);
 
         Assert.IsTrue(server.RequestsOf("initialize").Single()!["capabilities"]!["experimentalApi"]!.GetValue<bool>());
         var request = server.RequestsOf("thread/sample").Single()!.AsObject();
@@ -790,6 +790,40 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ThreadSample_ChecksTheLoadedThreadsSearchSettingWithoutChangingIt(bool enabled)
+    {
+        var server = new CodexAppServerFake { OnSample = _ => Task.FromResult(Sample("turn-2", "answer")) };
+        await using var fixture = new Fixture(server) { EnableThreadSampling = true, WebSearch = enabled };
+        var first = await fixture.RunAsync([User("one")]);
+        var old = fixture.State;
+        // Changing a later turn's requested tools does not reconfigure a thread that is already loaded.
+        fixture.WebSearch = !enabled;
+        await fixture.RunAsync([.. first, User("two")]);
+
+        Assert.IsFalse(fixture.Executor.CanSampleThread(old, allowWebSearch: true));
+        Assert.AreEqual(!enabled, fixture.Executor.CanSampleThread(fixture.State, allowWebSearch: false));
+        Assert.IsTrue(fixture.Executor.CanSampleThread(fixture.State, allowWebSearch: true));
+        if (enabled)
+        {
+            await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
+                fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, allowWebSearch: false, CancellationToken.None));
+            Assert.IsEmpty(server.RequestsOf("thread/sample"));
+        }
+
+        var response = await fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null,
+            allowWebSearch: enabled, CancellationToken.None);
+        Assert.AreEqual("answer", Text(response.AssistantMessage));
+        Assert.HasCount(1, server.RequestsOf("thread/sample"));
+        Assert.HasCount(1, server.Connections);
+        Assert.AreEqual(enabled ? "live" : "disabled", server.RequestsOf("thread/start").Single()!["config"]!["web_search"]!.GetValue<string>());
+        Assert.IsEmpty(server.RequestsOf("thread/resume"));
+        Assert.IsEmpty(server.RequestsOf("thread/settings/update"));
+        Assert.HasCount(2, server.RequestsOf("turn/start"));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task ThreadSample_RefusesUnnegotiatedConnectionsAndMissingSourcesWithoutStartingAProcess(bool sandbox)
@@ -799,10 +833,12 @@ public sealed class CodexCliTurnExecutorTests
         await fixture.RunAsync([User("one")]);
         Assert.IsFalse(server.RequestsOf("initialize").Single()!["capabilities"]!["experimentalApi"]!.GetValue<bool>());
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
-            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, allowWebSearch: true, CancellationToken.None));
+        Assert.IsFalse(fixture.Executor.CanSampleThread(fixture.State, allowWebSearch: true));
         await fixture.Executor.DisposeProviderSessionAsync(fixture.State.SessionId);
+        Assert.IsFalse(fixture.Executor.CanSampleThread(fixture.State, allowWebSearch: true));
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
-            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, allowWebSearch: true, CancellationToken.None));
         Assert.HasCount(1, server.Connections);
         Assert.IsEmpty(server.RequestsOf("thread/sample"));
     }
@@ -821,7 +857,7 @@ public sealed class CodexCliTurnExecutorTests
         await using var fixture = new Fixture(server) { EnableThreadSampling = true };
         await fixture.RunAsync([User("one")]);
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
-            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, allowWebSearch: true, CancellationToken.None));
         Assert.IsEmpty(server.RequestsOf("thread/sample"));
         var result = await fixture.Executor.ExecuteStandaloneTurnAsync(fixture.CreateStandaloneRequest("Predict.") with { IsPromptPrediction = true },
             static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
@@ -837,7 +873,7 @@ public sealed class CodexCliTurnExecutorTests
         await using var fixture = new Fixture(server) { EnableThreadSampling = true };
         await fixture.RunAsync([User("one")]);
         await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
-            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, allowWebSearch: true, CancellationToken.None));
         Assert.HasCount(1, server.RequestsOf("thread/sample"));
         Assert.HasCount(1, server.RequestsOf("turn/start"));
         Assert.HasCount(1, server.Connections);
@@ -854,7 +890,7 @@ public sealed class CodexCliTurnExecutorTests
         await using var fixture = new Fixture(server) { EnableThreadSampling = true };
         var conversation = await fixture.RunAsync([User("one")]);
         using var stop = new CancellationTokenSource();
-        var sampling = fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, stop.Token);
+        var sampling = fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, allowWebSearch: true, stop.Token);
         try
         {
             var requestId = await started.Task.WithinAsync(TestTime.Seconds(10));
@@ -1348,6 +1384,8 @@ public sealed class CodexCliTurnExecutorTests
 
         public bool EnableThreadSampling { get; init; }
 
+        public bool WebSearch { get; set; } = true;
+
         public async Task<List<AgentConversationMessage>> RunAsync(IReadOnlyList<AgentConversationMessage> start, CancellationToken cancellationToken = default)
         {
             var conversation = new List<AgentConversationMessage>(start);
@@ -1421,6 +1459,7 @@ public sealed class CodexCliTurnExecutorTests
                 ContextSize = ContextSize,
                 FastMode = FastMode,
                 EnableThreadSampling = EnableThreadSampling,
+                DisabledTools = WebSearch ? null : new HashSet<string> { "webget" },
             };
 
         // What a side question asks: one prompt, no tool, the model and the effort of the session.

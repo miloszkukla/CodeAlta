@@ -115,25 +115,30 @@ public sealed partial class AgentHub
 
     // A session owns its provider runtime. A new registry runtime would have no access to the loaded thread.
     internal async Task<(string Text, AgentSessionUsage? Usage, string Model)> SamplePromptPredictionAsync(
-        string providerKey, string model, AgentReasoningEffort? effort, bool isOverride, AgentPredictionInput input,
+        string providerKey, string model, AgentReasoningEffort? effort, bool isOverride, bool allowWebSearch, AgentPredictionInput input,
         Func<CancellationToken, ValueTask<string?>> prepare, CancellationToken token)
     {
         if (input.ThreadSampler is not { } sampler || input.State.ProviderKey != providerKey
-            || string.IsNullOrWhiteSpace(input.State.SessionId) || input.State.ProviderBranch is not null)
+            || string.IsNullOrWhiteSpace(input.State.SessionId) || input.State.ProviderBranch is not null
+            || !sampler.CanSampleThread(input.State, allowWebSearch))
             throw new NotSupportedException("A thread sample requires its original provider session.");
-        if (isOverride)
-        {
-            if (sampler is not IAgentProviderPromptPredictions supported
-                || !supported.KnownPredictionModels(null).Any(item => string.Equals(item.Id, model, StringComparison.OrdinalIgnoreCase)))
-                throw new UnsupportedPredictionModelException();
-        }
 
         using var slot = _modelProviderRegistry.GetRequestGate(new ModelProviderId(providerKey)) is { } gate
             ? await gate.AcquireAsync(token).ConfigureAwait(false) : null;
         var instructions = await prepare(token).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(instructions)) return (string.Empty, null, model);
+        if (isOverride)
+        {
+            var models = await sampler.GetSamplingModelsAsync(input.State, token).ConfigureAwait(false);
+            var known = models.FirstOrDefault(item => string.Equals(item.Id, model, StringComparison.OrdinalIgnoreCase));
+            if (known is null) throw new UnsupportedPredictionModelException();
+            model = known.Id;
+            // Discovery can wait on the provider. Revalidate consent, the run and its policy before inference.
+            instructions = await prepare(token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(instructions)) return (string.Empty, null, model);
+        }
         token.ThrowIfCancellationRequested();
-        return ReadReply(await sampler.SampleThreadAsync(input.State, instructions, model, effort, token).ConfigureAwait(false),
+        return ReadReply(await sampler.SampleThreadAsync(input.State, instructions, model, effort, allowWebSearch, token).ConfigureAwait(false),
             model, prediction: true);
     }
 

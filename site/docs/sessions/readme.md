@@ -316,14 +316,16 @@ Only you can change these two settings, globally or for a space. A provider can 
 After a reply, CodeAlta Desktop may suggest what to write next, such as `run the tests`. The suggestion appears in the empty prompt.
 
 - Press `Tab`, `→` or `Enter` to put it in the prompt. Edit it if you like, then press `Enter` to send.
-- Typing hides the suggestion. Clear the prompt to see it again. Sending a new prompt discards late suggestions for the previous reply.
+- Typing or dictating hides the suggestion. Clear the prompt to see it again. Sending a new prompt discards late suggestions for the previous reply.
 - On the phone, tap the chip above the prompt in the [Mobile plugin](../plugins/mobile.md#on-the-phone) or type a regular or full-width space in the empty box. This inserts an editable draft.
 
 In **Settings > Sessions > Prompt suggestions**, choose a **Suggestion mode** for your next turn. Only you can change these settings.
 
 - **With the reply** (default) works with every provider. The model includes a suggestion in the same response, and CodeAlta removes it from the answer you read.
 - **Separate request** asks the same provider in the background after a reply. **The provider can charge for this request even when it suggests nothing.** Opening a session can also trigger a suggestion for a newly imported reply. Reopening the same reply never repeats a request, even if the provider suggested nothing.
-- **Codex thread** asks Codex CLI to predict on a temporary copy of its active thread. It can use the context Codex already has, including tool results. The sample cannot run tools or add messages to the thread. This mode requires a compatible Codex app-server and can incur provider charges. If you enable it during a session, you may need to reopen the session and send another prompt to establish a compatible connection. CodeAlta skips the suggestion if the thread is unavailable or has changed.
+- **Codex thread** asks Codex CLI to predict on a temporary copy of its active thread. It can use the context Codex already has, including tool results. The sample cannot run local tools or add messages to the thread. This mode requires a compatible Codex app-server and can incur provider charges. If you enable it during a session, you may need to reopen the session and send another prompt to establish a compatible connection. CodeAlta skips the suggestion if the thread is unavailable or has changed.
+
+If a Codex thread has web search enabled, CodeAlta skips suggestions on that thread by default. Turn on **Allow web search for suggestions** to let a suggestion use the same provider-hosted web search as the thread. This setting leaves search for your regular prompts unchanged.
 
 For either background mode, leave **Suggestion model** blank to use the session model. A model chosen for just one turn applies only to that turn. **Provider overrides** take precedence over this setting. Enter the key from **Providers** and an exact model ID. If the provider cannot confirm an override, CodeAlta skips the request. **Reasoning effort** applies to suggestions alone. Use **Excluded models** to skip requests for a listed session model, one-turn override, model reported by the provider or suggestion model.
 
@@ -348,7 +350,7 @@ prompt_suggestion_prompt_version = 1  # Use 2 to ask for a more conservative sug
 
 If you omit the catch-up rate, imported replies use the live rate. Setting a positive catch-up rate also lets CodeAlta try a local reply that live sampling skipped. For example, set the live rate to `0.0` and the catch-up rate to `1.0` to request a suggestion only when you reopen a session. This applies to new replies and can incur the same provider charge.
 
-For a temporary Codex fork, set `prompt_suggestion_mode = "codex_thread"`. This requires a loaded thread, so opening a detached or imported journal alone cannot trigger a sample. To switch back, set `prompt_suggestion_mode = "inline"`. To turn off suggestions in all modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
+For a temporary Codex fork, set `prompt_suggestion_mode = "codex_thread"`. To allow suggestions on threads with web search enabled, add `prompt_suggestion_allow_web_search = true` under `[sessions]`. This requires a loaded thread, so opening a detached or imported journal alone cannot trigger a sample. To switch back, set `prompt_suggestion_mode = "inline"`. To turn off suggestions in all modes, clear **Suggest the next prompt** or set `prompt_suggestions = false`. CodeAlta keeps your mode and model choices.
 
 Sub-agents never get suggestions, and CodeAlta TUI shows none.
 
