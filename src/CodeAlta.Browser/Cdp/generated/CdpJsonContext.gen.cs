@@ -52,6 +52,7 @@ namespace CodeAlta.Browser.Cdp;
 [JsonSerializable(typeof(FetchDisableParams))]
 [JsonSerializable(typeof(FetchEnableParams))]
 [JsonSerializable(typeof(FetchFailRequestParams))]
+[JsonSerializable(typeof(FetchFulfillRequestParams))]
 [JsonSerializable(typeof(FetchRequestPausedEvent))]
 [JsonSerializable(typeof(HeapProfilerAddHeapSnapshotChunkEvent))]
 [JsonSerializable(typeof(HeapProfilerDisableParams))]

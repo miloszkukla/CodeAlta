@@ -44,8 +44,10 @@ internal sealed partial class WorkspacePane
 }
 
 /// <summary>One listener per host. A second window must never replace a plugin's existing event stream.</summary>
-internal sealed class NativeCanvases(DesktopCanvases broker, string epoch)
+internal sealed class NativeCanvases(DesktopCanvases broker, string epoch, NativeBrowser? browser = null)
 {
+    internal NativeBrowser? Browser { get; } = browser;
+    internal DesktopPluginModules Modules { get; } = broker.Modules;
     internal CanvasesService Service { get; } = new(broker, epoch);
     private readonly CancellationTokenSource _stop = new();
     private readonly Dictionary<string, CanvasEvent> _requests = new();

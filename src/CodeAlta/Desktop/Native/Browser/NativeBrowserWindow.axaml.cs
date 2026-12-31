@@ -32,6 +32,7 @@ internal sealed partial class NativeBrowserWindow : Window
     private static readonly ScreenshotRequest Capture = new() { Format = "jpeg", Quality = 88 };
     private readonly CancellationTokenSource _closed = new();
     private readonly NativeBrowser _browser;
+    private readonly NativeCanvasScript? _canvas;
     private readonly SemaphoreSlim _input = new(1, 1);
     private Task _lifetime = Task.CompletedTask;
     private IBrowserContext _context = null!;
@@ -52,10 +53,19 @@ internal sealed partial class NativeBrowserWindow : Window
     private bool _changing;
     private CancellationToken Token => _closed.Token;
 
-    internal NativeBrowserWindow(NativeBrowser browser, string? url)
+    internal NativeBrowserWindow(NativeBrowser browser, string? url, NativeCanvasScript? canvas = null)
     {
         _browser = browser;
+        _canvas = canvas;
         InitializeComponent();
+        if (canvas is not null)
+        {
+            Navigation.IsVisible = false;
+            CanvasHeader.IsVisible = true;
+            Title = $"Plugin canvas · {canvas.Title} · CodeAlta";
+            CanvasTitle.Text = canvas.Title;
+            Empty.Text = "Opening interactive canvas…";
+        }
         Location.LostFocus += (_, _) => Location.Text = _page?.Url;
         Opened += (_, _) => _lifetime = StartAsync(url);
         Closed += (_, _) =>
@@ -82,11 +92,20 @@ internal sealed partial class NativeBrowserWindow : Window
                 _context = context;
                 var page = await context.NewPageAsync(false, Token);
                 Select(page);
-                Navigation.IsEnabled = true;
-                if (url is null) Location.Focus();
-                else Navigate(url);
+                if (_canvas is not null)
+                {
+                    await page.NavigateAsync(NativeCanvasScript.Document, NavigationTimeout, Token);
+                    ShowAddress(page);
+                    Viewport.Focus();
+                }
+                else
+                {
+                    Navigation.IsEnabled = true;
+                    if (url is null) Location.Focus();
+                    else Navigate(url);
+                }
                 await RefreshAsync();
-            }), Token));
+            }), Token, _canvas));
         }
         catch (Exception e)
         {
@@ -106,6 +125,14 @@ internal sealed partial class NativeBrowserWindow : Window
         {
             var pages = _context.Pages.Where(p => !p.IsClosed).ToArray();
             if (pages.Length == 0) { Close(); return; }
+            if (_canvas is not null)
+            {
+                if (pages.Length != 1 || _page is null || _page != pages[0] || _page.Navigations != _navigation ||
+                    _page.Url != NativeCanvasScript.Document || _page.Dialog is not null) { Close(); return; }
+                await _canvas.ExchangeAsync(_page, Token);
+                CanvasTitle.Text = _canvas.Title;
+                Status.Text = _canvas.Status;
+            }
             if (_page is null || !pages.Contains(_page)) Select(pages[^1]);
             var page = _page!;
             var titles = pages.Select((p, index) => $"{index + 1}  {(p.Title.Length > 0 ? p.Title : p.Url)}").ToArray();
@@ -221,6 +248,8 @@ internal sealed partial class NativeBrowserWindow : Window
                 Status.Text = e is InvalidOperationException ? e.Message : "The page couldn’t complete that action.";
         }
     }
+
+    private void CloseCanvas(object? sender, RoutedEventArgs e) => Close();
 
     private void ChoosePage(object? sender, SelectionChangedEventArgs e)
     {

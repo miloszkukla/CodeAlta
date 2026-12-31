@@ -35,7 +35,7 @@ internal sealed class NativeBrowser(Func<IReadOnlyList<int>> reserved)
         _ = exited.ContinueWith(_ => _debugging.TryRemove(new KeyValuePair<int, Task>(port, exited)), TaskScheduler.Default);
     }
 
-    internal async Task RunAsync(Func<IBrowserContext, Task> use, CancellationToken token)
+    internal async Task RunAsync(Func<IBrowserContext, Task> use, CancellationToken token, NativeCanvasScript? canvas = null)
     {
         var browser = PagePrinter.FindBrowser() ?? throw new InvalidOperationException(
             "Install Chromium, Chrome or Edge to open web pages in CodeAlta.");
@@ -57,8 +57,11 @@ internal sealed class NativeBrowser(Func<IReadOnlyList<int>> reserved)
             await using var connection = connected;
             await using var context = await connection.CreateContextAsync(new BrowserContextOptions
             {
-                Isolated = true, GateDocuments = true, GatesLoopback = true, BlockedPorts = ReservedPorts(),
+                Isolated = true, GateDocuments = true, GatesLoopback = canvas is null,
+                BlockedPorts = canvas is null ? ReservedPorts() : [],
                 Gate = (url, kind, _) => new(Refusal(url, kind)),
+                Sandboxed = canvas is not null,
+                OfflineResources = canvas is null ? null : canvas.ResourceAsync,
             }, token).ConfigureAwait(false);
             await use(context).ConfigureAwait(false);
         }

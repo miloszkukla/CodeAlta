@@ -277,7 +277,9 @@ internal sealed partial class CdpPage : IChromiumPage
         if (_owner.Options.Intercepts)
         {
             var patterns = new List<FetchRequestPattern>();
-            if (_owner.Options.GateDocuments) patterns.Add(new FetchRequestPattern { UrlPattern = "*", ResourceType = "Document", RequestStage = "Request" });
+            if (_owner.Options.OfflineResources is not null)
+                patterns.Add(new FetchRequestPattern { UrlPattern = "*", RequestStage = "Request" });
+            else if (_owner.Options.GateDocuments) patterns.Add(new FetchRequestPattern { UrlPattern = "*", ResourceType = "Document", RequestStage = "Request" });
             patterns.AddRange(LoopbackPatterns(_owner.Options));
 
             await session.Fetch.EnableAsync(new FetchEnableParams { Patterns = [.. patterns] }, cancellationToken).ConfigureAwait(false);
@@ -328,6 +330,12 @@ internal sealed partial class CdpPage : IChromiumPage
     {
         try
         {
+            if (_owner.Options.OfflineResources is { } resources)
+            {
+                await RespondOfflineAsync(session, item, resources).ConfigureAwait(false);
+                return;
+            }
+
             string? refusal = null;
             if (_owner.Options.Gate is { } gate && Uri.TryCreate(item.Request.Url, UriKind.Absolute, out var url))
             {
@@ -347,6 +355,36 @@ internal sealed partial class CdpPage : IChromiumPage
         {
             // The request ended meanwhile.
         }
+    }
+
+    private async Task RespondOfflineAsync(CdpSession session, FetchRequestPausedEvent item, Func<Uri, bool, ValueTask<BrowserResource?>> resources)
+    {
+        BrowserResource? file = null;
+        var document = item.ResourceType == "Document";
+        var main = ReferenceEquals(session, _session) && item.FrameId == Volatile.Read(ref _mainFrameId);
+        if ((!document || main) && item.Request.Method == "GET" && Uri.TryCreate(item.Request.Url, UriKind.Absolute, out var url))
+        {
+            try { file = await resources(url, document).ConfigureAwait(false); }
+            catch (Exception) { /* A missing or unreadable local file must never fall back to the network. */ }
+        }
+        if (file is null)
+        {
+            await session.Fetch.FailRequestAsync(new FetchFailRequestParams { RequestId = item.RequestId, ErrorReason = "BlockedByClient" }).ConfigureAwait(false);
+            return;
+        }
+        await session.Fetch.FulfillRequestAsync(new FetchFulfillRequestParams
+        {
+            RequestId = item.RequestId, ResponseCode = 200, Body = Convert.ToBase64String(file.Content.Span),
+            ResponseHeaders =
+            [
+                new() { Name = "Content-Type", Value = file.ContentType },
+                new() { Name = "Content-Security-Policy", Value = file.Policy },
+                new() { Name = "Cache-Control", Value = "no-store" },
+                new() { Name = "X-Content-Type-Options", Value = "nosniff" },
+                new() { Name = "X-DNS-Prefetch-Control", Value = "off" },
+                new() { Name = "Permissions-Policy", Value = "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=()" },
+            ],
+        }).ConfigureAwait(false);
     }
 
     private static string ConsoleType(string type) => type switch

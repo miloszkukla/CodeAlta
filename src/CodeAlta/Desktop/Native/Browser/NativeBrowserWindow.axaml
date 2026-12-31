@@ -4,6 +4,10 @@
         Title="Browser · CodeAlta" Width="1080" Height="740" MinWidth="720" MinHeight="460"
         WindowStartupLocation="CenterOwner">
   <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Grid x:Name="CanvasHeader" IsVisible="False" ColumnDefinitions="*,Auto" Margin="14,10">
+      <TextBlock x:Name="CanvasTitle" FontSize="17" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+      <Button Grid.Column="1" Content="Close canvas" Click="CloseCanvas" />
+    </Grid>
     <Grid x:Name="Navigation" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto" Margin="12,10" ColumnSpacing="5" IsEnabled="False">
       <Button Content="←" Click="Back" ToolTip.Tip="Back" AutomationProperties.Name="Back" />
       <Button Grid.Column="1" Content="→" Click="Forward" ToolTip.Tip="Forward" AutomationProperties.Name="Forward" />

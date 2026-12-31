@@ -42,8 +42,7 @@ const interfaceTextScale = (): Plugin => ({
   },
 });
 
-// The build has two documents: the desktop application (index.html) and the phone page of the Mobile plugin
-// (mobile.html, src/mobile). What the plugins below write in a document is for the application's only.
+// The splash belongs only in the desktop entry. The isolated canvas entry shares its import map.
 const desktopDocument = (path: string) => path === "/index.html";
 
 // The start-up screen is part of the entry document, where it shows until the application is ready, and a
@@ -127,7 +126,7 @@ const importMapPlace = "<!-- importmap -->";
 const lentModules = (): Plugin => ({
   name: "codealta:lent-modules",
   transformIndexHtml: { order: "pre", handler: (html, { path }) => {
-    if (!desktopDocument(path)) return html;
+    if (!desktopDocument(path) && path !== "/canvas.html") return html;
     if (!html.includes(importMapPlace)) throw new Error(`index.html has no place for the import map of the lent libraries (${importMapPlace}).`);
     return html.replace(importMapPlace, () => `<script type="importmap">${importMapText()}</script>`);
   } },
@@ -162,6 +161,7 @@ export default defineConfig(({ mode }) => ({
   // that applies its theme before it paints) are in public/mobile and land in dist/mobile.
   build: { sourcemap: false, assetsInlineLimit: 0, rolldownOptions: { input: {
     index: fileURLToPath(new URL("./index.html", import.meta.url)),
+    canvas: fileURLToPath(new URL("./canvas.html", import.meta.url)),
     mobile: fileURLToPath(new URL("./mobile.html", import.meta.url)),
   } } },
 }));

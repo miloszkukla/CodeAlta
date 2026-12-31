@@ -308,6 +308,9 @@ internal enum BrowserRequestKind
     Page,
 }
 
+/// <summary>An in-memory resource for a Chromium page that has no network access.</summary>
+internal sealed record BrowserResource(ReadOnlyMemory<byte> Content, string ContentType, string Policy);
+
 /// <summary>How the tabs of a session are opened in a browser.</summary>
 internal sealed record BrowserContextOptions
 {
@@ -321,6 +324,12 @@ internal sealed record BrowserContextOptions
 
     /// <summary>Gets the folder downloads go to, or null to refuse them.</summary>
     public string? DownloadDirectory { get; init; }
+
+    /// <summary>
+    /// Supplies every request of an offline Chromium view. A missing resource is refused. No request goes through
+    /// to the network. The boolean identifies a navigation of the top frame.
+    /// </summary>
+    internal Func<Uri, bool, ValueTask<BrowserResource?>>? OfflineResources { get; init; }
 
     /// <summary>Gets the gate of requests, or null.</summary>
     public BrowserRequestGate? Gate { get; init; }
@@ -342,7 +351,7 @@ internal sealed record BrowserContextOptions
     public static IReadOnlyList<string> LoopbackHosts { get; } = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"];
 
     /// <summary>Gets whether the gate sees some requests: the documents, or requests to the loopback.</summary>
-    internal bool Intercepts => Gate is not null && (GateDocuments || GatesLoopback || BlockedPorts.Count != 0);
+    internal bool Intercepts => OfflineResources is not null || Gate is not null && (GateDocuments || GatesLoopback || BlockedPorts.Count != 0);
 
     /// <summary>
     /// Gets whether the tabs show the user where the agent acts (see <see cref="IAgentActivityPage"/>): true for a browser

@@ -75,6 +75,7 @@
     "Fetch.enable",
     "Fetch.disable",
     "Fetch.continueRequest",
+    "Fetch.fulfillRequest",
     "Fetch.failRequest",
 
     "Emulation.setDeviceMetricsOverride",

@@ -5,7 +5,7 @@ using CodeAlta.Desktop.Rpc;
 
 namespace CodeAlta.Desktop.Native;
 
-/// <summary>Shows one live instance at a time. Plugin scripts stay in the standard desktop.</summary>
+/// <summary>Shows one live instance at a time. Only an explicit user action opens an isolated script view.</summary>
 internal sealed partial class CanvasWindow : Window
 {
     private sealed record Entry(CanvasItem Item, CanvasOpenRequest Request, string Label)
@@ -25,6 +25,10 @@ internal sealed partial class CanvasWindow : Window
     private string? _instance;
     private Entry? _current;
     private int _revision;
+    private int _htmlRevision;
+    private CanvasOpenResponse? _content;
+    private NativeCanvasScript? _script;
+    private NativeBrowserWindow? _interactive;
     private bool _changing;
     private bool _actions;
     private bool _describing;
@@ -43,7 +47,11 @@ internal sealed partial class CanvasWindow : Window
         InitializeComponent();
         Activated += (_, _) => _canvases.Focus(_space);
         Opened += (_, _) => List();
-        Closed += (_, _) => _stop.Cancel();
+        Closed += (_, _) =>
+        {
+            _stop.Cancel();
+            EndInteractive();
+        };
     }
 
     private void List()
@@ -84,14 +92,14 @@ internal sealed partial class CanvasWindow : Window
         if (!_gate.Wait(0)) return;
         try
         {
-            Catalog.IsEnabled = Body.IsEnabled = Description.IsEnabled = Refresh.IsEnabled = false;
+            Catalog.IsEnabled = Body.IsEnabled = Description.IsEnabled = Interactive.IsEnabled = Refresh.IsEnabled = false;
             await action();
         }
         catch (OperationCanceledException) when (Token.IsCancellationRequested) { }
         catch (Exception) { Status.Text = "The plugin could not complete this action."; }
         finally
         {
-            Catalog.IsEnabled = Body.IsEnabled = Description.IsEnabled = Refresh.IsEnabled = true;
+            Catalog.IsEnabled = Body.IsEnabled = Description.IsEnabled = Interactive.IsEnabled = Refresh.IsEnabled = true;
             _gate.Release();
         }
     }
@@ -100,6 +108,8 @@ internal sealed partial class CanvasWindow : Window
     {
         if (_current?.Request != entry.Request) await ReleaseCurrentAsync();
         _current = entry;
+        _content = null;
+        Interactive.IsVisible = false;
         var item = entry.Item;
         Heading.Text = item.Title;
         Details.Text = item.Description;
@@ -133,12 +143,16 @@ internal sealed partial class CanvasWindow : Window
         Status.Text = result.StatusText;
         Description.IsVisible = item.Describes;
         _actions = result.Actions;
-        _revision = result.Revision;
-        if (result.Script is not null || result.ScriptProblem is not null)
-            Details.Text = "Open the standard desktop for this plugin’s interactive web interface.";
+        _revision = _htmlRevision = result.Revision;
+        _content = result;
+        ShowScriptOption();
         if (!string.IsNullOrWhiteSpace(result.Html)) Render(result.Html);
         else if (item.Describes) await DescribeAsync(id);
-        else Body.Content = new TextBlock { Text = "This plugin did not provide a native fragment.", TextWrapping = TextWrapping.Wrap };
+        else Body.Content = new TextBlock
+        {
+            Text = Interactive.IsVisible ? "Choose Open interactive view to use this plugin." : "This plugin did not provide a native fragment.",
+            TextWrapping = TextWrapping.Wrap,
+        };
         Scroll.ScrollToHome();
     }
 
@@ -150,14 +164,54 @@ internal sealed partial class CanvasWindow : Window
             if (_instance != id || id is null) return;
             var result = await _service.ActionAsync(new(_epoch, id, name, value, fields), Token);
             if (_instance != id) return;
-            if (result.Closed) { Clear(); return; }
-            if (result.Status != "ok") { Status.Text = $"The plugin declined this action ({result.Status})."; return; }
-            if (result.Html is { } next && result.Revision > _revision)
-            {
-                _revision = result.Revision;
-                Render(next);
-            }
+            ApplyAction(result);
         }));
+    }
+
+    private void ApplyAction(CanvasActionResponse result)
+    {
+        if (result.Closed) { Clear(); return; }
+        if (result.Status != "ok") { Status.Text = $"The plugin declined this action ({result.Status})."; return; }
+        if (result.Html is not { } next || result.Revision < _htmlRevision || _content is null) return;
+        _htmlRevision = result.Revision;
+        _content = _content with { Html = next };
+        if (!_describing) Render(next);
+        _script?.Update(_content);
+    }
+
+    private void ShowScriptOption()
+    {
+        Interactive.IsVisible = _canvases.Browser is not null && _content?.Script?.StartsWith(
+            DesktopPluginModules.Prefix, StringComparison.Ordinal) == true && string.IsNullOrEmpty(_content.ScriptProblem);
+        Details.Text = Interactive.IsVisible ? "This plugin can run its interface in a temporary Chromium profile." :
+            _content?.ScriptProblem is { Length: > 0 } ? "The plugin’s script is unavailable." : _current?.Item.Description;
+    }
+
+    private void OpenInteractive(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
+    {
+        if (_current is not { } entry || _content is not { } content || !Interactive.IsVisible || _canvases.Browser is not { } browser) return;
+        var root = Path.Combine(AppContext.BaseDirectory, "assets");
+        if (!File.Exists(Path.Combine(root, "canvas.html")) || !File.Exists(Path.Combine(root, "neoastra-assets.json")))
+        {
+            Status.Text = "Interactive views require the packaged frontend. Rebuild CodeAlta with frontend assets enabled.";
+            return;
+        }
+        var assets = NativeCanvasScript.LoadAssets(root);
+        using var script = _script = new NativeCanvasScript(_canvases, entry.Request, content, assets, ApplyAction);
+        var window = _interactive = new NativeBrowserWindow(browser, null, script);
+        try { await window.ShowDialog(this); }
+        finally
+        {
+            _script = null;
+            _interactive = null;
+            await window.ShutDownAsync();
+        }
+    });
+
+    private void EndInteractive()
+    {
+        _script?.Dispose();
+        if (_interactive is { IsVisible: true } view) view.Close();
     }
 
     internal void Receive(CanvasEvent change)
@@ -166,8 +220,11 @@ internal sealed partial class CanvasWindow : Window
         if (change.Kind is "open" or "plugins" or "closed") List();
         if (change.InstanceId is null || change.InstanceId != _instance) return;
         if (change.Kind == "closed") { Clear(); return; }
+        _script?.Receive(change);
         if (change.Kind == "state" && change.State != "ready")
         {
+            EndInteractive();
+            Interactive.IsVisible = false;
             Body.Content = null;
             Status.Text = "The plugin stopped or changed. Refresh to try again.";
             return;
@@ -176,8 +233,21 @@ internal sealed partial class CanvasWindow : Window
         if (change.StatusText is { } status) Status.Text = status;
         if (change.Title is { } title) Heading.Text = title;
         if (change.Actions is { } actions) _actions = actions;
-        if (change.Html is { } html && !_describing) Render(html);
         if (change.Revision is { } revision) _revision = revision;
+        if (change.Script is not null || change.State == "ready") EndInteractive();
+        if (_content is null) return;
+        var fragment = change.Html is not null && _revision >= _htmlRevision;
+        if (fragment) _htmlRevision = _revision;
+        _content = _content with
+        {
+            Html = fragment ? change.Html : _content.Html, Title = change.Title ?? _content.Title, Actions = _actions,
+            Script = change.Script ?? _content.Script, ScriptProblem = change.ScriptProblem ?? _content.ScriptProblem,
+            Layout = change.Layout ?? _content.Layout, Input = change.Input ?? _content.Input,
+            StatusText = change.StatusText ?? _content.StatusText,
+        };
+        if (change.Script is not null) ShowScriptOption();
+        if ((fragment || change.Actions is not null) && !_describing && _content.Html is { } html) Render(html);
+        if (fragment || change.Actions is not null || change.Input is not null || change.Layout is not null) _script?.Update(_content);
     }
 
     private void Describe(object? sender, RoutedEventArgs e)
@@ -207,7 +277,10 @@ internal sealed partial class CanvasWindow : Window
 
     private void Clear()
     {
+        EndInteractive();
         _instance = null;
+        _content = null;
+        Interactive.IsVisible = false;
         _current = null;
         Status.Text = "Canvas closed";
         Body.Content = null;

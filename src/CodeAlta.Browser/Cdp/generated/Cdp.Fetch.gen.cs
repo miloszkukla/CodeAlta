@@ -81,6 +81,34 @@ internal sealed record FetchContinueRequestParams
     public bool? InterceptResponse { get; init; }
 }
 
+/// <summary>The parameters of <c>Fetch.fulfillRequest</c>.</summary>
+internal sealed record FetchFulfillRequestParams
+{
+    /// <summary>An id the client received in requestPaused event.</summary>
+    [JsonPropertyName("requestId")]
+    public string RequestId { get; init; } = "";
+
+    /// <summary>An HTTP response code.</summary>
+    [JsonPropertyName("responseCode")]
+    public int ResponseCode { get; init; }
+
+    /// <summary>Response headers.</summary>
+    [JsonPropertyName("responseHeaders")]
+    public FetchHeaderEntry[]? ResponseHeaders { get; init; }
+
+    /// <summary>Alternative way of specifying response headers as a \0-separated series of name: value pairs. Prefer the above method unless you need to represent some non-UTF8 values that can't be transmitted over the protocol as text. (Encoded as a base64 string when passed over JSON)</summary>
+    [JsonPropertyName("binaryResponseHeaders")]
+    public string? BinaryResponseHeaders { get; init; }
+
+    /// <summary>A response body. If absent, original response body will be used if the request is intercepted at the response stage and empty body will be used if the request is intercepted at the request stage. (Encoded as a base64 string when passed over JSON)</summary>
+    [JsonPropertyName("body")]
+    public string? Body { get; init; }
+
+    /// <summary>A textual representation of responseCode. If absent, a standard phrase matching responseCode is used.</summary>
+    [JsonPropertyName("responsePhrase")]
+    public string? ResponsePhrase { get; init; }
+}
+
 /// <summary>The parameters of <c>Fetch.failRequest</c>.</summary>
 internal sealed record FetchFailRequestParams
 {
@@ -151,6 +179,10 @@ internal readonly struct CdpFetchDomain(CdpSession session)
     /// <summary>Continues the request, optionally modifying some of its parameters.</summary>
     public Task ContinueRequestAsync(FetchContinueRequestParams parameters, CancellationToken cancellationToken = default)
         => session.SendAsync("Fetch.continueRequest", parameters ?? new(), CdpJsonContext.Default.FetchContinueRequestParams, cancellationToken);
+
+    /// <summary>Provides response to the request.</summary>
+    public Task FulfillRequestAsync(FetchFulfillRequestParams parameters, CancellationToken cancellationToken = default)
+        => session.SendAsync("Fetch.fulfillRequest", parameters ?? new(), CdpJsonContext.Default.FetchFulfillRequestParams, cancellationToken);
 
     /// <summary>Causes the request to fail with specified reason.</summary>
     public Task FailRequestAsync(FetchFailRequestParams parameters, CancellationToken cancellationToken = default)

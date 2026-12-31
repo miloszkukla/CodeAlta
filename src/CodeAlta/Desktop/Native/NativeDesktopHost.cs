@@ -103,7 +103,7 @@ internal static class NativeDesktopHost
         }, token).ConfigureAwait(false);
 
         var epoch = Guid.NewGuid().ToString("D");
-        var canvases = new NativeCanvases(broker, epoch);
+        var canvases = new NativeCanvases(broker, epoch, browser);
         broker.Attach(host.PluginRuntime, () => canvases.Space);
         store = new CodeAltaConfigStore(host.CatalogOptions);
         var reviews = new ReviewService(profile.StateRoot);
