@@ -84,14 +84,12 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
     {
         var root = _layout.SessionsRootPath;
         var files = new List<SessionJournalFile>();
-        var traces = Path.TrimEndingDirectorySeparator(_layout.SessionTracesRootPath) + Path.DirectorySeparatorChar;
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (ProfileFile.IsRemote(root))
         {
             foreach (var item in ProfileDirectory.EnumerateMetadata(root))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!item.Path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) || item.Path.StartsWith(traces, comparison)) continue;
+                if (!AgentSessionFolderFiles.IsJournal(_layout, item.Path)) continue;
                 var sessionId = Path.GetFileNameWithoutExtension(item.Path);
                 _paths[sessionId] = item.Path;
                 files.Add(new SessionJournalFile(sessionId, item.Path, item.Length, item.LastWriteTimeUtc));
@@ -103,7 +101,7 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
             foreach (var path in Directory.EnumerateFiles(root, "*.jsonl", options))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (path.StartsWith(traces, comparison)) continue;
+                if (!AgentSessionFolderFiles.IsJournal(_layout, path)) continue;
                 var sessionId = Path.GetFileNameWithoutExtension(path);
                 if (Describe(sessionId, path) is { } file)
                 {
@@ -134,13 +132,11 @@ public sealed class FileSystemSessionJournalCatalog : ISessionJournalCatalog
             return null;
         }
 
-        var traces = Path.TrimEndingDirectorySeparator(_layout.SessionTracesRootPath) + Path.DirectorySeparatorChar;
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
         var name = sessionId.Trim();
         foreach (var path in ProfileDirectory.EnumerateFiles(root, name + ".jsonl", options))
         {
-            if (!path.StartsWith(traces, comparison))
+            if (AgentSessionFolderFiles.IsJournal(_layout, path))
             {
                 _paths[sessionId] = path;
                 return path;

@@ -18,6 +18,13 @@ internal static class AgentSessionFolderFiles
             || string.Equals(parts[0], AgentRuntimePathLayout.SessionMarkersFolderName, StringComparison.OrdinalIgnoreCase));
     }
 
+    // A JSONL upload or protocol trace must never become a discoverable or deletable session.
+    internal static bool IsJournal(AgentRuntimePathLayout layout, string path)
+        => path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith(Path.TrimEndingDirectorySeparator(layout.SessionTracesRootPath) + Path.DirectorySeparatorChar,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            && OwnerOf(layout.SessionsRootPath, path).Kind == SessionFolderFileKind.Journal;
+
     /// <summary>Gets the session a file belongs to and what it is to it; no owner for a file of no session.</summary>
     /// <param name="root">The sessions folder.</param>
     /// <param name="path">A file under it.</param>

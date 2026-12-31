@@ -9,6 +9,23 @@ namespace CodeAlta.Tests;
 public sealed class FileSystemAgentSessionStoreTests
 {
     [TestMethod]
+    public async Task JsonLinesAttachmentCannotBeListedOpenedOrDeletedAsAJournal()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var registration = ProfileDocuments.Register(root, new CodeAlta.Testing.InMemoryProfileDocuments());
+        var layout = new AgentRuntimePathLayout(root);
+        var journal = layout.GetSessionFilePath("owner", DateTimeOffset.UtcNow);
+        var attachment = Path.Combine(Path.ChangeExtension(journal, ".attachments"), "upload.jsonl");
+        ProfileFile.WriteAllText(attachment, "{}");
+        var catalog = new FileSystemSessionJournalCatalog(layout);
+
+        Assert.IsNull(await catalog.GetAsync("upload"));
+        Assert.IsEmpty(await catalog.ListAsync().ToArrayAsync());
+        Assert.IsFalse(await new FileSystemAgentSessionStore(layout).DeleteSessionAsync("upload"));
+        Assert.AreEqual("{}", ProfileFile.ReadAllText(attachment));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task DeleteSessionAsync_PreservesAConcurrentDocumentAppend(bool scoped)
