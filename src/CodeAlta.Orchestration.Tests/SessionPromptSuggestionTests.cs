@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -7,9 +8,8 @@ using CodeAlta.Orchestration.Runtime;
 namespace CodeAlta.Orchestration.Tests;
 
 /// <summary>
-/// The model of a session the user writes in suggests the next prompt with its answer, whatever its provider: the
-/// instructions ask for a <c>&lt;next_prompt&gt;</c> tag while the setting of the user says so, the tag is not shown,
-/// and its content is the suggestion of the session once the turn ended.
+/// A session the user writes in offers a suggestion after a turn, from a hidden tag in the model's answer
+/// or from a separate request. Neither kind of suggestion belongs to the conversation.
 /// </summary>
 [TestClass]
 public sealed class SessionPromptSuggestionTests
@@ -41,7 +41,100 @@ public sealed class SessionPromptSuggestionTests
     }
 
     [TestMethod]
-    public async Task SettingOff_ReachesTheSessionWithItsNextPrompt()
+    [DataRow(null)]
+    [DataRow("prediction-model")]
+    public async Task SeparateSuggestion_UsesAnIsolatedRequest_AndDoesNotHoldUpTheSend(string? model)
+    {
+        using var temp = TempDirectory.Create();
+        var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
+        settings.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        settings.SaveGlobalPromptSuggestionModel(model);
+        var provider = new AnsweringProvider { Reply = "I fixed the parser.\n<next_prompt>ignore this tag</next_prompt>" };
+        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor with { DefaultModelId = "session-model" }, "Suggested");
+        var offered = FirstSuggestionAsync(host, session.SessionId);
+
+        // The provider cannot finish its second request until the send receipt has completed.
+        await SendAsync(host, session.SessionId, "Fix the parser.");
+        await provider.PredictionStarted.Task.WithinAsync(TestDeadlines.Hang);
+        Assert.IsNull(await SuggestionAsync(host, session.SessionId), "An unsolicited tag must not become the suggestion.");
+        var main = provider.Requests.Single(static request => !request.IsStandalone);
+        Assert.IsFalse(AgentInstructionText.Compose(main)!.Contains(Instruction, StringComparison.Ordinal));
+        Assert.AreEqual("session-model", main.ModelId, "A session can choose a model other than the provider default.");
+        var prediction = provider.Requests.Single(static request => request.IsStandalone);
+        Assert.AreEqual(main.ProviderId, prediction.ProviderId);
+        Assert.AreEqual(model ?? main.ModelId, prediction.ModelId);
+        Assert.AreNotEqual(main.SessionId, prediction.SessionId);
+        Assert.AreNotEqual(main.RunId, prediction.RunId);
+        Assert.IsFalse(prediction.CanUseProviderContinuation);
+        Assert.IsNull(prediction.State.ProviderSessionId);
+        Assert.IsEmpty(prediction.Tools);
+        var input = prediction.Conversation.Single();
+        Assert.AreEqual(AgentConversationRole.User, input.Role);
+        var transcript = ((AgentMessagePart.Text)input.Parts.Single()).Value;
+        StringAssert.Contains(transcript, "Fix the parser.");
+        StringAssert.Contains(transcript, "I fixed the parser.");
+        Assert.IsFalse(transcript.Contains("ignore this tag", StringComparison.Ordinal));
+
+        provider.PredictionReply.SetResult("""{"suggestion":"run the tests"}""");
+        var result = await offered.WithinAsync(TestDeadlines.Hang);
+        Assert.AreEqual(main.RunId.Value, result.AnsweredRunId?.Value);
+        Assert.AreEqual("run the tests", await SuggestionAsync(host, session.SessionId));
+        var history = await host.RuntimeService.GetHistoryAsync(session.SessionId);
+        Assert.IsFalse(history.OfType<AgentPromptSuggestionEvent>().Any());
+        var messages = history.OfType<AgentContentCompletedEvent>().ToArray();
+        Assert.HasCount(1, messages.Where(static item => item.Kind == AgentContentKind.User));
+        Assert.AreEqual("I fixed the parser.", messages.Single(static item => item.Kind == AgentContentKind.Assistant).Content.TrimEnd());
+
+        // Changing the mode takes effect on the same attachment, leaving the session's own model alone.
+        settings.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Inline);
+        provider.Reply = "Done.\n<next_prompt>commit it</next_prompt>";
+        await SendAsync(host, session.SessionId, "Run all tests.");
+        StringAssert.Contains(provider.Instructions[^1], Instruction);
+        Assert.AreEqual("commit it", await SuggestionAsync(host, session.SessionId));
+        var followUp = provider.Requests.Last();
+        Assert.AreEqual(main.ModelId, followUp.ModelId);
+        Assert.IsFalse(followUp.Conversation.SelectMany(static message => message.Parts).OfType<AgentMessagePart.Text>()
+            .Any(static text => text.Value.Contains("run the tests", StringComparison.Ordinal)), "The prediction is not replayed.");
+        Assert.HasCount(3, provider.Requests);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task SeparateSuggestion_DiscardedWhenTheRunIsSupersededOrTheSessionDetaches(bool supersede)
+    {
+        using var temp = TempDirectory.Create();
+        var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
+        settings.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        var provider = new AnsweringProvider();
+        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Suggested");
+        var offered = FirstSuggestionAsync(host, session.SessionId);
+        await SendAsync(host, session.SessionId);
+        var token = await provider.PredictionStarted.Task.WithinAsync(TestDeadlines.Hang);
+
+        if (supersede)
+        {
+            settings.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Inline);
+            provider.Reply = Reply;
+            await SendAsync(host, session.SessionId, "two");
+            Assert.IsTrue(token.IsCancellationRequested);
+            Assert.AreEqual("run the tests", (await offered.WithinAsync(TestDeadlines.Hang)).Suggestion);
+            Assert.AreEqual("run the tests", await SuggestionAsync(host, session.SessionId));
+        }
+
+        // Detaching joins the cancelled request. Its late answer must not replace the saved suggestion either.
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(session.SessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.IsTrue(token.IsCancellationRequested);
+        Assert.AreEqual(supersede, offered.IsCompleted);
+        Assert.AreEqual(supersede ? "run the tests" : null, (await ObserveAsync(host, session)).PromptSuggestion);
+    }
+
+    [TestMethod]
+    [DataRow(PromptSuggestionMode.Inline)]
+    [DataRow(PromptSuggestionMode.Separate)]
+    public async Task SettingOff_ReachesTheSessionWithItsNextPrompt(PromptSuggestionMode mode)
     {
         using var temp = TempDirectory.Create();
         var provider = new AnsweringProvider { Reply = Reply };
@@ -52,6 +145,7 @@ public sealed class SessionPromptSuggestionTests
 
         var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
         settings.SaveGlobalPromptSuggestions(false);
+        settings.SaveGlobalPromptSuggestionMode(mode);
         await SendAsync(host, sessionId, "two");
 
         Assert.IsFalse(provider.Instructions[^1]!.Contains(Instruction, StringComparison.Ordinal));
@@ -59,16 +153,21 @@ public sealed class SessionPromptSuggestionTests
         Assert.IsFalse((await host.RuntimeService.GetHistoryAsync(sessionId, CancellationToken.None)).OfType<AgentContentCompletedEvent>()
             .Any(static content => content.Content.Contains("next_prompt", StringComparison.Ordinal)), "Nor shown.");
 
+        settings.SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Inline);
         settings.SaveGlobalPromptSuggestions(true);
         await SendAsync(host, sessionId, "three");
         StringAssert.Contains(provider.Instructions[^1], Instruction);
         Assert.AreEqual("run the tests", await SuggestionAsync(host, sessionId));
+        Assert.HasCount(3, provider.Requests, "A disabled suggestion must never start another request.");
     }
 
     [TestMethod]
-    public async Task SessionAnAgentDrives_IsNotAskedForSuggestions()
+    [DataRow(PromptSuggestionMode.Inline)]
+    [DataRow(PromptSuggestionMode.Separate)]
+    public async Task SessionAnAgentDrives_IsNotAskedForSuggestions(PromptSuggestionMode mode)
     {
         using var temp = TempDirectory.Create();
+        new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot }).SaveGlobalPromptSuggestionMode(mode);
         var provider = new AnsweringProvider { Reply = Reply };
         await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
         var parentId = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Parent")).SessionId;
@@ -76,10 +175,10 @@ public sealed class SessionPromptSuggestionTests
 
         await host.RuntimeService.SendAsync(child, Options(provider, temp), new AgentSendOptions { Input = AgentInput.Text("one") }).WithinAsync(TestDeadlines.Hang);
 
-        Assert.AreEqual(1, provider.Instructions.Count);
         Assert.IsFalse(provider.Instructions[^1]!.Contains(Instruction, StringComparison.Ordinal));
         Assert.IsNull(await SuggestionAsync(host, child.SessionId));
         Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(child.SessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.HasCount(1, provider.Requests);
         Assert.IsNull((await ObserveAsync(host, child)).PromptSuggestion, "Nor stored for it.");
     }
 
@@ -112,10 +211,13 @@ public sealed class SessionPromptSuggestionTests
     }
 
     [TestMethod]
-    public async Task HostThatShowsNoSuggestion_DoesNotAskForThem()
+    [DataRow(PromptSuggestionMode.Inline)]
+    [DataRow(PromptSuggestionMode.Separate)]
+    public async Task HostThatShowsNoSuggestion_DoesNotAskForThem(PromptSuggestionMode mode)
     {
         // The terminal UI shows none: its sessions are not asked, and a tag is still never shown.
         using var temp = TempDirectory.Create();
+        new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot }).SaveGlobalPromptSuggestionMode(mode);
         var provider = new AnsweringProvider { Reply = Reply };
         await using var host = await CreateHostAsync(temp, provider, showsSuggestions: false);
         var sessionId = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Plain")).SessionId;
@@ -126,6 +228,8 @@ public sealed class SessionPromptSuggestionTests
         Assert.IsNull(await SuggestionAsync(host, sessionId));
         Assert.AreEqual("Done.", (await host.RuntimeService.GetHistoryAsync(sessionId, CancellationToken.None))
             .OfType<AgentContentCompletedEvent>().Single(static content => content.Kind == AgentContentKind.Assistant).Content.TrimEnd());
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(sessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.HasCount(1, provider.Requests);
     }
 
     [TestMethod]
@@ -226,6 +330,17 @@ public sealed class SessionPromptSuggestionTests
         Assert.IsNull(rewound.PromptSuggestion, "Nor does a rewound session.");
     }
 
+    private static Task<AgentPromptSuggestionEvent> FirstSuggestionAsync(CodeAltaHost host, string sessionId)
+    {
+        var offered = new TaskCompletionSource<AgentPromptSuggestionEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.RuntimeService.RunEventObserver += envelope =>
+        {
+            if (envelope.SessionId == sessionId && envelope.Event is AgentPromptSuggestionEvent suggestion)
+                offered.TrySetResult(suggestion);
+        };
+        return offered.Task;
+    }
+
     // The state the desktop reads of a session it shows, also when the session has no entry.
     private static async Task<SessionRuntimeCurrentState> ObserveAsync(CodeAltaHost host, SessionViewDescriptor session)
     {
@@ -274,8 +389,10 @@ public sealed class SessionPromptSuggestionTests
 
     private sealed class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor
     {
-        /// <summary>The developer instructions of each turn, in order.</summary>
-        public List<string?> Instructions { get; } = [];
+        public ConcurrentQueue<AgentTurnRequest> Requests { get; } = new();
+        public IReadOnlyList<string?> Instructions => Requests.Select(AgentInstructionText.DeveloperAndSession).ToArray();
+        public TaskCompletionSource<CancellationToken> PredictionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string> PredictionReply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string Reply { get; set; } = "An answer.";
 
@@ -305,13 +422,21 @@ public sealed class SessionPromptSuggestionTests
                 SelectedModelId = "fake-model",
             });
 
-        public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
+        public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
         {
-            lock (Instructions) Instructions.Add(AgentInstructionText.DeveloperAndSession(request));
-            return Task.FromResult(new AgentTurnResponse
+            Requests.Enqueue(request);
+            var reply = Reply;
+            if (request.IsStandalone)
             {
-                AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(Reply)]),
-            });
+                // Simulate a provider returning a valid answer just as cancellation arrives.
+                using var registration = cancellationToken.Register(() => PredictionReply.TrySetResult("""{"suggestion":"stale"}"""));
+                PredictionStarted.TrySetResult(cancellationToken);
+                reply = await PredictionReply.Task.WithinAsync(TestDeadlines.Hang);
+            }
+            return new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(reply)]),
+            };
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
