@@ -69,8 +69,7 @@ internal sealed partial class ArtifactWindow
             };
             _parts = await Task.Run(() => ArtifactArchive.ListContent(view.Folder, includeReview: false, [])
                 .Where(file => IsSource(file) && !ArtifactPath.IsReserved(file))
-                .Where(file => view.TypeId != "design-system" || file == entry ||
-                    (file == $"docs/{Path.GetFileNameWithoutExtension(file)}.md" && file != "docs/overview.md"))
+                .Where(file => view.TypeId != "design-system" || file == entry || DesignDocumentId(file) is not null)
                 .Where(file => ArtifactContent.Resolve(view.Folder, file) is not null)
                 .OrderByDescending(file => file == entry).ThenBy(file => file, StringComparer.Ordinal)
                 .Select(file => new Part(file, file)).ToList());
@@ -87,6 +86,14 @@ internal sealed partial class ArtifactWindow
 
     internal static bool IsSource(string file) => Path.GetExtension(file).ToLowerInvariant()
         is ".md" or ".markdown" or ".html" or ".htm" or ".txt" or ".css" or ".js" or ".json" or ".svg";
+
+    // upsert-doc trims and lowercases IDs and redirects "overview" to DESIGN.md.
+    // Only offer paths that the operation writes back to exactly as selected.
+    internal static string? DesignDocumentId(string file)
+    {
+        var id = Path.GetFileNameWithoutExtension(file);
+        return ArtifactName.IsValid(id) && id != "overview" && file == $"docs/{id}.md" ? id : null;
+    }
 
     internal static string ReadSource(string folder, string name)
     {
@@ -218,7 +225,8 @@ internal sealed partial class ArtifactWindow
                 await OperateAsync("update-guidelines", new() { ["markdown"] = text });
                 break;
             case "design-system":
-                await OperateAsync("upsert-doc", new() { ["id"] = Path.GetFileNameWithoutExtension(key), ["markdown"] = text });
+                var id = DesignDocumentId(key) ?? throw new InvalidOperationException("This guide cannot be saved under its original filename.");
+                await OperateAsync("upsert-doc", new() { ["id"] = id, ["markdown"] = text });
                 break;
             case "page":
                 await OperateAsync("write-file", new() { ["path"] = key, ["content"] = text });

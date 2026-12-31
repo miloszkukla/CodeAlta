@@ -12,6 +12,7 @@ namespace CodeAlta.Desktop.Native;
 internal sealed partial class WorkspacePane
 {
     private NativeServices Services => _window.Services ?? throw new InvalidOperationException("The desktop is still starting.");
+    private NativeWork ActiveWork => Services.Work(_window.Active._current?.ScopedSpaceId ?? _window.SpaceId);
     private RemoteWindow? _remoteWindow;
     private static void Check(string status, string? message = null)
     {
@@ -49,8 +50,8 @@ internal sealed partial class WorkspacePane
 
     private void ArtifactsClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        if (_current?.Project is not { } project) return;
-        await new ArtifactWindow(_host, project, _epoch, Services.Commands).ShowDialog(_window);
+        if (_current?.ScopedProject is not { } scope) return;
+        await new ArtifactWindow(_host, scope, _epoch, Services.Commands).ShowDialog(_window);
         await ReloadAsync();
     });
 
@@ -157,7 +158,7 @@ internal sealed partial class WorkspacePane
 
     private void WorkItemsClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        var service = Services.Work(_window.SpaceId).WorkItems;
+        var service = ActiveWork.WorkItems;
         var scope = _window.Active._current?.Project;
         var dialog = new LibraryWindow(scope is null ? "Work items" : $"Work items · {scope.Name}", "No saved tasks or plans.", async token =>
         {
@@ -196,7 +197,7 @@ internal sealed partial class WorkspacePane
     {
         if (_window.Active._current?.Project is not { } project)
             throw new InvalidOperationException("Open a project to see its issues and pull requests.");
-        var issues = Services.Work(_window.SpaceId).Issues;
+        var issues = ActiveWork.Issues;
         var sources = await issues.SourcesAsync(new(_epoch, project.Id), _lifetime.Token);
         Check(sources.Status);
         var kinds = sources.Sources.SelectMany(s => s.Kinds.Select(k => (s.Service, s.Name, Kind: k))).ToList();

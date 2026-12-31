@@ -7,7 +7,7 @@ internal sealed partial class NativeExtensions
 {
     internal async Task<IReadOnlyList<LibraryEntry>> SkillsAsync(bool folders, CancellationToken token)
     {
-        var result = await _skills.ListAsync(new(_epoch, _project?.Id, _project?.SpaceId), token);
+        var result = await _skills.ListAsync(new(_epoch, _project?.Id, _spaceId), token);
         Check(result.Status);
         var rows = new List<LibraryEntry>();
         Diagnostics(rows, result.Problems, folders ? 0 : result.Omitted);
@@ -20,7 +20,7 @@ internal sealed partial class NativeExtensions
                     row = row with { Actions = [new("Remove folder…", async window =>
                     {
                         if (!await window.ConfirmAsync($"Stop discovering skills from {folder.Path} in {folder.Scope}? The files will remain on disk.", "Remove")) return;
-                        var removed = await _skills.RemoveFolderAsync(new(_epoch, _project?.Id, _project?.SpaceId, folder.Scope, folder.Path), window.Token);
+                        var removed = await _skills.RemoveFolderAsync(new(_epoch, _project?.Id, _spaceId, folder.Scope, folder.Path), window.Token);
                         Check(removed.Status, removed.Message);
                     })] };
                 rows.Add(row);
@@ -30,7 +30,7 @@ internal sealed partial class NativeExtensions
         {
             rows.AddRange(result.Skills.Select(Skill));
             // Listing uses cached metadata only. Opening a remote SKILL.md must be an explicit action.
-            var remote = await _skills.ListMcpAsync(new(_epoch, _project?.Id, _project?.SpaceId), token);
+            var remote = await _skills.ListMcpAsync(new(_epoch, _project?.Id, _spaceId), token);
             if (remote.Status != "ok") rows.Add(Note("MCP skills unavailable", "MCP", remote.Status.Replace('_', ' ')));
             foreach (var server in remote.Servers)
             {
@@ -93,13 +93,13 @@ internal sealed partial class NativeExtensions
         var scope = Scope(space: true);
         if (!await LibraryWindow.AskAsync(view, "Add skill folder", Form(Label(path), Field("Scope", scope),
             Label("Skills in this folder can supply instructions to the model. Only add folders you trust.")), "Add")) return;
-        var result = await _skills.AddFolderAsync(new(_epoch, _project?.Id, _project?.SpaceId, scope.SelectedItem as string, path), view.Token);
+        var result = await _skills.AddFolderAsync(new(_epoch, _project?.Id, _spaceId, scope.SelectedItem as string, path), view.Token);
         Check(result.Status, result.Message);
     }
 
     private LibraryEntry Skill(SkillsEntry skill)
     {
-        var request = new SkillsDetailRequest(_epoch, _project?.Id, skill.Name, skill.Source, skill.Id, _project?.SpaceId);
+        var request = new SkillsDetailRequest(_epoch, _project?.Id, skill.Name, skill.Source, skill.Id, _spaceId);
         LibraryAction Switch(string scope, bool enabled) => new($"{Toggle(enabled)} · {scope}", async view =>
         {
             if (!enabled && !await view.ConfirmAsync($"Allow skills named /{skill.Name} in {scope}? Skills may provide instructions to the model.", "Enable")) return;

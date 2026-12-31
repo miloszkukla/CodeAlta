@@ -17,6 +17,17 @@ namespace CodeAlta.Desktop.Tests;
 public sealed class NativeArtifactTests
 {
     [TestMethod]
+    public void ArtifactScope_HonorsTheSessionAndRejectsRemovedMemberships()
+    {
+        var project = new NativeProject("p", "Library", "/library") { SpaceId = "default", Spaces = ["default", "work", "team"] };
+        var session = new NativeSession("s", "Review", "p", "local", null, DateTimeOffset.UtcNow) { Spaces = ["team"] };
+        Assert.AreEqual("work", project.ForTab(null, "work").SpaceId);
+        Assert.AreEqual("team", project.ForTab(session, "work").SpaceId);
+        Assert.AreEqual("work", project.ForTab(session with { Spaces = ["work", "team"] }, "work").SpaceId);
+        Assert.ThrowsExactly<InvalidOperationException>(() => project.ForTab(null, "old"));
+    }
+
+    [TestMethod]
     public async Task Page_SaveDetectsAConcurrentWriterAndRefusesOutsideFolders()
     {
         using var fixture = new Fixture();
@@ -49,6 +60,18 @@ public sealed class NativeArtifactTests
         var updated = await ArtifactWindow.ApplyAsync(fixture.Artifacts, fixture.Places, view with { Revision = saved.Revision }, "get-slide-source", new() { ["slideId"] = id });
         StringAssert.Contains(updated.Output!.Value.GetProperty("markdown").GetString()!, "Added text");
         Assert.AreEqual("# Heading\nBody", ArtifactPreview.SlideBody("# Heading\n::: notes\nprivate\n:::\nBody"));
+    }
+
+    [TestMethod]
+    public void DesignSystem_RejectsGuideNamesThatWouldOverwriteDesignOrAnotherGuide()
+    {
+        Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/Overview.md"), "Lowercasing this ID would overwrite DESIGN.md.");
+        Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/overview.md"));
+        Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/Foo.md"), "Lowercasing this ID would overwrite docs/foo.md.");
+        Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/foo .md"));
+        Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/nested/foo.md"));
+        Assert.AreEqual("foo", ArtifactWindow.DesignDocumentId("docs/foo.md"));
+        Assert.AreEqual("page-1", ArtifactWindow.DesignDocumentId("docs/page-1.md"));
     }
 
     [TestMethod]

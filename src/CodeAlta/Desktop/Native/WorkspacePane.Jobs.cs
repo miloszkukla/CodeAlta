@@ -37,7 +37,7 @@ internal sealed partial class WorkspacePane
 
     private void WorkflowsClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        var service = Services.Work(_window.SpaceId).Workflows;
+        var service = ActiveWork.Workflows;
         var project = _window.Active._current?.Project;
         var history = false;
         var dialog = new LibraryWindow($"Workflows · {project?.Name ?? "Library"}", "No workflows found.", async token =>

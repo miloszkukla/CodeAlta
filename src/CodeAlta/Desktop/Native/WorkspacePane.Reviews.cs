@@ -12,7 +12,7 @@ internal sealed partial class WorkspacePane
     {
         if (_window.Active._current is not { Project: { } project } tab)
             throw new InvalidOperationException("Open a project to review changes or files.");
-        var service = Services.Work(_window.SpaceId).Reviews;
+        var service = ActiveWork.Reviews;
         var checkout = tab.Session?.WorkingDirectory;
         var id = project.Id;
         var dialog = new LibraryWindow($"Reviews · {project.Name}", "No reviews in this checkout. Add a comment to start.", async token =>

@@ -11,6 +11,16 @@ internal sealed record NativeProject(string Id, string Name, string Folder)
 {
     internal string? SpaceId { get; init; }
     internal IReadOnlyList<string> Spaces { get; init; } = [];
+
+    internal NativeProject ForTab(NativeSession? session, string? draftSpace)
+    {
+        // A saved session owns its space, even with All spaces selected. A legacy session
+        // may appear in several spaces and follows the one selected for this tab.
+        var id = session?.Spaces is [var recorded] ? recorded : draftSpace ?? SpaceId;
+        if (id is not null && !Spaces.Contains(id))
+            throw new InvalidOperationException("The project no longer belongs to this space. Reopen it before editing artifacts.");
+        return this with { SpaceId = id };
+    }
 }
 internal sealed record NativeSession(string Id, string Title, string? ProjectId, string ProviderKey, string? Model, DateTimeOffset UpdatedAt)
 {
@@ -127,7 +137,7 @@ internal sealed partial class NativeSessions(CodeAltaHost host)
         token.ThrowIfCancellationRequested();
         var session = await host.Commands.CreateDraftSessionAsync(project, provider, null, spaceId: space.Id).ConfigureAwait(false);
         return new(session.SessionId, session.Title, session.ProjectRef, session.ResolvedProviderKey,
-            session.ModelId ?? provider.DefaultModelId, session.UpdatedAt) { WorkingDirectory = project?.ProjectPath };
+            session.ModelId ?? provider.DefaultModelId, session.UpdatedAt) { WorkingDirectory = project?.ProjectPath, Spaces = [space.Id] };
     }
 
     internal async Task<SessionViewDescriptor> GetSessionAsync(string sessionId, CancellationToken token)

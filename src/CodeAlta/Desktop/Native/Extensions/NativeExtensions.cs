@@ -14,15 +14,17 @@ internal sealed partial class NativeExtensions : IAsyncDisposable
     private const string Skills = "Skills", Folders = "Skill folders", Plugins = "Plugins", Servers = "MCP servers";
     private readonly string _epoch;
     private readonly NativeProject? _project;
+    private readonly string? _spaceId;
     private readonly PluginsService _plugins;
     private readonly SkillsService _skills;
     private readonly McpServersService _mcp;
     private readonly IReadOnlyList<BuiltInPluginDefinition> _builtIns;
 
-    internal NativeExtensions(CodeAltaHost host, GlobalConfigService config, DesktopLaunchOptions options, string epoch, NativeProject? project)
+    internal NativeExtensions(CodeAltaHost host, GlobalConfigService config, DesktopLaunchOptions options, string epoch, NativeProject? project, string? spaceId = null)
     {
         _epoch = epoch;
         _project = project;
+        _spaceId = project?.SpaceId ?? spaceId;
         _builtIns = DesktopPlugins.BuiltInsFor(options.Profile);
         _plugins = new PluginsService(host.ProjectCatalog, epoch, host.PluginRuntime)
         {
@@ -107,7 +109,7 @@ internal sealed partial class NativeExtensions : IAsyncDisposable
     private ComboBox Scope(bool space = false)
     {
         var scopes = new List<string> { "Global" };
-        if (space && _project?.SpaceId is not null) scopes.Add("Space");
+        if (space && _spaceId is not null) scopes.Add("Space");
         if (_project is not null) scopes.Add("Project");
         return Choices(scopes, scopes[^1]);
     }

@@ -15,6 +15,8 @@ internal sealed partial class WorkspacePane
         internal string? SpaceId { get; init; }
         internal NativeProject? Project { get; set; } = project;
         internal NativeSession? Session { get; set; } = session;
+        internal NativeProject? ScopedProject => Project?.ForTab(Session, SpaceId);
+        internal string? ScopedSpaceId => ScopedProject?.SpaceId ?? (Session?.Spaces is [var recorded] ? recorded : SpaceId);
         internal string? ProviderKey { get; set; } = session?.ProviderKey;
         internal string? Model { get; set; } = session?.Model;
         internal OwnedSessionSelection? Prepared { get; set; }
@@ -244,9 +246,10 @@ internal sealed partial class WorkspacePane
 
     private void ProvidersClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        SavePrompt();
+        var pane = _window.Active;
+        pane.SavePrompt();
         await new ProviderWindow(_config, _login, _epoch).ShowDialog(_window);
         await ReloadAsync();
-        if (_current is { } tab) SetProvider(tab);
+        if (pane._current is { } tab) pane.SetProvider(tab);
     });
 }
