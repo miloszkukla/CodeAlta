@@ -11,6 +11,8 @@ internal static class ProfileStorageProvider
         var value = getVariable(variable)?.Trim();
         if (string.IsNullOrEmpty(value) || value.Equals("FileSystem", StringComparison.OrdinalIgnoreCase))
             return new FileSystemProfileStorage();
+        if (value.Equals("RavenDB", StringComparison.OrdinalIgnoreCase))
+            return new RavenDbProfileStorage(getVariable, server);
 
         throw new IOException($"Unknown profile storage provider in {variable}.");
     }

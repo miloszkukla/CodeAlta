@@ -913,17 +913,24 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 // generation, which lives in memory, knows neither.
                 var generation = _database.Generation;
                 var copy = await ReadCopyAsync(cancellationToken).ConfigureAwait(false);
-                if (cleared || generation != _rowsGeneration || copy.Number != copy.Seen)
+                // A restored profile can be in a new directory and its journals can be newer than the
+                // database snapshot. Discard absolute journal paths before even a single-session lookup.
+                var restoreMarker = DatabasePath + ".restored";
+                var restored = File.Exists(restoreMarker);
+                if (restored || cleared || generation != _rowsGeneration || copy.Number != copy.Seen)
                 {
                     await WriteCoreAsync(
                             async (connection, token) =>
                             {
+                                if (restored) await ClearSessionRowsCoreAsync(connection, token).ConfigureAwait(false);
                                 await SetCacheCompleteCoreAsync(connection, complete: false, token).ConfigureAwait(false);
                                 await SetCopySeenCoreAsync(connection, token).ConfigureAwait(false);
                             },
                             schemaOwned: true,
                             cancellationToken)
                         .ConfigureAwait(false);
+                    // A failure before commit leaves the marker for the next start.
+                    if (restored) File.Delete(restoreMarker);
                 }
 
                 _rowsGeneration = generation;
