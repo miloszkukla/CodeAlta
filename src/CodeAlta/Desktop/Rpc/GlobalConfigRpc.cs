@@ -319,17 +319,17 @@ internal sealed partial class GlobalConfigService
         }
     }
 
-    /// <summary>Reads whether the model suggests the next prompt at the end of a turn (<c>[sessions] prompt_suggestions</c>).</summary>
+    /// <summary>Reads whether and how the model suggests the next prompt at the end of a turn.</summary>
     [NeoRpcMethod("promptSuggestionSettings")]
     public GlobalConfigPromptSuggestionSettingsResponse PromptSuggestionSettings(GlobalConfigSessionTitlesRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_store is null) return new("unavailable", true);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", true);
-        lock (_gate) return new("ok", _store.LoadGlobalPromptSuggestions());
+        lock (_gate) return GlobalConfigPromptSuggestionSettingsResponse.Of("ok", _store.LoadGlobalPromptSuggestionSettings());
     }
 
-    /// <summary>Saves whether the model suggests the next prompt at the end of a turn; a session takes it with its next prompt.</summary>
+    /// <summary>Saves the changed suggestion choices for the next turn, preserving the others.</summary>
     [NeoRpcMethod("savePromptSuggestionSettings")]
     public GlobalConfigPromptSuggestionSettingsResponse SavePromptSuggestionSettings(GlobalConfigSavePromptSuggestionSettingsRequest request)
     {
@@ -340,14 +340,21 @@ internal sealed partial class GlobalConfigService
         {
             try
             {
-                _store.SaveGlobalPromptSuggestions(request.Enabled);
+                var mode = Catalog.PromptSuggestionSettings.ParseMode(request.Mode);
+                if (request.Mode is not null && mode is null)
+                    return GlobalConfigPromptSuggestionSettingsResponse.Of("invalid", _store.LoadGlobalPromptSuggestionSettings());
+                _store.SaveGlobalPromptSuggestionSettings(request.Enabled, mode, request.Model);
+            }
+            catch (ArgumentException exception)
+            {
+                return GlobalConfigPromptSuggestionSettingsResponse.Of("invalid", _store.LoadGlobalPromptSuggestionSettings()) with { Message = exception.Message };
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or FormatException)
             {
-                return new("write_failed", _store.LoadGlobalPromptSuggestions());
+                return GlobalConfigPromptSuggestionSettingsResponse.Of("write_failed", _store.LoadGlobalPromptSuggestionSettings());
             }
 
-            return new("ok", _store.LoadGlobalPromptSuggestions());
+            return GlobalConfigPromptSuggestionSettingsResponse.Of("ok", _store.LoadGlobalPromptSuggestionSettings());
         }
     }
 
@@ -1443,13 +1450,25 @@ internal sealed record GlobalConfigAttributionSettingsResponse(string Status, bo
             settings.ExternalWriting, settings.ExternalWritingInstruction, Catalog.AttributionSettings.DefaultExternalWritingInstruction);
 }
 
+/// <summary>Changes to the suggestion settings. A null value leaves that setting unchanged.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page was loaded with.</param>
 /// <param name="Enabled">Whether the model suggests the next prompt at the end of a turn.</param>
-internal sealed record GlobalConfigSavePromptSuggestionSettingsRequest(string? ExpectedEpoch, bool Enabled);
+/// <param name="Mode">How to generate a suggestion, <c>inline</c> or <c>separate</c>.</param>
+/// <param name="Model">The model ID for a separate request, empty to use the session model.</param>
+internal sealed record GlobalConfigSavePromptSuggestionSettingsRequest(string? ExpectedEpoch, bool? Enabled, string? Mode = null, string? Model = null);
 
-/// <param name="Status"><c>ok</c>, <c>unavailable</c>, <c>stale_epoch</c> or <c>write_failed</c>.</param>
+/// <param name="Status"><c>ok</c>, <c>unavailable</c>, <c>stale_epoch</c>, <c>invalid</c> or <c>write_failed</c>.</param>
 /// <param name="Enabled">Whether the model suggests the next prompt at the end of a turn.</param>
-internal sealed record GlobalConfigPromptSuggestionSettingsResponse(string Status, bool Enabled);
+/// <param name="Mode">How to generate a suggestion, <c>inline</c> or <c>separate</c>.</param>
+/// <param name="Model">The model ID for a separate request, null to use the session model.</param>
+internal sealed record GlobalConfigPromptSuggestionSettingsResponse(string Status, bool Enabled, string Mode = "inline", string? Model = null)
+{
+    /// <summary>Gets why the choices were refused, for <c>invalid</c>.</summary>
+    public string? Message { get; init; }
+
+    internal static GlobalConfigPromptSuggestionSettingsResponse Of(string status, PromptSuggestionSettings settings)
+        => new(status, settings.Enabled, PromptSuggestionSettings.NameOf(settings.Mode), settings.Model);
+}
 
 /// <param name="ExpectedEpoch">The host epoch the page was loaded with.</param>
 /// <param name="Enabled">Whether the window lists the Claude Code conversations started in VS Code or a terminal.</param>

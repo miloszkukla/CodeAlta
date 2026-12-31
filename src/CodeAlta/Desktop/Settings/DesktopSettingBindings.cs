@@ -153,6 +153,10 @@ internal static class DesktopSettingBindings
             value => config.UpdateOtherTools(tools => (tools.Shared ??= new()).Skills = value));
 
         Bool("sessions.prompt_suggestions", config.LoadGlobalPromptSuggestions, config.SaveGlobalPromptSuggestions);
+        Add("sessions.prompt_suggestion_mode", () => SettingValues.Of(PromptSuggestionSettings.NameOf(config.LoadGlobalPromptSuggestionMode())),
+            value => PromptSuggestionSettings.ParseMode(value.GetString()) is { } mode ? Do(() => config.SaveGlobalPromptSuggestionMode(mode)) : "Unknown suggestion mode.");
+        Add("sessions.prompt_suggestion_model", () => SettingValues.Of(config.LoadGlobalPromptSuggestionModel() ?? ""),
+            value => PromptSuggestionSettings.GetModelError(value.GetString()) ?? Do(() => config.SaveGlobalPromptSuggestionModel(value.GetString())));
         Bool("sessions.claude_code_conversations", config.LoadGlobalClaudeCodeConversations, config.SaveGlobalClaudeCodeConversations);
         Bool("review.before_commit", config.LoadGlobalReviewBeforeCommit, config.SaveGlobalReviewBeforeCommit);
         Bool("commits.co_author", config.LoadGlobalCommitCoAuthor, config.SaveGlobalCommitCoAuthor);

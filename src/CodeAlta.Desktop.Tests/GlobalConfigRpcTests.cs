@@ -1240,6 +1240,30 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task PromptSuggestions_ChangeTheModeAndModelIndependently_AndRejectInvalidChanges()
+    {
+        await using var fixture = new Fixture();
+        var service = fixture.Service;
+        var initial = new GlobalConfigPromptSuggestionSettingsResponse("ok", true, "inline", null);
+        Assert.AreEqual(initial, service.PromptSuggestionSettings(new(Epoch)));
+
+        var separate = initial with { Mode = "separate" };
+        Assert.AreEqual(separate, service.SavePromptSuggestionSettings(new(Epoch, null, "separate")));
+        var custom = separate with { Model = "fast-model" };
+        Assert.AreEqual(custom, service.SavePromptSuggestionSettings(new(Epoch, null, Model: " fast-model ")));
+        Assert.AreEqual(custom with { Enabled = false }, service.SavePromptSuggestionSettings(new(Epoch, false)));
+        Assert.AreEqual(custom, service.SavePromptSuggestionSettings(new(Epoch, true)));
+
+        Assert.AreEqual("stale_epoch", service.SavePromptSuggestionSettings(new("old", null, "inline", "")).Status);
+        Assert.AreEqual("invalid", service.SavePromptSuggestionSettings(new(Epoch, false, "unknown", "")).Status);
+        Assert.AreEqual("invalid", service.SavePromptSuggestionSettings(new(Epoch, false, "inline", "bad\nmodel")).Status);
+        Assert.AreEqual(custom, service.PromptSuggestionSettings(new(Epoch)), "A rejected change leaves every field alone.");
+
+        Assert.AreEqual(separate, service.SavePromptSuggestionSettings(new(Epoch, null, Model: "")));
+        Assert.AreEqual(initial, service.SavePromptSuggestionSettings(new(Epoch, null, "inline")));
+    }
+
+    [TestMethod]
     public async Task ClaudeCodeConversations_AreListedByDefault_TheChoiceIsSaved_AndOnlyOfferedWithAProviderThatSharesThem()
     {
         await using var fixture = new Fixture("[providers.openai]\nenabled = true\ntype = \"openai-responses\"\napi_key = \"sk-kept\"\n");

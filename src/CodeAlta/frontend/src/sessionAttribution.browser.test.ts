@@ -49,6 +49,36 @@ const enter = async (page: Page, text: string) => {
   await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
 };
 
+test("separate suggestions show a cost warning and remember their model across changes", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const mode = "document.querySelector('#settings-prompt-suggestion-mode')";
+    const model = "document.querySelector('#settings-prompt-suggestion-model')";
+    const choose = (value: string) => page.evaluate(`${mode}.value = '${value}'; ${mode}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.until(`${mode}?.value === 'inline'`, "the default suggestion mode");
+    assert.equal(await page.evaluate(`${model} === null && document.body.textContent.includes('may incur extra charges')`), true);
+    await choose("separate");
+    await page.until(`${model}?.value === '' && !${model}.disabled`, "the optional model");
+    await page.click("#settings-prompt-suggestion-model");
+    await page.type("fast-model");
+    await page.key("Enter", 13);
+    await page.until(`${model}.defaultValue === 'fast-model' && !${mode}.disabled`, "the model saved");
+    await choose("inline");
+    await page.until(`${model} === null`, "the model hidden");
+    await choose("separate");
+    await page.until(`${model}?.value === 'fast-model'`, "the model kept");
+    await page.evaluate(`${model}.select()`);
+    await page.key("Backspace", 8);
+    await page.key("Enter", 13);
+    await page.until(`${model}.defaultValue === '' && !${mode}.disabled`, "the session model restored");
+    await page.click("#settings-prompt-suggestions + .bp6-control-indicator");
+    await page.until(`${mode}.disabled && ${model}.disabled`, "suggestions off");
+    assert.deepEqual(await page.evaluate("attributionFixture.suggestionChanges.map(({enabled, mode, model}) => [enabled, mode, model])"), [
+      [null, "separate", null], [null, null, "fast-model"], [null, "inline", null], [null, "separate", null], [null, null, ""], [false, null, null],
+    ]);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("a space inherits, customizes a copy with the same confirmations, and can go back to global", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     const source = "document.querySelector('#space-work-attribution')";

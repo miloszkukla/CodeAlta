@@ -1,5 +1,5 @@
-import { Card, HTMLSelect, Switch } from "@blueprintjs/core";
-import { globalConfig } from "#neoastra";
+import { Card, HTMLSelect, InputGroup, Switch } from "@blueprintjs/core";
+import { globalConfig, type GlobalConfigSavePromptSuggestionSettingsRequest } from "#neoastra";
 import { AttributionFields, type AttributionChange } from "./AttributionFields";
 import { SettingsField as Field } from "./SettingsField";
 import { SettingsFileLocations } from "./SettingsFileLocation";
@@ -42,13 +42,17 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
       api.attributionSettings({ expectedEpoch: epoch }, options).catch(() => null),
       // Null, and no card, where no provider shares its conversations (no_provider): the choice would change nothing.
       api.claudeCodeConversationSettings?.({ expectedEpoch: epoch }, options).catch(() => null) ?? null]);
-    return { ...titles, promptSuggestions: suggestions?.status === "ok" ? suggestions.enabled : null,
+    return { ...titles, promptSuggestions: suggestions?.status === "ok" ? suggestions : null,
       claudeCodeConversations: claudeCode?.status === "ok" ? claudeCode.enabled : null,
       beforeCommit: review?.status === "ok" ? review.beforeCommit : null, attribution: attribution?.status === "ok" ? attribution : null };
   }, `${epoch}`);
   // The choice is kept in the configuration file of the user: the page says where that file is.
   const files = useSettingsFiles({ page: "config", epoch, projectId: null, revision: listing, onOpened: onOpenFile, setNotice, api: filesApi });
   const choice = sessionTitleChoice(listing?.mode);
+  const suggestions = listing?.promptSuggestions;
+  const saveSuggestion = (change: Partial<Pick<GlobalConfigSavePromptSuggestionSettingsRequest, "enabled" | "mode" | "model">>) =>
+    void mutate(() => api.savePromptSuggestionSettings({ expectedEpoch: epoch, enabled: null, mode: null, model: null, ...change },
+      { timeoutMilliseconds: 30_000 }), "Saved.");
   // Saves one attribution choice; the others stay as the file has them.
   const saveAttribution = (change: AttributionChange) =>
     void mutate(() => api.saveAttributionSettings({ expectedEpoch: epoch, coAuthor: null, coAuthorTrailer: null, externalWriting: null, externalWritingInstruction: null, ...change },
@@ -74,16 +78,38 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
           </HTMLSelect>
         </Field>
       </Card>}
-      {listing && listing.promptSuggestions !== null && <Card className="appearance-settings" aria-labelledby="settings-session-suggestions-title">
+      {suggestions && <Card className="appearance-settings" aria-labelledby="settings-session-suggestions-title">
         <h2 id="settings-session-suggestions-title">{t("Prompt suggestions")}</h2>
         <Field setting="sessions.prompt_suggestions" label={t("Suggest the next prompt")} htmlFor="settings-prompt-suggestions"
           notice={<p className="settings-field-help">{t("After a turn, the model suggests what you may write next, in the empty prompt: Tab or → takes it.")}</p>}>
-          <Switch id="settings-prompt-suggestions" className="settings-checkbox" checked={listing.promptSuggestions} disabled={busy}
-            onChange={event => {
-              const enabled = event.currentTarget.checked;
-              void mutate(() => api.savePromptSuggestionSettings({ expectedEpoch: epoch, enabled }, { timeoutMilliseconds: 30_000 }), "Saved.");
-            }} />
+          <Switch id="settings-prompt-suggestions" className="settings-checkbox" checked={suggestions.enabled} disabled={busy}
+            onChange={event => saveSuggestion({ enabled: event.currentTarget.checked })} />
         </Field>
+        <Field setting="sessions.prompt_suggestion_mode" label={t("Suggestion mode")} htmlFor="settings-prompt-suggestion-mode"
+          notice={<p className="settings-field-help">{t("A separate request sends recent messages to the same provider after the reply and may incur extra charges.")}</p>}>
+          <HTMLSelect id="settings-prompt-suggestion-mode" value={suggestions.mode} disabled={busy || !suggestions.enabled}
+            onChange={event => saveSuggestion({ mode: event.currentTarget.value })}>
+            <option value="inline">{t("With the reply")}</option>
+            <option value="separate">{t("Separate request")}</option>
+          </HTMLSelect>
+        </Field>
+        {suggestions.mode === "separate" && <Field setting="sessions.prompt_suggestion_model" label={t("Suggestion model")} htmlFor="settings-prompt-suggestion-model"
+          notice={<p className="settings-field-help">{t("Enter a model ID from the same provider or leave blank to use the session model.")}</p>}>
+          <InputGroup id="settings-prompt-suggestion-model" key={suggestions.model} defaultValue={suggestions.model ?? ""} placeholder={t("Session model")}
+            maxLength={256} disabled={busy || !suggestions.enabled} fill
+            onBlur={event => {
+              const model = event.currentTarget.value.trim();
+              event.currentTarget.value = model;
+              if (model !== (suggestions.model ?? "")) saveSuggestion({ model });
+            }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (event.key === "Escape") event.currentTarget.value = suggestions.model ?? "";
+              event.currentTarget.blur();
+            }} />
+        </Field>}
       </Card>}
       {listing && listing.beforeCommit !== null && <Card className="appearance-settings" aria-labelledby="settings-session-review-title">
         <h2 id="settings-session-review-title">{t("Reviews")}</h2>

@@ -1,8 +1,7 @@
-// Disposable page: Settings > Sessions over a host that answers at once and checks the texts of attribution as the
-// host does. Driven by sessionAttribution.browser.test.ts through `attributionFixture`.
+// Disposable page for suggestion and attribution settings, driven by sessionAttribution.browser.test.ts.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import type { GlobalConfigAttributionSettingsResponse, GlobalConfigSaveAttributionSettingsRequest, SaveSpaceAttributionRequest } from "#neoastra";
+import type { GlobalConfigAttributionSettingsResponse, GlobalConfigSaveAttributionSettingsRequest, GlobalConfigSavePromptSuggestionSettingsRequest, SaveSpaceAttributionRequest } from "#neoastra";
 import { SpaceAttribution } from "./spaces/SpaceAttribution";
 import { SessionSettings } from "./SessionSettings";
 import { ShellLanguageContext } from "./shellLanguage";
@@ -14,6 +13,8 @@ const defaultExternalWritingInstruction = "When you write in an external system 
 // What the host holds; an empty text is the one of CodeAlta.
 const held = { coAuthor: true, coAuthorTrailer: defaultCoAuthorTrailer, externalWriting: true, externalWritingInstruction: defaultExternalWritingInstruction };
 const state = { saved: [] as GlobalConfigSaveAttributionSettingsRequest[] };
+const suggestions = { status: "ok", enabled: true, mode: "inline", model: null as string | null, message: null };
+const suggestionChanges: GlobalConfigSavePromptSuggestionSettingsRequest[] = [];
 const reply = (status = "ok", message: string | null = null): GlobalConfigAttributionSettingsResponse =>
   ({ status, ...held, defaultCoAuthorTrailer, defaultExternalWritingInstruction, message });
 const api = {
@@ -21,8 +22,14 @@ const api = {
   saveSessionTitles: async () => ({ status: "ok", mode: "model" }),
   reviewSettings: async () => ({ status: "ok", beforeCommit: false }),
   saveReviewSettings: async () => ({ status: "ok", beforeCommit: false }),
-  promptSuggestionSettings: async () => ({ status: "ok", enabled: true }),
-  savePromptSuggestionSettings: async () => ({ status: "ok", enabled: true }),
+  promptSuggestionSettings: async () => ({ ...suggestions }),
+  savePromptSuggestionSettings: async (request: GlobalConfigSavePromptSuggestionSettingsRequest) => {
+    suggestionChanges.push(request);
+    if (request.enabled != null) suggestions.enabled = request.enabled;
+    if (request.mode != null) suggestions.mode = request.mode;
+    if (request.model != null) suggestions.model = request.model || null;
+    return { ...suggestions };
+  },
   attributionSettings: async () => reply(),
   saveAttributionSettings: async (request: GlobalConfigSaveAttributionSettingsRequest) => {
     state.saved.push(request);
@@ -58,7 +65,7 @@ function showSpace() {
     </ShellLanguageContext.Provider>
   </StrictMode>);
 }
-Object.assign(window, { attributionFixture: { saved: state.saved, held, spaceSaved, showSpace } });
+Object.assign(window, { attributionFixture: { saved: state.saved, held, spaceSaved, showSpace, suggestionChanges } });
 
 root.render(<StrictMode>
   <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: () => {} }}>

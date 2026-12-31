@@ -136,6 +136,26 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public async Task PromptSuggestionGeneration_OnlyTheUserCanChooseASeparateRequestOrModel()
+    {
+        using var fixture = Fixture.Create();
+        foreach (var (id, value, original) in new[]
+        {
+            ("sessions.prompt_suggestion_mode", "\"separate\"", "inline"),
+            ("sessions.prompt_suggestion_model", "\"fast-model\"", ""),
+        })
+        {
+            var refused = await fixture.Settings.SetAsync(id, Value(value), null, Agent, CancellationToken.None);
+            Assert.AreEqual(AltaSettingStatus.ReadOnly, refused.Status, id);
+            var write = await fixture.Settings.SetAsync(id, Value(value), null, AltaSettingOrigin.Window, CancellationToken.None);
+            Assert.AreEqual(AltaSettingStatus.Ok, write.Status, write.Message);
+            Assert.AreEqual(value, (await fixture.Settings.GetAsync(id, null, CancellationToken.None)).Value!.Value.GetRawText(), id);
+            var reset = await fixture.Settings.SetAsync(id, null, null, AltaSettingOrigin.Window, CancellationToken.None);
+            Assert.AreEqual(original, reset.Value!.Value.GetString(), id);
+        }
+    }
+
+    [TestMethod]
     public async Task PlansFolder_Setting_ReadsWritesValidatesAndResets()
     {
         using var fixture = Fixture.Create();

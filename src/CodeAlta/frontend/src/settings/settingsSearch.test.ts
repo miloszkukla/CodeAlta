@@ -16,7 +16,8 @@ test("a word of the label finds a setting before a word of its help or of its pa
 });
 
 test("every word must be found, in any text of the setting", () => {
-  assert.deepEqual(ids("suggest prompt"), ["sessions.prompt_suggestions"]);
+  assert.deepEqual(ids("suggest prompt"), ["sessions.prompt_suggestions", "sessions.prompt_suggestion_mode", "sessions.prompt_suggestion_model"]);
+  assert.deepEqual(ids("prediction"), ["sessions.prompt_suggestion_mode", "sessions.prompt_suggestion_model"]);
   assert.ok(!ids("suggest worktree").length);
 });
 
