@@ -8,7 +8,7 @@ namespace CodeAlta.Plugin.Statistics.History;
 
 internal sealed partial class StatisticsEngine : ISessionStatisticsRetirementArchive
 {
-    private async Task ReplaceArchivedProjectionAsync(string sessionId, CancellationToken token)
+    private async Task ReplaceArchivedProjectionAsync(string sessionId, long? revision, CancellationToken token)
     {
         lock (_gate)
         {
@@ -34,7 +34,7 @@ internal sealed partial class StatisticsEngine : ISessionStatisticsRetirementArc
 
         var identity = await source.VerifyAsync(read.Scan.SourceSha256, token).ConfigureAwait(false)
             ?? throw new InvalidDataException("The returning journal changed; saved Statistics remain effective.");
-        var applied = await _store.ApplyAsync(new ApplyRequest { SessionId = sessionId, Batch = read.Batch, Cursor = read.Cursor, Replace = true, VerifiedArchiveReplacement = true,
+        var applied = await _store.ApplyAsync(new ApplyRequest { SessionId = sessionId, Batch = read.Batch, Cursor = read.Cursor, CursorRevision = revision, Replace = true, VerifiedArchiveReplacement = true,
             FileLength = identity.Length, FileStampTicks = identity.LastWriteUtc.UtcTicks }, token).ConfigureAwait(false);
         RaiseDataChanged(applied.ChangedDays, [sessionId]);
     }

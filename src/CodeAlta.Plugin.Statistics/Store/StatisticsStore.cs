@@ -44,7 +44,8 @@ internal sealed partial class StatisticsStore
     /// </summary>
     public const string FolderBackfillKey = "folders.backfill_after";
 
-    private const string DataUpdatedKey = "data.updated_ms";
+    internal const string DataUpdatedKey = "data.updated_ms";
+    internal const string CompleteFromKey = "history.complete_from_day";
     private readonly IPluginDatabase _database;
     private readonly PluginDocumentScope? _documentScope;
     private readonly SemaphoreSlim _documentWriter = new(1, 1);
@@ -380,10 +381,16 @@ internal sealed partial class StatisticsStore
     /// <param name="sessionId">The session.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The row; null when the journal was never read.</returns>
-    public ValueTask<JournalRow?> GetJournalAsync(string sessionId, CancellationToken cancellationToken = default)
-        => ReadAsync(sql => sql.Documents is { } docs
-                ? (docs.Get("journal", sessionId) is { } row ? ReadJournal(row) : null)
-                : sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).FirstOrDefault(), cancellationToken);
+    public async ValueTask<JournalRow?> GetJournalAsync(string sessionId, CancellationToken cancellationToken = default)
+        => (await ReadCursorAsync(sessionId, cancellationToken).ConfigureAwait(false)).Row;
+
+    internal ValueTask<(JournalRow? Row, long? Revision)> ReadCursorAsync(string sessionId, CancellationToken cancellationToken, bool restart = false)
+    {
+        if (restart && _documentScope is null) return ValueTask.FromResult<(JournalRow?, long?)>((null, null));
+        return ReadAsync<(JournalRow?, long?)>(sql => sql.Documents is { } docs
+                ? (!restart && docs.Get("journal", sessionId) is { } row ? ReadJournal(row) : null, docs.Revision)
+                : (sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).FirstOrDefault(), null), cancellationToken);
+    }
 
     /// <summary>Marks the sessions whose journal is gone: their facts stay.</summary>
     /// <param name="sessionIds">The sessions.</param>
@@ -468,8 +475,14 @@ internal sealed partial class StatisticsStore
     {
         ArgumentNullException.ThrowIfNull(request);
         ApplyResult? result = null;
-        await WriteAsync(sql => result = Apply(sql, request), cancellationToken).ConfigureAwait(false);
-        return result!;
+        StatisticsDocuments? documents = null;
+        await WriteAsync(sql =>
+        {
+            documents = sql.Documents;
+            if (request.CursorRevision is { } revision) documents?.FromCursor(request.SessionId, revision);
+            result = Apply(sql, request);
+        }, cancellationToken).ConfigureAwait(false);
+        return documents is null ? result! : result! with { CommittedRevision = documents.Revision };
     }
 
     /// <summary>Removes the facts of the sessions whose journal is gone.</summary>
@@ -515,17 +528,25 @@ internal sealed partial class StatisticsStore
     /// <returns>A task representing the write.</returns>
     public async ValueTask ResetAsync(CancellationToken cancellationToken = default)
     {
+        // Include archive preparation in the reset's snapshot. Each archive saved here commits
+        // exactly one protection mark. Any other revision change belongs to another writer.
+        var revision = _documentScope is null ? (long?)null
+            : await ReadAsync(sql => sql.Documents!.Revision, cancellationToken).ConfigureAwait(false);
         // Validate the irreplaceable archive BEFORE clearing anything: every saved copy is read and checked (Payload).
         // Migration is idempotent and never issues deletion receipts.
         foreach (var archive in await ReadArchivesAsync(cancellationToken).ConfigureAwait(false)) _ = archive.Payload;
-        await PreserveDeletedAsync(cancellationToken).ConfigureAwait(false);
+        var saved = await PreserveDeletedAsync(cancellationToken).ConfigureAwait(false);
         var archives = await ReadArchivesAsync(cancellationToken).ConfigureAwait(false);
         foreach (var archive in archives) _ = archive.Payload;
         await WriteAsync(
             sql =>
             {
                 // The prefix is the name of the plugin followed by an underscore, which LIKE reads as any character: compare the start of the name.
-                if (sql.Documents is { } docs) docs.Clear();
+                if (sql.Documents is { } docs)
+                {
+                    if (docs.Revision != revision + saved) throw new ProfileConflictException();
+                    docs.Clear();
+                }
                 else
                 {
                     var tables = sql.Query(

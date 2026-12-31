@@ -43,6 +43,9 @@ internal sealed class ApplyRequest
     /// <summary>Gets the cursor to save with the facts.</summary>
     public required JournalCursor Cursor { get; init; }
 
+    // Document revision observed before reading the journal, including a missing cursor.
+    internal long? CursorRevision { get; init; }
+
     /// <summary>Gets a value indicating whether the batch replaces every fact of the session, which are removed first.</summary>
     public bool Replace { get; init; }
 
@@ -68,7 +71,10 @@ internal sealed class ApplyRequest
 /// <summary>What a saved catch-up changed.</summary>
 /// <param name="ChangedDays">The local days whose numbers changed, ascending, as <c>yyyymmdd</c>.</param>
 /// <param name="Rows">The rows of facts written.</param>
-internal sealed record ApplyResult(IReadOnlyList<int> ChangedDays, int Rows);
+internal sealed record ApplyResult(IReadOnlyList<int> ChangedDays, int Rows)
+{
+    internal long? CommittedRevision { get; init; }
+}
 
 /// <summary>A row of the <c>session</c> table.</summary>
 /// <param name="SessionId">The session.</param>

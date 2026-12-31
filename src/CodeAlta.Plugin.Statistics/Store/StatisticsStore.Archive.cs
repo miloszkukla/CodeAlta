@@ -215,7 +215,7 @@ internal sealed partial class StatisticsStore
         {
             // A returning journal can supersede an archive, then disappear again. Preserve those newer facts first.
             archives = await ReadArchivesAsync(token).ConfigureAwait(false);
-            if (await PreserveDeletedAsync(token, existingOnly: true, archives).ConfigureAwait(false)) archives = null;
+            if (await PreserveDeletedAsync(token, existingOnly: true, archives).ConfigureAwait(false) > 0) archives = null;
         }
 
         archives ??= await ReadArchivesAsync(token, sessionId).ConfigureAwait(false);
@@ -370,10 +370,10 @@ internal sealed partial class StatisticsStore
             ? docs.Get("archive", sessionId) is not null
             : sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0", sessionId) != 0, token);
 
-    // Returns whether a session was saved: the archives read before are then out of date.
-    private async ValueTask<bool> PreserveDeletedAsync(CancellationToken token, bool existingOnly = false, IReadOnlyList<SavedArchive>? read = null)
+    // Counts sessions saved. Each has a new durable archive and one projection protection mark.
+    private async ValueTask<int> PreserveDeletedAsync(CancellationToken token, bool existingOnly = false, IReadOnlyList<SavedArchive>? read = null)
     {
-        var changed = false;
+        var changed = 0;
         var rows = await ListJournalsAsync(token).ConfigureAwait(false);
         var archives = (read ?? await ReadArchivesAsync(token).ConfigureAwait(false)).ToDictionary(archive => archive.Entry.SessionId, StringComparer.OrdinalIgnoreCase);
         // Saving a session below leaves the effective marks of the others as they are.
@@ -413,7 +413,7 @@ internal sealed partial class StatisticsStore
             }
 
             await SaveArchiveAsync(row.SessionId, null, token).ConfigureAwait(false);
-            changed = true;
+            changed++;
         }
 
         return changed;
