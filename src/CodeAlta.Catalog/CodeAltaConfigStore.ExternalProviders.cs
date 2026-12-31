@@ -207,6 +207,63 @@ public sealed partial class CodeAltaConfigStore
         return removed;
     }
 
+    private static string? WrittenKey(TomlTable table, string key)
+        => table.Keys.FirstOrDefault(name => string.Equals(name.Trim(), key, StringComparison.OrdinalIgnoreCase));
+
+    // A plugin owns the rest of its section, including any settings inside a model override.
+    // The caller has verified the provider under the global file lock. Edit just its scope key,
+    // preserving unknown keys, comments and the original type.
+    private bool SaveExternalProviderScope(string key, string? modelId, string setting, string? value)
+    {
+        var found = false;
+        try
+        {
+            EditConfigFile(_options.ConfigPath, content =>
+            {
+                var (root, options) = ParseTable(content);
+                if (!root.TryGetValue(ProvidersSection, out var existing) || existing is not TomlTable providers ||
+                    WrittenKey(providers, key) is not { } written || providers[written] is not TomlTable section)
+                    return content;
+
+                found = true;
+                if (CodeAltaSandboxSettings.Text(modelId) is { } model)
+                {
+                    if (Table(section, "model_overrides") is not { } overrides) return content;
+                    var id = WrittenKey(overrides, model) ?? model;
+                    if (Table(overrides, id) is not { } entry || !Set(entry)) return content;
+                    if (entry.Count == 0) overrides.Remove(id);
+                    if (overrides.Count == 0) section.Remove("model_overrides");
+                }
+                else if (!Set(section)) return content;
+
+                return ConfigComments.Restore(content, TomlSerializer.Serialize(root, options));
+            });
+            return found;
+        }
+        finally
+        {
+            Written();
+        }
+
+        TomlTable? Table(TomlTable parent, string name)
+        {
+            if (parent.TryGetValue(name, out var item))
+                return item as TomlTable ?? throw new InvalidDataException("Expected a model override table.");
+            if (value is null) return null;
+            var table = new TomlTable();
+            parent[name] = table;
+            return table;
+        }
+
+        bool Set(TomlTable target)
+        {
+            if (value is null) return target.Remove(setting);
+            if (target.TryGetValue(setting, out var previous) && Equals(value, previous)) return false;
+            target[setting] = value;
+            return true;
+        }
+    }
+
     private (TomlTable Root, TomlSerializerOptions Options) ParseTable(string content)
     {
         var options = TomlSerializerOptions.Default with

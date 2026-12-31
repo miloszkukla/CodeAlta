@@ -24,9 +24,21 @@ test("native Codex settings distinguish host approvals and allow clearing a prev
     assert.match(await page.evaluate<string>("document.querySelector('#provider-permission-mode').closest('.bp6-form-group').textContent"), /approvals for CodeAlta tools/);
     assert.deepEqual(await page.evaluate("[...document.querySelector('#provider-sandbox').options].map(option => option.value)"), ["", "off", "workspace"],
       "the existing profile can be cleared, and no new one can be assigned");
-    assert.equal(await page.evaluate("!!document.querySelector('.provider-sandbox-add')"), false);
+    const choose = async (selector: string, value: string) => {
+      await page.until(`[...document.querySelectorAll('${selector} option')].some(option => option.value === '${value}')`, selector);
+      await page.evaluate(`(() => { const select = document.querySelector('${selector}'); select.value = '${value}'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    };
+    await choose("#provider-sandbox", "off");
+    await page.until("pluginSettingsFixture.sandbox === 'off' && document.querySelector('#provider-sandbox')?.value === 'off'", "saved provider sandbox");
+    await page.click("button.provider-sandbox-add");
+    await choose(".provider-sandbox-add select", "gpt-example");
+    await page.until("pluginSettingsFixture.modelSandbox === 'off' && document.querySelector('.provider-sandbox-models select')", "model override without a profile");
+    assert.deepEqual(await page.evaluate("[...document.querySelector('.provider-sandbox-models select').options].map(option => option.value)"), ["", "off"]);
+    await choose("#provider-code-mode", "only");
+    await page.until("pluginSettingsFixture.mode === 'only' && document.querySelector('#provider-code-mode')?.value === 'only'", "saved Code Mode");
     await page.clickText(".provider-settings-footer button", "Save and apply");
     await page.until("pluginSettingsFixture.saved.length === 1", "the saved plugin settings");
+    assert.equal(await page.evaluate("pluginSettingsFixture.saved[0].expectedRevision"), "revision-3", "immediate changes keep the draft current");
     assert.deepEqual(await page.evaluate("pluginSettingsFixture.saved[0].values"), [
       { key: "native_mode", flag: true }, { key: "codex_home", text: null },
       { key: "single_model_id", text: "gpt-example" }, { key: "models_include_regex", text: "^gpt-" },

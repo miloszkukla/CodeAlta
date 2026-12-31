@@ -16,7 +16,7 @@ export type SandboxScopeApi = Pick<SandboxApi, "read" | "setScope">;
  * The profiles and the scopes of the host, read once for a control and again after each change it makes; null while
  * they are not known, or where the host has no sandbox (a window that does not own one).
  */
-export function useSandboxScopes(epoch: string | null | undefined, api: SandboxScopeApi) {
+export function useSandboxScopes(epoch: string | null | undefined, api: SandboxScopeApi, onSaved?: () => void) {
   const { t } = useShellLanguage();
   const [listing, setListing] = useState<SandboxSettingsResponse | null>(null);
   const [generation, setGeneration] = useState(0);
@@ -37,6 +37,7 @@ export function useSandboxScopes(epoch: string | null | undefined, api: SandboxS
       const reply = await api.setScope({ expectedEpoch: epoch, kind, id, modelId, sandbox }, { timeoutMilliseconds: 30_000 }).catch(() => null);
       if (reply?.status !== "ok") showToast({ message: reply?.message ?? t("The sandbox was not changed ({status}).", { status: reply?.status ?? "no_answer" }),
         intent: "warning", icon: "warning-sign", timeout: 6000 });
+      else onSaved?.();
       return reply?.status === "ok";
     } finally { setBusy(false); setGeneration(value => value + 1); }
   }
@@ -69,15 +70,16 @@ export function SandboxScopeSelect({ id, value, profiles, disabled = false, labe
  * The sandbox of a provider and of some of its models, in the editor of the provider: the provider's select, then a
  * row for each model that has a sandbox of its own, and the models that can get one.
  */
-export function ProviderSandboxField({ epoch, providerKey, providerName, disabled = false, api, readModels, allowProfiles = true }: {
+export function ProviderSandboxField({ epoch, providerKey, providerName, disabled = false, api, readModels, allowProfiles = true, onSaved }: {
   epoch: string; providerKey: string; providerName: string; disabled?: boolean; api: SandboxScopeApi;
   /** A provider with its own sandbox can still clear an existing profile or turn off an inherited one. */
   allowProfiles?: boolean;
+  onSaved?: () => void;
   /** The models of the provider, offered to get a sandbox of their own; without it, only those that have one are listed. */
   readModels?: (request: ModelCatalogModelsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogModelsResponse>;
 }) {
   const { t } = useShellLanguage();
-  const scopes = useSandboxScopes(epoch, api);
+  const scopes = useSandboxScopes(epoch, api, onSaved);
   const [models, setModels] = useState<readonly ModelCatalogModel[]>([]);
   const [adding, setAdding] = useState(false);
   // The models are read to name the rows of those that have a sandbox, and to offer the others.
@@ -107,14 +109,14 @@ export function ProviderSandboxField({ epoch, providerKey, providerName, disable
           title={t("Remove the sandbox of {name}", { name: name(entry.modelId) })} onClick={() => void scopes.choose("model", providerKey, entry.modelId, null)} />
       </li>)}
     </ul>}
-    {allowProfiles && readModels && (adding
+    {readModels && (adding
       ? <HTMLSelect className="provider-sandbox-add" aria-label={t("Model with a sandbox of its own")} value="" disabled={off} autoFocus
           onBlur={() => { if (!scopes.busy) setAdding(false); }}
           onChange={event => {
             const modelId = event.currentTarget.value;
             if (!modelId) { setAdding(false); return; }
-            // A model starts with the sandbox its provider gives, or the first profile; the user changes it in its row.
-            const start = scopes.value("provider", providerKey) ?? scopes.profiles[0] ?? notSandboxed;
+            // Native Codex may only opt a model out of an inherited CodeAlta sandbox.
+            const start = allowProfiles ? scopes.value("provider", providerKey) ?? profiles[0] ?? notSandboxed : notSandboxed;
             void scopes.choose("model", providerKey, modelId, start).then(() => setAdding(false));
           }}>
           <option value="">{t(models.length ? "Choose a model…" : "Loading…")}</option>

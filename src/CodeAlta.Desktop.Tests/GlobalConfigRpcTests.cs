@@ -1286,6 +1286,25 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task NativeCodex_CodeModeScopesAreListedAndCanBeCleared()
+    {
+        await using var fixture = new Fixture("[providers.work]\ntype = \"codex-app-server\"\ndisplay_name = \"Work\"\n");
+        var service = fixture.Service;
+        Assert.AreEqual("ok", service.CodeModeProvider(new(Epoch, "work")).Status);
+        Assert.AreEqual("ok", service.SaveCodeModeScope(new(Epoch, "work", null, "off")).Status);
+        Assert.AreEqual("ok", service.SaveCodeModeScope(new(Epoch, "work", "sample", "only")).Status);
+        var read = service.CodeModeProvider(new(Epoch, "work"));
+        Assert.AreEqual("off", read.Provider);
+        Assert.AreEqual(("sample", "only"), (read.Models.Single().ModelId, read.Models.Single().Mode));
+        var scopes = service.CodeModeSettings(new(Epoch)).Scopes;
+        Assert.AreEqual(2, scopes.Count);
+        Assert.IsTrue(scopes.All(static scope => scope.ProviderKey == "work" && scope.ProviderName == "Work"));
+        Assert.AreEqual("ok", service.SaveCodeModeScope(new(Epoch, "work", "sample", null)).Status);
+        Assert.AreEqual("ok", service.SaveCodeModeScope(new(Epoch, "work", null, null)).Status);
+        Assert.AreEqual(0, service.CodeModeSettings(new(Epoch)).Scopes.Count);
+    }
+
+    [TestMethod]
     public async Task CodeMode_OfAProviderAndItsModels_IsSaved_AndListed()
     {
         await using var fixture = new Fixture("[providers.copilot]\nenabled = true\ntype = \"openai-responses\"\ndisplay_name = \"Copilot\"\napi_key = \"sk-kept\"\n");

@@ -1095,7 +1095,9 @@ public sealed partial class CodeAltaConfigStore
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
         var document = LoadDocument(_options.ConfigPath);
         NormalizeDocument(document);
-        if (document.Providers is null || !document.Providers.TryGetValue(providerKey.Trim(), out var provider)) return false;
+        if (document.Providers is null || !document.Providers.TryGetValue(providerKey.Trim(), out var provider))
+            return document.ExternalScopes?.ContainsKey(providerKey.Trim()) == true &&
+                SaveExternalProviderScope(providerKey.Trim(), modelId, "code_mode", normalized);
         if (CodeAltaSandboxSettings.Text(modelId) is not { } model)
         {
             provider.CodeMode = normalized;
@@ -1126,10 +1128,9 @@ public sealed partial class CodeAltaConfigStore
 
     private static CodeAltaProviderDocument? FindProvider(CodeAltaConfigDocument document, string? providerKey)
     {
-        if (string.IsNullOrWhiteSpace(providerKey) || document.Providers is not { } providers) return null;
+        if (string.IsNullOrWhiteSpace(providerKey)) return null;
         var key = providerKey.Trim();
-        return providers.TryGetValue(key, out var provider) ? provider
-            : providers.FirstOrDefault(entry => string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+        return document.Providers?.GetValueOrDefault(key) ?? document.ExternalScopes?.GetValueOrDefault(key);
     }
 
     private static CodeAltaProviderModelOverrideDocument? FindModelOverride(Dictionary<string, CodeAltaProviderModelOverrideDocument> overrides, string? modelId)
@@ -1196,7 +1197,9 @@ public sealed partial class CodeAltaConfigStore
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
         var document = LoadDocument(_options.ConfigPath);
         NormalizeDocument(document);
-        if (document.Providers is null || !document.Providers.TryGetValue(providerKey.Trim(), out var provider)) return false;
+        if (document.Providers is null || !document.Providers.TryGetValue(providerKey.Trim(), out var provider))
+            return document.ExternalScopes?.ContainsKey(providerKey.Trim()) == true &&
+                SaveExternalProviderScope(providerKey.Trim(), modelId, "sandbox", sandbox);
         if (CodeAltaSandboxSettings.Text(modelId) is not { } model)
         {
             provider.Sandbox = sandbox;
@@ -3281,9 +3284,22 @@ public sealed partial class CodeAltaConfigStore
             var unsupported = FindUnsupportedProviders(document);
             if (unsupported.Length > 0)
             {
-                foreach (var (key, _) in unsupported)
+                foreach (var (key, externalProvider) in unsupported)
                 {
-                    document.Providers.Remove(key);
+                    // A legacy Codex section and its saved plugin form share the same host scopes.
+                    // Keep the remaining plugin settings out of the built-in provider catalog.
+                    if (document.Providers.Remove(key, out var section) && externalProvider.ProviderType.Equals(CodexCliType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        document.ExternalScopes ??= new(StringComparer.OrdinalIgnoreCase);
+                        document.ExternalScopes[externalProvider.ProviderKey] = new CodeAltaProviderDocument
+                        {
+                            ProviderKey = externalProvider.ProviderKey,
+                            DisplayName = NormalizeText(section.DisplayName),
+                            Sandbox = NormalizeText(section.Sandbox),
+                            CodeMode = NormalizeText(section.CodeMode),
+                            ModelOverrides = NormalizeModelOverrides(section.ModelOverrides),
+                        };
+                    }
                 }
 
                 document.UnsupportedProviders = [.. document.UnsupportedProviders, .. unsupported.Select(static entry => entry.Provider)];

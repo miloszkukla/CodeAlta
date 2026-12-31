@@ -25,6 +25,7 @@ internal static class CodeAltaConfigDocumentCopy
         {
             Chat = document.Chat is { } chat ? new CodeAltaChatSettingsDocument { DefaultProvider = chat.DefaultProvider } : null,
             Providers = Copy(document.Providers, Copy),
+            ExternalScopes = Copy(document.ExternalScopes, Copy),
             // Records: immutable, only the list is new.
             UnsupportedProviders = [.. document.UnsupportedProviders],
             PluginSources = [.. document.PluginSources],

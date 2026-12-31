@@ -35,6 +35,21 @@ public sealed class CodeAltaConfigDocument
     [JsonIgnore]
     public IReadOnlyList<CodeAltaUnsupportedProvider> UnsupportedProviders { get; set; } = [];
 
+    // Host-owned session choices for plugin sections. Never serialize these as built-in definitions.
+    [JsonIgnore]
+    internal Dictionary<string, CodeAltaProviderDocument>? ExternalScopes { get; set; }
+
+    /// <summary>Gets the providers whose sandbox and Code Mode settings apply to sessions, including Codex CLI.</summary>
+    /// <returns>Provider and model choices keyed by provider, independent of provider registration.</returns>
+    public IReadOnlyDictionary<string, CodeAltaProviderDocument> GetProviderScopes()
+    {
+        if (ExternalScopes is null) return Providers ?? new Dictionary<string, CodeAltaProviderDocument>();
+        if (Providers is null) return ExternalScopes;
+        var scopes = new Dictionary<string, CodeAltaProviderDocument>(Providers, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, provider) in ExternalScopes) scopes.TryAdd(key, provider);
+        return scopes;
+    }
+
     /// <summary>
     /// Gets or sets skill enablement settings.
     /// </summary>

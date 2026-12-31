@@ -458,7 +458,7 @@ internal sealed partial class GlobalConfigService
         }
 
         var key = request.ProviderKey.Trim();
-        var provider = document.Providers?.FirstOrDefault(entry => string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+        var provider = document.GetProviderScopes().GetValueOrDefault(key);
         if (provider is null) return GlobalConfigCodeModeProviderResponse.Failed("not_found");
         var models = new List<GlobalConfigCodeModeModelItem>();
         foreach (var (modelId, entry) in provider.ModelOverrides ?? [])
@@ -496,7 +496,7 @@ internal sealed partial class GlobalConfigService
     {
         var document = _store!.LoadGlobal();
         var scopes = new List<GlobalConfigCodeModeScopeItem>();
-        foreach (var (key, provider) in document.Providers ?? [])
+        foreach (var (key, provider) in document.GetProviderScopes())
         {
             var name = string.IsNullOrWhiteSpace(provider.DisplayName) ? key : provider.DisplayName.Trim();
             if (CodeModeScopes.Known(provider.CodeMode) is { } mode) scopes.Add(new(key, name, null, mode));

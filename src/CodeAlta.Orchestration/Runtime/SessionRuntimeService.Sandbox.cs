@@ -389,7 +389,7 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            var providers = _configStore.LoadGlobal().Providers ?? new Dictionary<string, CodeAltaProviderDocument>();
+            var providers = _configStore.LoadGlobal().GetProviderScopes();
             Volatile.Write(ref _lastSandboxProviders, providers);
             return providers;
         }

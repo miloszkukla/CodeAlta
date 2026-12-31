@@ -778,11 +778,11 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
               {sandbox && original && <FormSection icon="sandbox" title={t("Sandbox")} immediate setting="providers.sandbox">
                 {nativeCodex && <p className="provider-form-note">{t("Native Codex cannot run in a CodeAlta sandbox. To override an inherited sandbox, choose “Not sandboxed” for the provider and any affected models.")}</p>}
                 <div className="provider-settings-wide"><ProviderSandboxField key={original.key} epoch={epoch} providerKey={original.key} providerName={original.effectiveName} disabled={busy}
-                  api={sandbox} readModels={readModels} allowProfiles={!nativeCodex} /></div></FormSection>}
+                  api={sandbox} readModels={readModels} allowProfiles={!nativeCodex} onSaved={pluginChanged} /></div></FormSection>}
               {/* The mode of Code Mode of a saved provider, and of some of its models; each choice is saved at once. */}
               {codeMode && original && <FormSection icon="code" title={t("Code Mode")} immediate setting="providers.code_mode">
                 <div className="provider-settings-wide"><ProviderCodeModeField key={original.key} epoch={epoch} providerKey={original.key} providerName={original.effectiveName} disabled={busy}
-                  api={codeMode} readModels={readModels} /></div></FormSection>}
+                  api={codeMode} readModels={readModels} onSaved={pluginChanged} /></div></FormSection>}
               {/* A provider is assigned to spaces once it is saved; each click of the chip saves at once. */}
               {spaceScope && original && <FormSection icon="space" title={t("Spaces")} immediate>
                 <div className="provider-settings-wide"><ResourceSpaceChip scope={spaceScope} kind="provider" resourceKey={original.key} name={original.effectiveName} disabled={busy} /></div></FormSection>}

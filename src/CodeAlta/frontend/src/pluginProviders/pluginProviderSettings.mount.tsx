@@ -13,10 +13,10 @@ const provider: GlobalConfigProvider = { key: "copilot", type: "acp", enabled: t
 const keyOnly: GlobalConfigProvider = { ...provider, key: "keyonly", type: "keyonly", effectiveName: "Key only", defaults: { ...provider.defaults, displayName: "Key only" } };
 const codex: GlobalConfigProvider = { ...provider, key: "personal", type: "codex-cli", effectiveName: "Codex CLI", defaults: { ...provider.defaults, displayName: "Codex CLI" } };
 const field = { description: null, placeholder: null, advanced: true, readOnly: false };
-const state = { probes: 0, details: 0, updated: false, duplicated: [] as string[], saved: [] as GlobalConfigSavePluginProviderRequest[] };
+const state = { revision: 0, mode: null as string | null, sandbox: "workspace", modelSandbox: null as string | null, probes: 0, details: 0, updated: false, duplicated: [] as string[], saved: [] as GlobalConfigSavePluginProviderRequest[] };
 const result = { status: "ok", message: null, revision: "revision", line: null, column: null, providersApplied: 1, key: null };
 const config = {
-  providers: async () => ({ status: "ok", revision: "revision", defaultProvider: "copilot", startingProvider: "copilot", providers: [provider, keyOnly, codex],
+  providers: async () => ({ status: "ok", revision: `revision-${state.revision}`, defaultProvider: "copilot", startingProvider: "copilot", providers: [provider, keyOnly, codex],
     providerTypes: ["acp", "keyonly", "codex-cli"], reasoningEfforts: [], permissionModes: [], typeDefaults: [], builtIn: [], unsupported: [],
     pluginTypes: [{ type: "acp", name: "ACP agent", tag: null, catalogTitle: null, hasAccount: true, hasCatalog: false, modelsOrder: "provider", permissionModes: [], settings: [] },
       { type: "codex-cli", name: "Codex CLI", tag: "Codex", catalogTitle: null, hasAccount: true, hasCatalog: false, modelsOrder: "provider", permissionModes: ["default", "acceptEdits"], settings: [
@@ -46,11 +46,26 @@ const plugins = {
 Object.assign(window, { pluginSettingsFixture: state });
 
 createRoot(document.getElementById("root")!).render(<StrictMode><ProviderSettings epoch="epoch" config={config} plugins={plugins}
+  readModels={async () => ({ status: "ok", models: [{ id: "gpt-example", name: "Example" }] }) as never}
+  codeMode={{
+    codeModeProvider: async () => ({ status: "ok", provider: state.mode, allSessions: "on", models: [] }),
+    saveCodeModeScope: async request => {
+      state.mode = request.mode;
+      state.revision++;
+      return { status: "ok", message: null };
+    },
+  }}
   sandbox={{
     read: async () => ({ status: "ok", allSessions: null, profiles: [{ name: "workspace" }, { name: "strict" }] as SandboxProfileItem[],
-      scopes: [{ kind: "provider", id: "personal", name: "Codex CLI", modelId: null, profile: "workspace" }],
+      scopes: [{ kind: "provider", id: "personal", name: "Codex CLI", modelId: null, profile: state.sandbox },
+        ...state.modelSandbox ? [{ kind: "model", id: "personal", name: "Codex CLI", modelId: "gpt-example", profile: state.modelSandbox }] : []],
       availability: { available: true, backend: "Test", reason: null, setup: null, networks: [] } }),
-    setScope: async () => ({ status: "ok", message: null }),
+    setScope: async request => {
+      if (request.kind === "model") state.modelSandbox = request.sandbox;
+      else state.sandbox = request.sandbox ?? "";
+      state.revision++;
+      return { status: "ok", message: null };
+    },
   }}
   // Signed out when the page opens: the form says so above its fields.
   readRuntime={async () => ({ status: "ok", epoch: "epoch", truncated: false,

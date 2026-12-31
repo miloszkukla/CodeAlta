@@ -74,6 +74,34 @@ public sealed class SandboxSettingsRpcTests
         Assert.IsNull((await f.Host.ProjectCatalog.GetByIdAsync(project.Id))!.Sandbox);
     }
 
+    [TestMethod]
+    public async Task NativeCodex_ProviderAndModelOverrideAnInheritedSandboxInTheSessionDraft()
+    {
+        await using var f = await Fixture.CreateAsync();
+        File.WriteAllText(f.Host.CatalogOptions.ConfigPath, """
+            [providers.work]
+            type = "codex-cli"
+            native_mode = true
+            display_name = "Work"
+            """);
+        var token = CancellationToken.None;
+        Assert.AreEqual("ok", (await f.Service.SetScopeAsync(new(Epoch, "space", SpaceDescriptor.DefaultId, null, "workspace"), token)).Status);
+        Assert.AreEqual("ok", (await f.Service.SetScopeAsync(new(Epoch, "provider", "work", null, "off"), token)).Status);
+        Assert.AreEqual("ok", (await f.Service.SetScopeAsync(new(Epoch, "model", "work", "sample", "off"), token)).Status);
+        var scopes = (await f.Service.ReadAsync(new(Epoch), token)).Scopes;
+        Assert.IsTrue(scopes.Any(static scope => scope is { Kind: "provider", Id: "work", Name: "Work", Profile: "off" }));
+        Assert.IsTrue(scopes.Any(static scope => scope is { Kind: "model", Id: "work", ModelId: "sample", Profile: "off" }));
+        var draft = new SandboxDraftRequest(Epoch, "work", "sample", null, SpaceDescriptor.DefaultId, null);
+        var model = await f.Service.DraftAsync(draft, token);
+        Assert.AreEqual((null, "model"), (model.Profile, model.Source));
+        Assert.AreEqual("ok", (await f.Service.SetScopeAsync(new(Epoch, "model", "work", "sample", null), token)).Status);
+        var provider = await f.Service.DraftAsync(draft, token);
+        Assert.AreEqual((null, "provider"), (provider.Profile, provider.Source));
+        Assert.AreEqual("ok", (await f.Service.SetScopeAsync(new(Epoch, "provider", "work", null, null), token)).Status);
+        var inherited = await f.Service.DraftAsync(draft, token);
+        Assert.AreEqual(("workspace", "space"), (inherited.Profile, inherited.Source));
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string _root;

@@ -44,8 +44,8 @@ export function CodeModeSelect({ id, value, inherited, disabled = false, label, 
  * The mode of Code Mode of a provider and of some of its models, in the editor of the provider: the provider's select,
  * then a row for each model that has a mode of its own, and the models that can get one.
  */
-export function ProviderCodeModeField({ epoch, providerKey, providerName, disabled = false, api, readModels }: {
-  epoch: string; providerKey: string; providerName: string; disabled?: boolean; api: CodeModeScopeApi;
+export function ProviderCodeModeField({ epoch, providerKey, providerName, disabled = false, api, readModels, onSaved }: {
+  epoch: string; providerKey: string; providerName: string; disabled?: boolean; api: CodeModeScopeApi; onSaved?: () => void;
   /** The models of the provider, offered to get a mode of their own; without it, only those that have one are listed. */
   readModels?: (request: ModelCatalogModelsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogModelsResponse>;
 }) {
@@ -78,6 +78,7 @@ export function ProviderCodeModeField({ epoch, providerKey, providerName, disabl
       const reply = await api.saveCodeModeScope({ expectedEpoch: epoch, providerKey, modelId, mode }, { timeoutMilliseconds: 30_000 }).catch(() => null);
       if (reply?.status !== "ok") showToast({ message: reply?.message ?? t("Code Mode was not changed ({status}).", { status: reply?.status ?? "no_answer" }),
         intent: "warning", icon: "warning-sign", timeout: 6000 });
+      else onSaved?.();
       return reply?.status === "ok";
     } finally { setBusy(false); setGeneration(value => value + 1); }
   }

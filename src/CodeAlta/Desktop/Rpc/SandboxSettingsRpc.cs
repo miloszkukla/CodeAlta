@@ -253,7 +253,7 @@ internal sealed partial class SandboxSettingsService
         var scopes = new List<SandboxScopeItem>();
         try
         {
-            foreach (var (key, provider) in _store!.LoadGlobal().Providers ?? [])
+            foreach (var (key, provider) in _store!.LoadGlobal().GetProviderScopes())
             {
                 if (Text(provider.Sandbox) is { } sandbox) scopes.Add(new("provider", key, Text(provider.DisplayName) ?? key, null, sandbox));
                 foreach (var (model, entry) in provider.ModelOverrides ?? [])

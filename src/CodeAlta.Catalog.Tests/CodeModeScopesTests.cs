@@ -71,6 +71,50 @@ public sealed class CodeModeScopesTests
         Assert.ThrowsExactly<ArgumentException>(() => store.SaveCodeModeMode("sometimes"));
     }
 
+    [TestMethod]
+    [DataRow("codex-app-server")]
+    [DataRow("codex-cli")]
+    public void CodexProviderScopes_RoundTripWithoutRewritingPluginSettings(string type)
+    {
+        using var temp = TempFolder.Create();
+        var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.Path });
+        var native = type == "codex-cli" ? "native_mode = true" : "";
+        File.WriteAllText(store.ConfigPath, $$"""
+            [providers.Codex]
+            type = "{{type}}"
+            {{native}}
+            command = "custom-codex"
+            [providers.Codex.env]
+            EXAMPLE = "keep"
+            [providers.Codex.model_overrides."gpt-5.5"]
+            extra = "untouched"
+            [providers.future]
+            type = "unknown"
+            """);
+
+        Assert.AreEqual("on", store.ResolveCodeMode("codex", "gpt-5.5"));
+        Assert.IsTrue(store.SaveGlobalProviderCodeMode("codex", null, "off"));
+        Assert.IsTrue(store.SaveGlobalProviderCodeMode("CODEX", "gpt-5.5", "only"));
+        Assert.IsTrue(store.SaveGlobalProviderSandbox("codex", null, "off"));
+        Assert.IsTrue(store.SaveGlobalProviderSandbox("codex", "GPT-5.5", "off"));
+        Assert.AreEqual("only", store.ResolveCodeMode("codex", "gpt-5.5"));
+        Assert.AreEqual("off", store.ResolveCodeMode("codex", "other"));
+        Assert.IsTrue(store.SaveGlobalProviderCodeMode("codex", "gpt-5.5", null));
+        Assert.AreEqual("off", store.ResolveCodeMode("codex", "gpt-5.5"));
+        Assert.IsTrue(store.SaveGlobalProviderSandbox("codex", "new", "off"));
+        Assert.IsTrue(store.SaveGlobalProviderSandbox("codex", "new", null));
+        Assert.IsTrue(store.SaveGlobalProviderSandbox("codex", "gpt-5.5", null));
+        Assert.IsTrue(store.SaveGlobalProviderSandbox("codex", null, null));
+        Assert.IsTrue(store.SaveGlobalProviderCodeMode("codex", null, null));
+        Assert.AreEqual("on", store.ResolveCodeMode("codex", "gpt-5.5"));
+        var text = File.ReadAllText(store.ConfigPath);
+        foreach (var kept in new[] { type, "custom-codex", "EXAMPLE", "untouched" }) StringAssert.Contains(text, kept);
+        foreach (var removed in new[] { "sandbox", "code_mode", "new" }) Assert.IsFalse(text.Contains(removed, StringComparison.Ordinal));
+        Assert.IsFalse(store.SaveGlobalProviderSandbox("future", null, "off"));
+        Assert.IsFalse(store.SaveGlobalProviderCodeMode("future", null, "on"));
+        Assert.AreEqual(text, File.ReadAllText(store.ConfigPath));
+    }
+
     private sealed class TempFolder : IDisposable
     {
         private TempFolder(string path) => Path = path;
