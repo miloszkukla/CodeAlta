@@ -103,10 +103,10 @@ internal sealed class PluginPageFile
         Length = length;
     }
 
-    internal void Commit()
+    internal void Commit(IReadOnlyList<ProfileChange>? pluginDeletes = null)
     {
         ThrowIfFailed();
-        if (_dirty.Count == 0 && Length == _head.Length) return;
+        if (_dirty.Count == 0 && Length == _head.Length && pluginDeletes is not { Count: > 0 }) return;
         if (Length <= 0 || Length % PageSize != 0) throw new InvalidDataException("Incomplete plugin database write.");
         var next = new PluginSqlHead(checked(_head.Revision + 1), Length);
         var changes = new List<ProfileChange>(_dirty.Count + 1)
@@ -120,6 +120,7 @@ internal sealed class PluginPageFile
         }
         for (var index = Length / PageSize; index < _head.Length / PageSize; index++)
             changes.Add(new(PagePath(index), null));
+        if (pluginDeletes is not null) changes.AddRange(pluginDeletes);
         _store.Commit(changes);
     }
 }
