@@ -111,7 +111,7 @@ public sealed partial class StatisticsQueries
         switch (kind)
         {
             case "tools":
-                foreach (var row in Aggregate(sql, query, plan, FactTables.Tools, ["SUM(f.calls)", "SUM(f.failures)", "SUM(f.duration_ms_total)", "SUM(f.bytes_in + f.bytes_out)"], ["kind", "tool"], restrict: Restrict("tool", restrictKeys)))
+                foreach (var row in Aggregate(sql, query, plan, FactTables.Tools, [SumOf("calls"), SumOf("failures"), SumOf("duration_ms_total"), SumOf("bytes_in", "bytes_out")], ["kind", "tool"], restrict: Restrict("tool", restrictKeys)))
                 {
                     var entity = Get(row.Keys[1], row.Keys[1], GroupLabel(query, "kind", row.Keys[0]));
                     entity.Calls += row.Values[0];
@@ -128,7 +128,7 @@ public sealed partial class StatisticsQueries
                 break;
             case "models":
                 // A model is the model of a provider, as in the table of the models: the same name under two providers is two rows.
-                foreach (var row in Aggregate(sql, query, plan, FactTables.Usage, ["SUM(f.requests)", "SUM(f.input_tokens + f.output_tokens)"], ["provider", "model"], restrict: Restrict("model", restrictKeys, ModelOfKey)))
+                foreach (var row in Aggregate(sql, query, plan, FactTables.Usage, [SumOf("requests"), SumOf("input_tokens", "output_tokens")], ["provider", "model"], restrict: Restrict("model", restrictKeys, ModelOfKey)))
                 {
                     var entity = Get(ModelKey(row.Keys[0], row.Keys[1]), row.Keys[1], row.Keys[0]);
                     entity.Requests += row.Values[0];
@@ -136,7 +136,7 @@ public sealed partial class StatisticsQueries
                     entity.Tokens += row.Values[1];
                 }
 
-                foreach (var row in Aggregate(sql, query, plan, FactTables.Activity, ["SUM(f.active_ms)"], ["provider", "model"], restrict: Restrict("model", restrictKeys, ModelOfKey)))
+                foreach (var row in Aggregate(sql, query, plan, FactTables.Activity, [SumOf("active_ms")], ["provider", "model"], restrict: Restrict("model", restrictKeys, ModelOfKey)))
                 {
                     Get(ModelKey(row.Keys[0], row.Keys[1]), row.Keys[1], row.Keys[0]).TimeMs += row.Values[0];
                 }
@@ -160,19 +160,19 @@ public sealed partial class StatisticsQueries
 
     private void AddByKey(SqlSession sql, ResolvedQuery query, BucketPlan plan, Dictionary<string, Entity> entities, string group, IReadOnlyList<string>? restrictKeys, Func<string, Entity> get)
     {
-        foreach (var row in Aggregate(sql, query, plan, FactTables.Usage, ["SUM(f.requests)", "SUM(f.input_tokens + f.output_tokens)"], [group], restrict: Restrict(group, restrictKeys)))
+        foreach (var row in Aggregate(sql, query, plan, FactTables.Usage, [SumOf("requests"), SumOf("input_tokens", "output_tokens")], [group], restrict: Restrict(group, restrictKeys)))
         {
             var entity = get(row.Keys[0]);
             entity.Requests += row.Values[0];
             entity.Tokens += row.Values[1];
         }
 
-        foreach (var row in Aggregate(sql, query, plan, FactTables.Activity, ["SUM(f.active_ms)"], [group], restrict: Restrict(group, restrictKeys)))
+        foreach (var row in Aggregate(sql, query, plan, FactTables.Activity, [SumOf("active_ms")], [group], restrict: Restrict(group, restrictKeys)))
         {
             get(row.Keys[0]).TimeMs += row.Values[0];
         }
 
-        foreach (var row in Aggregate(sql, query, plan, FactTables.Tools, ["SUM(f.calls)", "SUM(f.failures)"], [group], restrict: Restrict(group, restrictKeys)))
+        foreach (var row in Aggregate(sql, query, plan, FactTables.Tools, [SumOf("calls"), SumOf("failures")], [group], restrict: Restrict(group, restrictKeys)))
         {
             var entity = get(row.Keys[0]);
             entity.Calls += row.Values[0];
@@ -184,7 +184,10 @@ public sealed partial class StatisticsQueries
     {
         foreach (var chunk in entities.Keys.Chunk(400))
         {
-            var rows = sql.Query(
+            var rows = sql.Documents is { } documents
+                ? DocumentSessions(documents, chunk)
+                    .Select(row => (row.Text("session_id"), row["title"] as string, Project(query, row))).ToList()
+                : sql.Query(
                 $"SELECT session_id, title, project_ref, folder_key FROM {P}session WHERE session_id IN ({string.Join(", ", chunk.Select(static (_, index) => "@p" + index))})",
                 reader => (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), query.SessionProjects.Resolve(reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3))),
                 [.. chunk.Cast<object?>()]);
@@ -235,7 +238,7 @@ public sealed partial class StatisticsQueries
         switch (kind)
         {
             case "tools":
-                var toolAggregate = by switch { "time" => "SUM(f.duration_ms_total)", "calls" => "SUM(f.calls)", _ => "SUM(f.bytes_in + f.bytes_out)" };
+                var toolAggregate = by switch { "time" => SumOf("duration_ms_total"), "calls" => SumOf("calls"), _ => SumOf("bytes_in", "bytes_out") };
                 Collect(Aggregate(sql, query, plan, FactTables.Tools, [toolAggregate], ["tool"], restrict: Restrict("tool", keys)), 0);
                 break;
             case "models":
@@ -243,8 +246,8 @@ public sealed partial class StatisticsQueries
                 // another provider are left out.
                 var wanted = keys.ToHashSet(StringComparer.Ordinal);
                 var modelRows = by == "time"
-                    ? Aggregate(sql, query, plan, FactTables.Activity, ["SUM(f.active_ms)"], ["provider", "model"], restrict: Restrict("model", keys, ModelOfKey))
-                    : Aggregate(sql, query, plan, FactTables.Usage, [by == "calls" ? "SUM(f.requests)" : "SUM(f.input_tokens + f.output_tokens)"], ["provider", "model"], restrict: Restrict("model", keys, ModelOfKey));
+                    ? Aggregate(sql, query, plan, FactTables.Activity, [SumOf("active_ms")], ["provider", "model"], restrict: Restrict("model", keys, ModelOfKey))
+                    : Aggregate(sql, query, plan, FactTables.Usage, [by == "calls" ? SumOf("requests") : SumOf("input_tokens", "output_tokens")], ["provider", "model"], restrict: Restrict("model", keys, ModelOfKey));
                 modelRows.RemoveAll(row => !wanted.Contains(ModelKey(row.Keys[0], row.Keys[1])));
                 CollectBy(modelRows, static row => ModelKey(row.Keys[0], row.Keys[1]));
                 break;
@@ -252,9 +255,9 @@ public sealed partial class StatisticsQueries
                 var group = kind == "projects" ? "project" : "session";
                 var (family, aggregate) = by switch
                 {
-                    "time" => (FactTables.Activity, "SUM(f.active_ms)"),
-                    "calls" => (FactTables.Tools, "SUM(f.calls)"),
-                    _ => (FactTables.Usage, "SUM(f.input_tokens + f.output_tokens)"),
+                    "time" => (FactTables.Activity, SumOf("active_ms")),
+                    "calls" => (FactTables.Tools, SumOf("calls")),
+                    _ => (FactTables.Usage, SumOf("input_tokens", "output_tokens")),
                 };
                 Collect(Aggregate(sql, query, plan, family, [aggregate], [group], restrict: Restrict(group, keys)), 0);
                 break;
@@ -295,7 +298,7 @@ public sealed partial class StatisticsQueries
             query,
             single,
             FactTables.Tools,
-            ["SUM(f.calls)", "SUM(f.failures)", "SUM(f.duration_ms_total)", "MAX(f.duration_ms_max)", "SUM(f.bytes_in)", "SUM(f.bytes_out)", "SUM(f.script_calls)"],
+            [SumOf("calls"), SumOf("failures"), SumOf("duration_ms_total"), MaximumOf("duration_ms_max"), SumOf("bytes_in"), SumOf("bytes_out"), SumOf("script_calls")],
             ["kind", "tool"],
             restrict: Restrict("tool", onlyTools));
         var durations = Percentiles(sql, query, single, HistogramMeasure.ToolDurationMs, null, perSubject: true);
@@ -352,7 +355,7 @@ public sealed partial class StatisticsQueries
         var shaped = top.Select(row => row with { Spark = sparks.TryGetValue(ModelKey(row.Provider, row.Model), out var spark) ? spark : new double[query.Plan.Buckets.Count] }).ToList();
 
         var single = BucketPlan.Single(query.Range, query.WeekStart, Days);
-        var efforts = Aggregate(sql, query, single, FactTables.Usage, ["SUM(f.requests)", "SUM(f.input_tokens + f.output_tokens)", "SUM(f.reasoning_tokens)", "SUM(f.output_tokens)"], ["provider", "model", "effort"])
+        var efforts = Aggregate(sql, query, single, FactTables.Usage, [SumOf("requests"), SumOf("input_tokens", "output_tokens"), SumOf("reasoning_tokens"), SumOf("output_tokens")], ["provider", "model", "effort"])
             .Select(static row => new EffortRow(row.Keys[0], row.Keys[1], row.Keys[2], (long)row.Values[0], (long)row.Values[1], row.Values[3] > 0 ? row.Values[2] / row.Values[3] : 0))
             .OrderByDescending(static row => row.Tokens)
             .Take(MaxLimit)
@@ -369,7 +372,10 @@ public sealed partial class StatisticsQueries
         // Weight by time, not by turn count. A single observed delta has TTFT but no speed.
         var metrics = $"SUM(r.tokens_per_second * r.generation_ticks) / NULLIF(SUM(r.generation_ticks), 0), "
             + $"MAX(r.tokens_per_second IS NOT NULL AND r.reported_generation_tokens IS NULL), AVG(r.ttft_ticks) / {TimeSpan.TicksPerMillisecond}.0";
-        List<GenerationRow> Group(bool byModel) => sql.Query(
+        var native = sql.Documents is { } documents ? DocumentRuns(documents, query, query.Range) : null;
+        List<GenerationRow> Group(bool byModel) => native is not null
+            ? GenerationByModel(native, byModel, limit)
+            : sql.Query(
             $"SELECT r.provider, {(byModel ? "r.model" : "NULL")}, {metrics}{from} GROUP BY r.provider{(byModel ? ", r.model" : "")} ORDER BY COUNT(*) DESC, 1, 2 LIMIT {limit.ToString(CultureInfo.InvariantCulture)}",
             static reader => new GenerationRow(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.GetBoolean(3), reader.IsDBNull(4) ? null : reader.GetDouble(4)), [.. args]);
@@ -384,10 +390,10 @@ public sealed partial class StatisticsQueries
             query,
             single,
             FactTables.Usage,
-            ["SUM(f.requests)", "SUM(f.input_tokens)", "SUM(f.fresh_input_tokens)", "SUM(f.cache_read_tokens)", "SUM(f.cache_write_tokens)", "SUM(f.output_tokens)", "SUM(f.reasoning_tokens)", "SUM(f.context_fill_ppm_sum)", "SUM(f.context_samples)", "MAX(f.context_fill_ppm_max)"],
+            [SumOf("requests"), SumOf("input_tokens"), SumOf("fresh_input_tokens"), SumOf("cache_read_tokens"), SumOf("cache_write_tokens"), SumOf("output_tokens"), SumOf("reasoning_tokens"), SumOf("context_fill_ppm_sum"), SumOf("context_samples"), MaximumOf("context_fill_ppm_max")],
             ["provider", "model"]);
-        var time = Aggregate(sql, query, single, FactTables.Activity, ["SUM(f.active_ms)"], ["provider", "model"]).ToDictionary(static row => (row.Keys[0], row.Keys[1]), static row => row.Values[0]);
-        var costs = Aggregate(sql, query, single, FactTables.Cost, ["SUM(f.total_micro)"], ["provider", "model", "unit"])
+        var time = Aggregate(sql, query, single, FactTables.Activity, [SumOf("active_ms")], ["provider", "model"]).ToDictionary(static row => (row.Keys[0], row.Keys[1]), static row => row.Values[0]);
+        var costs = Aggregate(sql, query, single, FactTables.Cost, [SumOf("total_micro")], ["provider", "model", "unit"])
             .GroupBy(static row => (row.Keys[0], row.Keys[1]))
             .ToDictionary(static group => group.Key, static group => (IReadOnlyList<CostAmount>)[.. group.Select(static row => new CostAmount(row.Keys[2], row.Values[0] / 1e6)).OrderBy(static amount => amount.Unit, StringComparer.Ordinal)]);
         return usage
@@ -441,22 +447,22 @@ public sealed partial class StatisticsQueries
             map[key] = (current.Runs + runs, current.Time + time, current.Tokens + tokens, current.Calls + calls);
         }
 
-        foreach (var row in Aggregate(sql, query, single, FactTables.Activity, ["SUM(f.runs_started)", "SUM(f.active_ms)"], ["project"]))
+        foreach (var row in Aggregate(sql, query, single, FactTables.Activity, [SumOf("runs_started"), SumOf("active_ms")], ["project"]))
         {
             Merge(row.Keys[0], runs: row.Values[0], time: row.Values[1]);
         }
 
-        foreach (var row in Aggregate(sql, query, single, FactTables.Usage, ["SUM(f.input_tokens + f.output_tokens)"], ["project"]))
+        foreach (var row in Aggregate(sql, query, single, FactTables.Usage, [SumOf("input_tokens", "output_tokens")], ["project"]))
         {
             Merge(row.Keys[0], tokens: row.Values[0]);
         }
 
-        foreach (var row in Aggregate(sql, query, single, FactTables.Tools, ["SUM(f.calls)"], ["project"]))
+        foreach (var row in Aggregate(sql, query, single, FactTables.Tools, [SumOf("calls")], ["project"]))
         {
             Merge(row.Keys[0], calls: row.Values[0]);
         }
 
-        var costs = Aggregate(sql, query, single, FactTables.Cost, ["SUM(f.total_micro)"], ["project", "unit"])
+        var costs = Aggregate(sql, query, single, FactTables.Cost, [SumOf("total_micro")], ["project", "unit"])
             .GroupBy(static row => row.Keys[0])
             .ToDictionary(static group => group.Key, static group => (IReadOnlyList<CostAmount>)[.. group.Select(static row => new CostAmount(row.Keys[1], row.Values[0] / 1e6)).OrderBy(static amount => amount.Unit, StringComparer.Ordinal)]);
         var sessions = SessionCounts(sql, query, single, "sessions-active", "project").ToDictionary(static row => row.Keys[0], static row => (int)row.Values[0]);
@@ -527,42 +533,58 @@ public sealed partial class StatisticsQueries
 
         try
         {
-            foreach (var row in Aggregate(sql, query, single, FactTables.Activity, ["SUM(f.runs_started)", "SUM(f.active_ms)"], ["session"]))
+            foreach (var row in Aggregate(sql, query, single, FactTables.Activity, [SumOf("runs_started"), SumOf("active_ms")], ["session"]))
             {
                 Merge(row.Keys[0], runs: row.Values[0], time: row.Values[1]);
             }
 
-            foreach (var row in Aggregate(sql, query, single, FactTables.Usage, ["SUM(f.input_tokens + f.output_tokens)"], ["session"]))
+            foreach (var row in Aggregate(sql, query, single, FactTables.Usage, [SumOf("input_tokens", "output_tokens")], ["session"]))
             {
                 Merge(row.Keys[0], tokens: row.Values[0]);
             }
 
-            foreach (var row in Aggregate(sql, query, single, FactTables.Tools, ["SUM(f.calls)"], ["session"]))
+            foreach (var row in Aggregate(sql, query, single, FactTables.Tools, [SumOf("calls")], ["session"]))
             {
                 Merge(row.Keys[0], calls: row.Values[0]);
             }
 
-            var costs = Aggregate(sql, query, single, FactTables.Cost, ["SUM(f.total_micro)"], ["session", "unit"])
+            var costs = Aggregate(sql, query, single, FactTables.Cost, [SumOf("total_micro")], ["session", "unit"])
                 .GroupBy(static row => row.Keys[0])
                 .ToDictionary(static group => group.Key, static group => (IReadOnlyList<CostAmount>)[.. group.Select(static row => new CostAmount(row.Keys[1], row.Values[0] / 1e6)).OrderBy(static amount => amount.Unit, StringComparer.Ordinal)]);
-            var models = Aggregate(sql, query, single, FactTables.Usage, ["SUM(f.input_tokens + f.output_tokens)"], ["session", "model"])
+            var models = Aggregate(sql, query, single, FactTables.Usage, [SumOf("input_tokens", "output_tokens")], ["session", "model"])
                 .GroupBy(static row => row.Keys[0])
                 .ToDictionary(static group => group.Key, static group => group.OrderByDescending(static row => row.Values[0]).First().Keys[1]);
 
             var info = new Dictionary<string, (string? Title, string? Project, string? Provider, string? Parent, long LastMs, bool Deleted)>(StringComparer.Ordinal);
-            foreach (var chunk in map.Keys.Chunk(400))
+            Dictionary<string, int> children;
+            if (sql.Documents is { } documents)
             {
-                foreach (var (id, title, project, provider, parent, last, deleted) in sql.Query(
-                             $"SELECT session_id, title, project_ref, provider, parent_session_id, COALESCE(last_ms, 0), deleted, folder_key FROM {P}session WHERE session_id IN ({string.Join(", ", chunk.Select(static (_, index) => "@p" + index))})",
-                             reader => (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), query.SessionProjects.Resolve(reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(7) ? null : reader.GetString(7)), reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(5), reader.GetInt64(6) != 0),
-                             [.. chunk.Cast<object?>()]))
+                children = new(StringComparer.Ordinal);
+                foreach (var row in query.ReadRows(documents, "session"))
                 {
-                    info[id] = (title, project, provider, parent, last, deleted);
+                    if (row["parent_session_id"] is string parent) children[parent] = children.GetValueOrDefault(parent) + 1;
+                    var id = row.Text("session_id");
+                    if (map.ContainsKey(id))
+                        info[id] = (row["title"] as string, Project(query, row), row["provider"] as string,
+                            row["parent_session_id"] as string, row.Number("last_ms"), row.Number("deleted") != 0);
                 }
             }
+            else
+            {
+                foreach (var chunk in map.Keys.Chunk(400))
+                {
+                    foreach (var (id, title, project, provider, parent, last, deleted) in sql.Query(
+                                 $"SELECT session_id, title, project_ref, provider, parent_session_id, COALESCE(last_ms, 0), deleted, folder_key FROM {P}session WHERE session_id IN ({string.Join(", ", chunk.Select(static (_, index) => "@p" + index))})",
+                                 reader => (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), query.SessionProjects.Resolve(reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(7) ? null : reader.GetString(7)), reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(5), reader.GetInt64(6) != 0),
+                                 [.. chunk.Cast<object?>()]))
+                    {
+                        info[id] = (title, project, provider, parent, last, deleted);
+                    }
+                }
 
-            var children = sql.Query($"SELECT parent_session_id, COUNT(*) FROM {P}session WHERE parent_session_id IS NOT NULL GROUP BY parent_session_id", static reader => (reader.GetString(0), (int)reader.GetInt64(1)))
-                .ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.Ordinal);
+                children = sql.Query($"SELECT parent_session_id, COUNT(*) FROM {P}session WHERE parent_session_id IS NOT NULL GROUP BY parent_session_id", static reader => (reader.GetString(0), (int)reader.GetInt64(1)))
+                    .ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.Ordinal);
+            }
 
             IOrderedEnumerable<KeyValuePair<string, (double Runs, double Time, double Tokens, double Calls)>> ordered = sort switch
             {

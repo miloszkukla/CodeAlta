@@ -6,6 +6,7 @@ using CodeAlta.Hosting;
 using CodeAlta.Tui;
 using CodeAlta.Tui.App;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 using CodeAlta.Tui.Views;
@@ -640,15 +641,11 @@ internal partial class Program
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(homeRoot);
         configPath = Path.Combine(homeRoot, "config.toml");
-        if (!File.Exists(configPath))
-        {
-            return CodeAltaConfigValidationResult.Valid;
-        }
-
         string content;
         try
         {
-            content = File.ReadAllText(configPath);
+            if (!ProfileFile.Exists(configPath)) return CodeAltaConfigValidationResult.Valid;
+            content = ProfileFile.ReadAllText(configPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CodeAlta.Core.Storage;
 using CodeAlta.Agent;
-using CodeAlta.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog;
@@ -47,7 +49,9 @@ public sealed class StatisticsArchiveStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var connection = Open(out _);
+            if (ProfileDocuments.For(DatabasePath) is { } documents)
+                return ReadDocuments(documents).Effective;
+            using var connection = Open();
             var entries = ReadAndVerify(connection);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT generation FROM effective ORDER BY session_id";
@@ -94,8 +98,31 @@ public sealed class StatisticsArchiveStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (ProfileDocuments.For(DatabasePath) is { } documents)
+            {
+                var state = ReadDocuments(documents);
+                var existing = state.All.Values.FirstOrDefault(e => e.SessionId == sessionId && e.PayloadSha256 == digest && e.Source == source);
+                var savedEntry = existing ?? new StatisticsArchiveEntry(sessionId, Guid.NewGuid().ToString("N"), digest, payload, source);
+                var writes = new List<ProfileChange>();
+                if (existing is null)
+                {
+                    writes.Add(new(ArchivePath(savedEntry.Generation), JsonSerializer.SerializeToUtf8Bytes(savedEntry,
+                        ArchiveJson.Default.StatisticsArchiveEntry), "", Json: true));
+                    state.Head.Generations.Add(savedEntry.Generation);
+                }
+                if (state.Head.Selections.GetValueOrDefault(sessionId)?.Generation != savedEntry.Generation)
+                    state.Head.Selections[sessionId] = new(savedEntry.Generation, false, false);
+                writes.Add(HeadChange(state));
+                cancellationToken.ThrowIfCancellationRequested();
+                documents.Commit(writes);
+                var reopened = ReadDocuments(documents).Effective.SingleOrDefault(e => e.SessionId == sessionId);
+                if (reopened?.Generation != savedEntry.Generation || !payload.AsSpan().SequenceEqual(reopened.Payload))
+                    throw new InvalidDataException("Statistics archive verification failed after commit.");
+                return reopened;
+            }
+
             string generation;
-            using (var connection = Open(out var documents))
+            using (var connection = Open())
             {
                 var entries = ReadAndVerify(connection);
                 generation = entries.Values.FirstOrDefault(entry => entry.SessionId == sessionId && entry.PayloadSha256 == digest && entry.Source == source)?.Generation
@@ -108,11 +135,10 @@ public sealed class StatisticsArchiveStore
                     ("$length", source?.Length), ("$stamp", source?.LastWriteUtc.UtcTicks), ("$hash", source?.Sha256));
                 Execute(connection, transaction, "INSERT INTO effective (session_id,generation) VALUES ($s,$g) ON CONFLICT(session_id) DO UPDATE SET source_deleted=CASE WHEN generation=excluded.generation THEN source_deleted ELSE 0 END, artifacts_remaining=CASE WHEN generation=excluded.generation THEN artifacts_remaining ELSE 0 END, generation=excluded.generation", ("$s", sessionId), ("$g", generation));
                 transaction.Commit();
-                documents?.Commit();
             }
 
             // A success from SQLite alone is not a receipt: reopen and verify what survived the commit.
-            using var verify = Open(out _);
+            using var verify = Open();
             var saved = ReadAndVerify(verify)[generation];
             if (saved.PayloadSha256 != digest || saved.Source != source || !saved.Payload.AsSpan().SequenceEqual(payload))
             {
@@ -139,7 +165,19 @@ public sealed class StatisticsArchiveStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var connection = Open(out var documents);
+            if (ProfileDocuments.For(DatabasePath) is { } documents)
+            {
+                var state = ReadDocuments(documents);
+                if (!state.All.TryGetValue(receipt.Generation, out var saved) || saved.PayloadSha256 != receipt.PayloadSha256
+                    || saved.Source != receipt.Source || state.Head.Selections[saved.SessionId].Generation != receipt.Generation)
+                    return false;
+                state.Head.Selections[saved.SessionId] = new(receipt.Generation, true, artifactsRemaining);
+                cancellationToken.ThrowIfCancellationRequested();
+                documents.Commit([HeadChange(state)]);
+                return true;
+            }
+
+            using var connection = Open();
             var entries = ReadAndVerify(connection);
             if (!entries.TryGetValue(receipt.Generation, out var entry) || entry.PayloadSha256 != receipt.PayloadSha256 || entry.Source != receipt.Source)
             {
@@ -155,7 +193,6 @@ public sealed class StatisticsArchiveStore
             command.Parameters.AddWithValue("$g", entry.Generation);
             var changed = command.ExecuteNonQuery() == 1;
             transaction.Commit();
-            documents?.Commit();
             return changed;
         }
         finally
@@ -164,16 +201,55 @@ public sealed class StatisticsArchiveStore
         }
     }
 
-    private SqliteConnection Open(out DocumentDatabase.Operation? documents)
+    private string ArchivePath(string generation) => Path.Combine(DatabasePath, "generations", generation + ".json");
+
+    private ProfileChange HeadChange(ArchiveState state)
+        => new(_initializationPath, JsonSerializer.SerializeToUtf8Bytes(state.Head, ArchiveJson.Default.ArchiveHead), state.Version, Json: true);
+
+    // Every generation is immutable. The independent head names all expected generations so a missing
+    // document cannot silently discard facts before the source journal is retired.
+    private ArchiveState ReadDocuments(IProfileDocuments documents)
     {
-        // Keep the schema at the independent initialization marker. A missing row or table directory
-        // after successful initialization must fail closed instead of becoming a new empty archive.
-        documents = DocumentDatabase.For(DatabasePath, _initializationPath)?.Open();
-        if (documents is not null) return Initialize(documents.Connection, documents.IsNew, documents);
-        return OpenLocal();
+        var marker = documents.Get(_initializationPath);
+        if (marker is null)
+        {
+            if (documents.ListMetadata(DatabasePath + Path.DirectorySeparatorChar).Count != 0) throw Damaged();
+            return new(new(1, [], new(StringComparer.Ordinal)), "", new(StringComparer.Ordinal), []);
+        }
+
+        try
+        {
+            var head = JsonSerializer.Deserialize(marker.Content, ArchiveJson.Default.ArchiveHead);
+            if (head is not { Format: 1, Generations: not null, Selections: not null }
+                || head.Generations.Any(g => !Guid.TryParseExact(g, "N", out _))) throw Damaged();
+            var all = new Dictionary<string, StatisticsArchiveEntry>(StringComparer.Ordinal);
+            var records = documents.GetMany(head.Generations.Select(ArchivePath).ToArray());
+            for (var index = 0; index < records.Count; index++)
+            {
+                var record = records[index] ?? throw Damaged();
+                var entry = JsonSerializer.Deserialize(record.Content, ArchiveJson.Default.StatisticsArchiveEntry);
+                if (entry is null || entry.Generation != head.Generations[index] || entry.Payload is not { Length: > 0 }
+                    || entry.PayloadSha256 != Convert.ToHexString(SHA256.HashData(entry.Payload))
+                    || (entry.Source is not null && (entry.Source.SessionId != entry.SessionId || !IsValid(entry.Source)))
+                    || string.IsNullOrEmpty(entry.SessionId) || !head.Selections.ContainsKey(entry.SessionId)
+                    || !all.TryAdd(entry.Generation, entry)) throw Damaged();
+            }
+            var effective = new List<StatisticsArchiveEntry>();
+            foreach (var (session, selected) in head.Selections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (selected?.Generation is null || !all.TryGetValue(selected.Generation, out var entry) || entry.SessionId != session) throw Damaged();
+                effective.Add(entry);
+            }
+            return new(head, marker.Version, all, effective);
+        }
+        catch (JsonException exception) { throw new InvalidDataException("Invalid statistics archive document.", exception); }
+
+        static InvalidDataException Damaged() => new("Statistics archive is incomplete, damaged or in an earlier format. Restore a consistent backup.");
     }
 
-    private SqliteConnection OpenLocal()
+    private sealed record ArchiveState(ArchiveHead Head, string Version, Dictionary<string, StatisticsArchiveEntry> All, List<StatisticsArchiveEntry> Effective);
+
+    private SqliteConnection Open()
     {
         RejectLinks(_directory);
         RejectLinks(_initializationPath);
@@ -212,14 +288,9 @@ public sealed class StatisticsArchiveStore
             Mode = create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
             Pooling = false,
         }.ToString());
-        return Initialize(connection, create, null);
-    }
-
-    private static SqliteConnection Initialize(SqliteConnection connection, bool create, DocumentDatabase.Operation? documents)
-    {
         try
         {
-            if (documents is null) connection.Open();
+            connection.Open();
             Execute(connection, null, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
             if (create)
             {
@@ -239,7 +310,6 @@ public sealed class StatisticsArchiveStore
                 throw new InvalidDataException("Statistics archive is corrupt or unsupported; repair/restore it before continuing.");
             }
 
-            if (create) documents?.Commit();
             return connection;
         }
         catch
@@ -332,3 +402,10 @@ public sealed class StatisticsArchiveStore
         }
     }
 }
+
+internal sealed record ArchiveSelection(string Generation, bool SourceDeleted, bool ArtifactsRemaining);
+internal sealed record ArchiveHead(int Format, List<string> Generations, Dictionary<string, ArchiveSelection> Selections);
+
+[JsonSerializable(typeof(ArchiveHead))]
+[JsonSerializable(typeof(StatisticsArchiveEntry))]
+internal sealed partial class ArchiveJson : JsonSerializerContext;

@@ -30,17 +30,22 @@ public static class ProfileDocuments
     }
 
     /// <summary>Returns the active document provider for a logical name, or null for a physical file.</summary>
-    public static IProfileDocuments? For(string path)
+    public static IProfileDocuments? For(string path) => Lookup(path)?.Documents;
+
+    /// <summary>Returns the registered root of a managed logical name, or null for a physical file.</summary>
+    public static string? RegisteredRoot(string path) => Lookup(path)?.Root;
+
+    private static Registration? Lookup(string path)
     {
         var registrations = _registrations;
         if (registrations.Length == 0 || string.IsNullOrEmpty(path)) return null;
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         foreach (var registration in registrations)
         {
-            if (full.Equals(registration.Root, Comparison)) return registration.Documents;
+            if (full.Equals(registration.Root, Comparison)) return registration;
             if (!full.StartsWith(registration.Prefix, Comparison)) continue;
             return registration.Includes is null || registration.Includes(full[registration.Prefix.Length..].Replace(Path.DirectorySeparatorChar, '/'))
-                ? registration.Documents : null;
+                ? registration : null;
         }
         return null;
     }

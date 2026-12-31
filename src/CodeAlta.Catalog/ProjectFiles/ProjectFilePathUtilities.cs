@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog;
 
 public static class ProjectFilePathUtilities
@@ -96,9 +98,10 @@ public static class ProjectFilePathUtilities
     {
         try
         {
+            if (kind == ProjectFileSearchItemKind.Directory && ProfileFile.IsRemote(fullPath)) return null;
             return kind == ProjectFileSearchItemKind.Directory
                 ? new DateTimeOffset(Directory.GetLastWriteTimeUtc(fullPath), TimeSpan.Zero)
-                : new DateTimeOffset(File.GetLastWriteTimeUtc(fullPath), TimeSpan.Zero);
+                : new DateTimeOffset(ProfileFile.GetLastWriteTimeUtc(fullPath), TimeSpan.Zero);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

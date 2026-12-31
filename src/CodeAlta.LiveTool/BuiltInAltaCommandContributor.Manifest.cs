@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using XenoAtom.CommandLine;
 
 namespace CodeAlta.LiveTool;
@@ -182,7 +183,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         // A sub-project's map is the one of its repository, unless the sub-project is named or has a map of its own (a
         // nested map): the map of the level the session works in.
-        if (reference is null && project.ParentId is { } parentId && !File.Exists(ProjectManifest.PathOf(project.ProjectPath))
+        if (reference is null && project.ParentId is { } parentId && !ProfileFile.Exists(ProjectManifest.PathOf(project.ProjectPath))
             && await catalog.GetByIdAsync(parentId, context.CancellationToken).ConfigureAwait(false) is { } repository)
         {
             project = repository;

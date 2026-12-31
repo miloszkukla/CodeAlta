@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Store;
 
@@ -76,6 +77,16 @@ public sealed partial class StatisticsQueries
         var firstDay = await _store.ReadAsync(
             sql =>
             {
+                if (sql.Documents is { } documents)
+                {
+                    // Only an open start depends on the oldest available fact. A fixed range,
+                    // including the default 30 days, needs no scan of historical documents.
+                    if (!IsAllPeriod(request.Period) && request.Period?.TrimStart().StartsWith("..", StringComparison.Ordinal) != true)
+                        return null;
+                    var firstQuarter = new[] { "activity_q", "usage_q", "content_q", "tool_q" }
+                        .SelectMany(table => documents.Rows(table)).Min(row => (int?)row.Number("q"));
+                    return firstQuarter is { } q ? Days.DayOf(q) : (int?)null;
+                }
                 var value = sql.ScalarLong($"SELECT MIN(p) FROM (SELECT MIN(p) AS p FROM {P}activity_day UNION ALL SELECT MIN(p) FROM {P}usage_day UNION ALL SELECT MIN(p) FROM {P}content_day UNION ALL SELECT MIN(p) FROM {P}tool_day)");
                 return value > 0 ? (int?)value : null;
             },
@@ -112,7 +123,11 @@ public sealed partial class StatisticsQueries
         var sessionProjects = projects.Count == 0
             ? SessionProjects.None
             : await _store.ReadAsync(sql => SessionProjects.Read(sql, P, projects), cancellationToken).ConfigureAwait(false);
-        var saved = await _store.ReadAsync(sql => sql.Query($"SELECT facts_version,full_source,recorded_metrics FROM {P}archive WHERE effective=1",
+        var saved = await _store.ReadAsync(sql => sql.Documents is { } documents
+            ? documents.Rows("archive", new ProfileFilter("effective", 1L))
+                .Select(row => (Version: (int)row.Number("facts_version"), Verified: row.Number("full_source") != 0,
+                    Metrics: row.Text("recorded_metrics").Split('\n', StringSplitOptions.RemoveEmptyEntries))).ToList()
+            : sql.Query($"SELECT facts_version,full_source,recorded_metrics FROM {P}archive WHERE effective=1",
             reader => (Version: (int)reader.GetInt64(0), Verified: reader.GetInt64(1) != 0, Metrics: reader.GetString(2).Split('\n', StringSplitOptions.RemoveEmptyEntries))), cancellationToken).ConfigureAwait(false);
         var unavailable = StatisticsStore.CurrentMetrics().Where(metric => saved.Any(archive => !archive.Metrics.Contains(metric, StringComparer.Ordinal))).ToArray();
         if (unavailable.Length > 0) notes.Add("saved-metrics-not-recorded");
@@ -178,7 +193,9 @@ public sealed partial class StatisticsQueries
     private async ValueTask<DayRange> SessionLifeAsync(IReadOnlyList<string> sessionIds, DayRange range, CancellationToken cancellationToken)
     {
         var (first, last) = await _store.ReadAsync(
-            sql => sql.Query(
+            sql => sql.Documents is { } documents
+                ? DocumentSessionLife(documents, sessionIds)
+                : sql.Query(
                     $"SELECT COALESCE(MIN(first_ms), 0), COALESCE(MAX(last_ms), 0) FROM {P}session WHERE session_id IN ({string.Join(", ", sessionIds.Select(static (_, index) => "@p" + index.ToString(CultureInfo.InvariantCulture)))})",
                     static reader => (First: reader.GetInt64(0), Last: reader.GetInt64(1)),
                     [.. sessionIds.Cast<object?>()])
@@ -206,7 +223,9 @@ public sealed partial class StatisticsQueries
     private SessionScope? FindSessionScope(SqlSession sql, string text, bool withChildren)
     {
         // The session of that exact identifier comes first, whatever the number of sessions that start with it.
-        var matches = sql.Query(
+        var matches = sql.Documents is { } documents
+            ? DocumentSessionMatches(documents, text)
+            : sql.Query(
             $"SELECT session_id FROM {P}session WHERE session_id = @p0 OR session_id LIKE @p1 ESCAPE '\\' ORDER BY (session_id = @p0) DESC LIMIT 3",
             static reader => reader.GetString(0),
             text,
@@ -229,7 +248,9 @@ public sealed partial class StatisticsQueries
         }
 
         // UNION keeps a session once: parents that name each other in a circle end the walk instead of going round.
-        var tree = sql.Query(
+        var tree = sql.Documents is { } store
+            ? DocumentSessionTree(store, id)
+            : sql.Query(
             $"WITH RECURSIVE tree(id) AS (SELECT @p0 UNION SELECT s.session_id FROM {P}session s JOIN tree t ON s.parent_session_id = t.id) SELECT id FROM tree",
             static reader => reader.GetString(0),
             id);
@@ -289,6 +310,19 @@ public sealed partial class StatisticsQueries
     /// <summary>Everything a query learned about its request: the days, the buckets, the filters that were resolved.</summary>
     internal sealed class ResolvedQuery
     {
+        // A report can group the same quarter facts several ways. Reuse identical reads only
+        // inside this query and only for the same version-checked document session.
+        private readonly List<(StatisticsDocuments Session, string Table, ProfileFilter[] Filters, IReadOnlyList<StatisticsRow> Rows)> _reads = [];
+
+        internal IReadOnlyList<StatisticsRow> ReadRows(StatisticsDocuments documents, string table, params ProfileFilter[] filters)
+        {
+            foreach (var read in _reads)
+                if (read.Session == documents && read.Table == table && read.Filters.SequenceEqual(filters)) return read.Rows;
+            var rows = documents.Rows(table, filters);
+            _reads.Add((documents, table, filters, rows));
+            return rows;
+        }
+
         public required StatisticsRequest Request { get; init; }
 
         public required DateOnly Today { get; init; }
@@ -409,17 +443,20 @@ public sealed partial class StatisticsQueries
     /// Adds a family of facts up per bucket and per group over a period, with the filters of the query. It reads the roll-ups of the
     /// days, months or years when they can answer, and the quarter hours when the query needs the session, the hour, or a project.
     /// </summary>
-    internal List<AggRow> Aggregate(
+    private List<AggRow> Aggregate(
         SqlSession sql,
         ResolvedQuery query,
         BucketPlan plan,
         FactTable family,
-        string[] aggregates,
+        FactMeasure[] aggregates,
         string[] groups,
-        string? extraWhere = null,
+        FactCondition? extraWhere = null,
         IReadOnlyList<(string Group, IReadOnlyList<string> Keys)>? restrict = null,
         bool applyOrigin = true)
     {
+        if (sql.Documents is { } documents)
+            return AggregateDocuments(documents, query, plan, family, aggregates, groups, extraWhere, restrict, applyOrigin);
+
         var args = new List<object?>();
         string Arg(object? value)
         {
@@ -443,7 +480,7 @@ public sealed partial class StatisticsQueries
 
         foreach (var aggregate in aggregates)
         {
-            select.Append(", ").Append(aggregate);
+            select.Append(", ").Append(aggregate.Sql);
         }
 
         select.Append(" FROM ").Append(tableName).Append(" f");
@@ -462,7 +499,7 @@ public sealed partial class StatisticsQueries
 
         if (extraWhere is not null)
         {
-            select.Append(" AND ").Append(extraWhere);
+            select.Append(" AND ").Append(extraWhere.Sql);
         }
 
         if (restrict is not null)
@@ -486,7 +523,7 @@ public sealed partial class StatisticsQueries
             select.Append(", ").Append(expression);
         }
 
-        var isMax = aggregates.Select(static aggregate => aggregate.StartsWith("MAX(", StringComparison.Ordinal)).ToArray();
+        var isMax = aggregates.Select(static aggregate => aggregate.IsMaximum).ToArray();
         var merged = new Dictionary<string, AggRow>(StringComparer.Ordinal);
         foreach (var row in sql.Query(
                      select.ToString(),

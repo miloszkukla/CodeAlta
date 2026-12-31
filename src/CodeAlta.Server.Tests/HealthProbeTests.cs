@@ -1,6 +1,5 @@
 using System.Net;
 using CodeAlta.Server.Hosting;
-using CodeAlta.Server.Storage.Sqlite;
 
 namespace CodeAlta.Server.Tests;
 
@@ -40,7 +39,7 @@ public sealed class HealthProbeTests
     public async Task TheReadyProbeFailsWhenTheStoreIsGoneWhileTheLiveProbeStaysUp()
     {
         await using var server = await ServerFixture.StartAsync();
-        await ((SqliteCoordinatorStore)server.Server.Store).DisposeAsync();
+        await server.Server.Store.DisposeAsync();
 
         await AssertProbesAsync(server, HttpStatusCode.ServiceUnavailable, "live", "unavailable", "unavailable", liveStatus: HttpStatusCode.OK);
     }

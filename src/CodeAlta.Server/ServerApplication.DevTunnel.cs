@@ -50,6 +50,7 @@ public sealed partial class ServerApplication
         if (!options.TryResolve(_error, out var paths)) return ServerExitCodes.InvalidUsage;
         try
         {
+            using var storage = ProfileStorage.Open(paths!.DataRoot);
             var tunnel = Tunnel(paths!);
             if (action == "configure")
             {

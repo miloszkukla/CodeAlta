@@ -78,7 +78,7 @@ public sealed partial class SearchIndexStore
     public static readonly TimeSpan ActivityRetention = TimeSpan.FromDays(90);
 
     // The most rows a summary reads: 90 days of a busy profile.
-    private const int MaximumActivityRows = 500_000;
+    internal const int MaximumActivityRows = 500_000;
 
     /// <summary>Records a search, and forgets those older than <see cref="ActivityRetention"/>.</summary>
     /// <param name="entry">The search.</param>
@@ -88,6 +88,11 @@ public sealed partial class SearchIndexStore
     {
         ArgumentNullException.ThrowIfNull(entry);
         var kinds = entry.Kinds is null ? 0 : entry.Kinds.Aggregate(0, static (mask, kind) => mask | (1 << (int)kind));
+        if (_documents is { } index)
+        {
+            await Task.Run(() => index.RecordActivity(entry, kinds, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await WriteAsync(async (connection, token) =>
         {
             await using var command = connection.CreateCommand();
@@ -117,6 +122,8 @@ public sealed partial class SearchIndexStore
     /// <returns>The summary.</returns>
     public async ValueTask<SearchActivitySummary> GetActivityAsync(DateTimeOffset since, CancellationToken cancellationToken = default)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.ActivitySince(since), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync(Owner, async (connection, token) =>
         {
@@ -156,7 +163,7 @@ public sealed partial class SearchIndexStore
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private static double? Median(List<double> values)
+    internal static double? Median(List<double> values)
     {
         if (values.Count == 0) return null;
         values.Sort();

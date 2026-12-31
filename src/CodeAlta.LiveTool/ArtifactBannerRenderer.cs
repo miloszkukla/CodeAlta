@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Browser.Tools;
+using CodeAlta.Core.Storage;
 using SkiaSharp;
 
 namespace CodeAlta.LiveTool;
@@ -77,7 +78,7 @@ internal static class ArtifactBannerRenderer
         try
         {
             if (ArtifactContent.Resolve(folder, path, plain: false) is not { } file
-                || new FileInfo(file.FullPath).Length is <= 0 or > MaximumBannerBytes
+                || ProfileFile.Length(file.FullPath) is <= 0 or > MaximumBannerBytes
                 || ArtifactContent.Read(folder, file) is not { } bytes
                 || !IsValidImage(bytes, file.ContentType)) return null;
             return (bytes, file.ContentType);
@@ -160,7 +161,7 @@ internal static class ArtifactBannerRenderer
             targetPath = manifest.Entry ?? ArtifactContent.IndexDocument;
         }
 
-        if (ArtifactContent.Resolve(folder, targetPath, plain: false) is not { } resolved || !File.Exists(resolved.FullPath))
+        if (ArtifactContent.Resolve(folder, targetPath, plain: false) is not { } resolved || !ProfileFile.Exists(resolved.FullPath))
             throw new FileNotFoundException($"The artifact document `{targetPath}` does not exist.");
 
         if (!IsRenderableDocument(resolved.Path))
@@ -254,6 +255,7 @@ internal static class ArtifactBannerRenderer
 
     internal static bool CanWriteBanner(string folder)
     {
+        if (ProfileFile.IsRemote(folder)) return true;
         static bool Linked(FileSystemInfo entry) => entry.LinkTarget is not null || (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint));
         var card = new DirectoryInfo(Path.Combine(folder, "card"));
         return !Linked(new DirectoryInfo(folder)) && !Linked(card) && !Linked(new FileInfo(Path.Combine(card.FullName, "banner.jpg")));
@@ -264,6 +266,13 @@ internal static class ArtifactBannerRenderer
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanWriteBanner(folder)) throw new IOException("The banner path cannot be a symbolic link or junction.");
         var targetPath = ArtifactPath.Combine(folder, ArtifactService.AutoBannerPath);
+        if (ProfileFile.IsRemote(targetPath))
+        {
+            if (overwrite) await ProfileFile.WriteAllBytesAsync(targetPath, jpegBytes, cancellationToken).ConfigureAwait(false);
+            else if (!ProfileFile.TryCreate(targetPath, jpegBytes)) throw new IOException("An artifact banner already exists.");
+            return;
+        }
+
         var cardDirPath = Path.GetDirectoryName(targetPath)!;
         Directory.CreateDirectory(cardDirPath);
 
@@ -297,10 +306,10 @@ internal static class ArtifactBannerRenderer
     {
         var result = new List<BoardArtboardEntry>();
         var boardPath = Path.Combine(folder, "generated", "board.json");
-        if (!File.Exists(boardPath)) return result;
+        if (!ProfileFile.Exists(boardPath)) return result;
         try
         {
-            using var stream = File.OpenRead(boardPath);
+            using var stream = ProfileFile.Open(boardPath, FileMode.Open, FileAccess.Read);
             using var doc = JsonDocument.Parse(stream);
             if (doc.RootElement.ValueKind != JsonValueKind.Object
                 || !doc.RootElement.TryGetProperty("artboards", out var artboards)

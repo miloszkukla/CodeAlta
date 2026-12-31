@@ -8,7 +8,6 @@ using CodeAlta.Fleet.Update;
 using CodeAlta.Server.Hosting;
 using CodeAlta.Server.Services;
 using CodeAlta.Server.Storage;
-using CodeAlta.Server.Storage.Sqlite;
 
 namespace CodeAlta.Server.Tests;
 
@@ -120,7 +119,7 @@ public sealed class UpdateCampaignServerTests
             id = (await first.CreateCampaignAsync("4.0.2", notBefore: first.Clock.Now.AddHours(1))).Id;
 
         // The server stopped once it recorded its step as asked, before its self-update recorded the switch.
-        await using (var store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions { DatabasePath = new ServerPaths(root.Path).DatabasePath }))
+        await using (var store = IServerStore.Open(new CoordinatorStoreOptions { DatabasePath = new ServerPaths(root.Path).DatabasePath }))
         {
             await store.InitializeAsync();
             var campaign = await store.GetUpdateCampaignAsync(id) ?? throw new InvalidOperationException("No campaign.");

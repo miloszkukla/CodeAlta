@@ -239,14 +239,15 @@ public sealed class SearchService
         var strictCount = 0;
         if (request.Mode != SearchMode.Meaning || meaningState is not (SearchMeaningState.Ready or SearchMeaningState.Indexing))
         {
-            if (SearchText.BuildMatch(request.Query, any: false, request.PrefixLastTerm) is { } strict)
-                words.AddRange(await _store.SearchWordsAsync(strict, scope, strictCandidates, cancellationToken).ConfigureAwait(false));
+            words.AddRange(await _store.SearchWordsAsync(request.Query, scope, strictCandidates, cancellationToken,
+                prefixLastTerm: request.PrefixLastTerm).ConfigureAwait(false));
             strictCount = words.Count;
-            if (words.Count < limit && SearchText.Terms(request.Query).Count > 1
-                && SearchText.BuildMatch(request.Query, any: true, request.PrefixLastTerm, await CommonTermsAsync(request, cancellationToken).ConfigureAwait(false)) is { } relaxed)
+            if (words.Count < limit && SearchText.Terms(request.Query).Count > 1)
             {
                 var seen = words.Select(static candidate => candidate.ChunkId).ToHashSet();
-                foreach (var candidate in await _store.SearchWordsAsync(relaxed, scope, ranking.CandidatesPerList, cancellationToken).ConfigureAwait(false))
+                var common = await CommonTermsAsync(request, cancellationToken).ConfigureAwait(false);
+                foreach (var candidate in await _store.SearchWordsAsync(request.Query, scope, ranking.CandidatesPerList, cancellationToken,
+                    any: true, prefixLastTerm: request.PrefixLastTerm, leftOut: common).ConfigureAwait(false))
                 {
                     if (seen.Add(candidate.ChunkId)) words.Add(candidate);
                 }

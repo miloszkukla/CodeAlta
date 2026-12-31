@@ -1,5 +1,5 @@
 using CodeAlta.Fleet.Update;
-using CodeAlta.Storage;
+using CodeAlta.Server.Storage.Documents;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Server.Hosting;
@@ -39,7 +39,7 @@ public static class ServerBackups
 
     private static IReadOnlyList<ServerBackup> List(ServerPaths paths, UpdateState? state)
     {
-        var documents = DocumentDatabase.For(paths.DatabasePath);
+        var documents = CoordinatorDocuments.For(paths.DatabasePath);
         if (documents is null && !Directory.Exists(paths.BackupsRoot)) return [];
 
         string? Trial(string path)
@@ -54,7 +54,7 @@ public static class ServerBackups
 
         var copies = documents?.Copies(paths.BackupsRoot)
             ?? Directory.EnumerateFiles(paths.BackupsRoot, "*.sqlite3").OrderByDescending(File.GetLastWriteTimeUtc);
-        return [.. copies.Select(path => new ServerBackup(path, HoldsSecretInClear(path), Trial(path)))];
+        return [.. copies.Select(path => new ServerBackup(path, documents is null && HoldsSecretInClear(path), Trial(path)))];
     }
 
     /// <summary>Lists the backups that keep a secret of the server in clear.</summary>
@@ -99,7 +99,7 @@ public static class ServerBackups
                 continue;
             }
 
-            if (DocumentDatabase.For(paths.DatabasePath) is { } documents) documents.DeleteCopy(backup.Path);
+            if (CoordinatorDocuments.For(paths.DatabasePath) is { } documents) documents.DeleteCopy(backup.Path);
             else File.Delete(backup.Path);
             deleted.Add(backup.Path);
         }
@@ -113,10 +113,8 @@ public static class ServerBackups
     {
         try
         {
-            var documents = DocumentDatabase.For(path);
-            using var connection = documents?.Open(readOnly: true).Connection
-                ?? new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-            if (documents is null) connection.Open();
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+            connection.Open();
             return Count(connection, "SELECT COUNT(*) FROM sign_in_settings WHERE company_client_secret IS NOT NULL") > 0
                 || Count(connection, "SELECT COUNT(*) FROM telemetry_settings WHERE server_headers IS NOT NULL") > 0;
         }

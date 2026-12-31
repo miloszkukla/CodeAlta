@@ -1,4 +1,5 @@
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog;
@@ -38,6 +39,11 @@ public sealed class ExternalConversationHeaderStore : IAgentExternalConversation
     public async Task<IReadOnlyList<AgentExternalConversationHeaderRecord>?> ReadAsync(string provider, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+        if (_database.Documents is not null)
+        {
+            return await CatalogDocuments.TryAsync(() => Headers(provider).Read().Select(item => item.Value).ToArray(), cancellationToken)
+                .ConfigureAwait(false);
+        }
         return await RunAsync<IReadOnlyList<AgentExternalConversationHeaderRecord>?>(
                 () => _database.ReadAsync(Owner, (connection, token) => ReadRowsAsync(connection, provider, token), recoverDamagedFile: false, cancellationToken),
                 cancellationToken)
@@ -59,6 +65,28 @@ public sealed class ExternalConversationHeaderStore : IAgentExternalConversation
             return true;
         }
 
+        if (_database.Documents is not null)
+        {
+            return await CatalogDocuments.TryAsync(() =>
+            {
+                var headers = Headers(provider);
+                var edits = new Dictionary<string, AgentExternalConversationHeaderRecord?>(StringComparer.Ordinal);
+                foreach (var row in upserts) edits[row.Path] = row;
+                foreach (var path in removedPaths) edits[path] = null;
+                var paths = edits.Keys.ToArray();
+                var current = headers.Store.GetMany([.. paths.Select(headers.PathOf)]);
+                var changes = new List<ProfileChange>(paths.Length);
+                for (var index = 0; index < paths.Length; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var path = paths[index];
+                    if (edits[path] is { } row) changes.Add(headers.Put(path, row, current[index]?.Version ?? ""));
+                    else if (current[index] is { } old) changes.Add(new(old.Path, null, old.Version));
+                }
+                if (changes.Count > 0) headers.Store.Commit(changes);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
         return await RunAsync<bool?>(
                 () => _database.WriteAsync<bool?>(Owner, async (connection, token) =>
                 {
@@ -68,6 +96,9 @@ public sealed class ExternalConversationHeaderStore : IAgentExternalConversation
                 cancellationToken)
             .ConfigureAwait(false) ?? false;
     }
+
+    private CatalogDocuments<AgentExternalConversationHeaderRecord> Headers(string provider)
+        => new(_database, Owner, CatalogDocumentJsonContext.Default.AgentExternalConversationHeaderRecord, provider);
 
     // Runs an operation on the table, made first when it is missing; default when the database cannot be used now. A
     // damaged table, or one a newer build wrote, is made again empty and the operation runs once more.

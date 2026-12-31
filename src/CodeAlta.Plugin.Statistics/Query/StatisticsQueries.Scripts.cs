@@ -38,12 +38,12 @@ public sealed partial class StatisticsQueries
         }
 
         var single = BucketPlan.Single(query.Range, query.WeekStart, Days);
-        string[] measures = ["SUM(f.runs_started)", "SUM(f.runs_completed)", "SUM(f.runs_failed)", "SUM(f.runs_cancelled)", "SUM(f.runs_interrupted)", "SUM(f.calls)",
-            "SUM(f.sessions_started)", "SUM(f.duration_ms)", "SUM(f.wait_ms)", "SUM(f.steps)", "SUM(f.steps_failed)"];
+        FactMeasure[] measures = [SumOf("runs_started"), SumOf("runs_completed"), SumOf("runs_failed"), SumOf("runs_cancelled"), SumOf("runs_interrupted"), SumOf("calls"),
+            SumOf("sessions_started"), SumOf("duration_ms"), SumOf("wait_ms"), SumOf("steps"), SumOf("steps_failed")];
         var byScript = Aggregate(sql, query, single, FactTables.Scripts, measures, ["script"]);
         double Sum(IEnumerable<AggRow> rows, int index) => rows.Sum(row => row.Values[index]);
         var ended = Sum(byScript, 1) + Sum(byScript, 2) + Sum(byScript, 3) + Sum(byScript, 4);
-        var toolCalls = Aggregate(sql, query, single, FactTables.Tools, ["SUM(f.script_calls)"], []).Sum(static row => row.Values[0]);
+        var toolCalls = Aggregate(sql, query, single, FactTables.Tools, [SumOf("script_calls")], []).Sum(static row => row.Values[0]);
         var (tokens, costs) = ScriptSessionUsage(sql, query);
 
         var totals = new ScriptTotals(
@@ -72,7 +72,7 @@ public sealed partial class StatisticsQueries
         var sparks = new Dictionary<string, double[]>(StringComparer.Ordinal);
         if (top.Count > 0)
         {
-            foreach (var row in Aggregate(sql, query, query.Plan, FactTables.Scripts, ["SUM(f.runs_started)"], ["script"], restrict: [("script", [.. top.Select(static item => item.Script)])]))
+            foreach (var row in Aggregate(sql, query, query.Plan, FactTables.Scripts, [SumOf("runs_started")], ["script"], restrict: [("script", [.. top.Select(static item => item.Script)])]))
             {
                 if (!sparks.TryGetValue(row.Keys[0], out var spark))
                 {
@@ -111,7 +111,7 @@ public sealed partial class StatisticsQueries
     {
         var tokens = new Dictionary<string, double>(StringComparer.Ordinal);
         var costs = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
-        foreach (var (family, value, unit) in new[] { (FactTables.Usage, "SUM(f.input_tokens + f.output_tokens)", (string?)null), (FactTables.Cost, "SUM(f.total_micro)", "f.unit") })
+        foreach (var (family, value, unit) in new[] { (FactTables.Usage, SumOf("input_tokens", "output_tokens"), (string?)null), (FactTables.Cost, SumOf("total_micro"), "f.unit") })
         {
             var args = new List<object?>();
             string Arg(object? item)
@@ -121,7 +121,7 @@ public sealed partial class StatisticsQueries
             }
 
             var (lower, upper) = Days.QuarterRangeOfDays(LocalDays.ToDay(query.Range.From), LocalDays.ToDay(query.Range.To));
-            var select = new StringBuilder($"SELECT r.script, {unit ?? "''"}, {value} FROM {family.TableName(P, RollupLevel.Quarter)} f JOIN {P}session s ON s.session_id = f.session_id ")
+            var select = new StringBuilder($"SELECT r.script, {unit ?? "''"}, {value.Sql} FROM {family.TableName(P, RollupLevel.Quarter)} f JOIN {P}session s ON s.session_id = f.session_id ")
                 .Append($"JOIN {P}script_run r ON r.session_id = s.parent_session_id AND r.run_id = s.script_run_id WHERE f.q >= {Arg((long)lower)} AND f.q < {Arg((long)upper)}");
             AppendFilters(select, query, family, Arg, applyOrigin: false);
             if (query.SessionIds is { } scope)
@@ -130,7 +130,9 @@ public sealed partial class StatisticsQueries
             }
 
             select.Append(unit is null ? " GROUP BY r.script" : " GROUP BY r.script, f.unit");
-            foreach (var (script, costUnit, amount) in sql.Query(select.ToString(), static reader => (reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? 0 : reader.GetDouble(2)), [.. args]))
+            foreach (var (script, costUnit, amount) in sql.Documents is { } documents
+                ? DocumentScriptUsage(documents, query, family, value)
+                : sql.Query(select.ToString(), static reader => (reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? 0 : reader.GetDouble(2)), [.. args]))
             {
                 if (unit is null)
                 {
@@ -194,6 +196,9 @@ public sealed partial class StatisticsQueries
     {
         var args = new List<object?>();
         var where = ScriptRunWhere(query, args);
+        if (sql.Documents is { } documents)
+            return DocumentRuns(documents, query, query.Range, scripts: true).GroupBy(row => row.Text("script"))
+                .ToDictionary(group => group.Key, group => Instant(group.Max(row => row.Number("start_ms"))), StringComparer.Ordinal);
         return sql.Query($"SELECT r.script, MAX(r.start_ms) FROM {P}script_run r{ScriptRunJoin(query)}{where} GROUP BY r.script",
                 static reader => (reader.GetString(0), Instant(reader.GetInt64(1))), [.. args])
             .ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.Ordinal);
@@ -203,6 +208,12 @@ public sealed partial class StatisticsQueries
     {
         var args = new List<object?>();
         var where = ScriptRunWhere(query, args);
+        if (sql.Documents is { } documents)
+            return [.. DocumentRuns(documents, query, query.Range, scripts: true).OrderByDescending(row => row.Number("start_ms"))
+                .ThenBy(row => row.Text("run_id"), StringComparer.Ordinal).Take(RecentScriptRuns)
+                .Select(row => new ScriptRunSample(row.Text("session_id"), row.Text("run_id"), row.Text("script"), row["title"] as string,
+                    row.Text("status"), row["error"] as string, row.Text("origin"), Instant(row.Number("start_ms")), row["duration_ms"] as long?,
+                    row.Number("calls"), row.Number("steps"), row.Number("sessions"), row.Text("model")))];
         return sql.Query(
             $"SELECT r.session_id, r.run_id, r.script, r.title, r.status, r.error, r.origin, r.start_ms, r.duration_ms, r.calls, r.steps, r.sessions, r.model FROM {P}script_run r{ScriptRunJoin(query)}{where} "
             + $"ORDER BY r.start_ms DESC, r.run_id LIMIT {RecentScriptRuns.ToString(CultureInfo.InvariantCulture)}",
@@ -228,9 +239,12 @@ public sealed partial class StatisticsQueries
     {
         var args = new List<object?>();
         var where = RunWhere(query, query.Range, args);
-        var turns = sql.Query($"SELECT r.provider, r.model, COUNT(*), SUM(CASE WHEN r.exec_calls > 0 THEN 1 ELSE 0 END) FROM {P}run r{RunJoin(query)}{where} GROUP BY r.provider, r.model",
+        var turns = sql.Documents is { } documents
+            ? DocumentRuns(documents, query, query.Range).GroupBy(row => (Provider: row.Text("provider"), Model: row.Text("model")))
+                .Select(group => (group.Key.Provider, group.Key.Model, Turns: group.LongCount(), WithScript: group.LongCount(row => row.Number("exec_calls") > 0))).ToList()
+            : sql.Query($"SELECT r.provider, r.model, COUNT(*), SUM(CASE WHEN r.exec_calls > 0 THEN 1 ELSE 0 END) FROM {P}run r{RunJoin(query)}{where} GROUP BY r.provider, r.model",
             static reader => (Provider: reader.GetString(0), Model: reader.GetString(1), Turns: reader.GetInt64(2), WithScript: reader.GetInt64(3)), [.. args]);
-        var scripts = Aggregate(sql, query, single, FactTables.Scripts, ["SUM(f.runs_started)", "SUM(f.calls)", "SUM(f.runs_completed + f.runs_failed + f.runs_cancelled + f.runs_interrupted)"], ["provider", "model"])
+        var scripts = Aggregate(sql, query, single, FactTables.Scripts, [SumOf("runs_started"), SumOf("calls"), SumOf("runs_completed", "runs_failed", "runs_cancelled", "runs_interrupted")], ["provider", "model"])
             .GroupBy(static row => (row.Keys[0], row.Keys[1]))
             .ToDictionary(static group => group.Key, static group => (Runs: group.Sum(static row => row.Values[0]), Calls: group.Sum(static row => row.Values[1]), Ended: group.Sum(static row => row.Values[2])));
         var keys = turns.Select(static row => (row.Provider, row.Model)).Concat(scripts.Keys).Distinct();
@@ -251,6 +265,11 @@ public sealed partial class StatisticsQueries
     {
         var args = new List<object?>();
         var where = RunWhere(query, query.Range, args);
+        if (sql.Documents is { } documents)
+            return [.. DocumentRuns(documents, query, query.Range).GroupBy(row => row.Number("exec_calls") > 0).OrderByDescending(group => group.Key)
+                .Select(group => new ScriptTurnsRow(group.Key, group.LongCount(), group.Average(row => row.Number("tool_calls")),
+                    group.Average(row => row.Number("requests")), group.Average(row => row.Number("input_tokens") + row.Number("output_tokens")),
+                    group.Average(RunDuration)))];
         return sql.Query(
             $"SELECT CASE WHEN r.exec_calls > 0 THEN 1 ELSE 0 END, COUNT(*), SUM(r.tool_calls), SUM(r.requests), SUM(r.input_tokens + r.output_tokens), SUM(MAX(0, r.end_ms - r.start_ms - r.skipped_ms)) "
             + $"FROM {P}run r{RunJoin(query)}{where} GROUP BY 1 ORDER BY 1 DESC",

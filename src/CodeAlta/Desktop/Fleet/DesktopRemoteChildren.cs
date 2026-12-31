@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
@@ -780,7 +781,7 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
     // Written beside, then moved over: a reader never sees half a file.
     private static void Write(string path, byte[] bytes)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         SafeFile.WriteAllBytes(path, bytes);
     }
 
@@ -788,7 +789,7 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
     {
         try
         {
-            return File.Exists(path) ? JsonSerializer.Deserialize(File.ReadAllBytes(path), type) ?? [] : [];
+            return ProfileFile.Exists(path) ? JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), type) ?? [] : [];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {

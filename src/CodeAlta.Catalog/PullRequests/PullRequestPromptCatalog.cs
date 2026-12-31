@@ -168,7 +168,7 @@ public sealed class PullRequestPromptCatalog
             try
             {
                 // A link could show any file of whoever opens the project.
-                if (new FileInfo(file).LinkTarget is not null || ProfileFile.Length(file) > MaximumContent * 4) continue;
+                if ((!ProfileFile.IsRemote(file) && new FileInfo(file).LinkTarget is not null) || ProfileFile.Length(file) > MaximumContent * 4) continue;
                 prompts.Add(Parse(id, ProfileFile.ReadAllText(file), source, file));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

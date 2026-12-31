@@ -10,6 +10,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Core.Storage;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
@@ -755,7 +756,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 return UsageError(context, "usage.invalidFile", "The file must be a path inside the project folder.", "alta editor open");
             }
 
-            if (!File.Exists(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))))
+            if (!ProfileFile.Exists(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))))
             {
                 return NotFound(context, "file.notFound", $"File '{path}' was not found in the project folder.");
             }
@@ -2504,7 +2505,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         var subProjects = projects.Where(candidate => candidate.ParentId == project.Id).OrderBy(static candidate => candidate.SubPath, StringComparer.Ordinal).ToArray();
-        if (subProjects.Length > 0 || File.Exists(ProjectManifest.PathOf(project.ProjectPath)))
+        if (subProjects.Length > 0 || ProfileFile.Exists(ProjectManifest.PathOf(project.ProjectPath)))
         {
             record["manifestPath"] = ProjectManifest.PathOf(project.ProjectPath);
             record["subProjects"] = subProjects.Take(500).Select(static sub => new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -5382,7 +5383,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             scope = options.Scope,
             source = options.Scope,
             path,
-            exists = File.Exists(path),
+            exists = ProfileFile.Exists(path),
             updated,
         });
         return AltaExitCodes.Success;
@@ -7170,7 +7171,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     {
         try
         {
-            var text = File.ReadAllText(path);
+            var text = ProfileFile.ReadAllText(path);
             var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
             if (!normalized.StartsWith("---\n", StringComparison.Ordinal))
             {

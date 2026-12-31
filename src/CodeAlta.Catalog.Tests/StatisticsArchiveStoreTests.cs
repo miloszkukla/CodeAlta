@@ -9,7 +9,7 @@ namespace CodeAlta.Catalog.Tests;
 public sealed class StatisticsArchiveStoreTests
 {
     [TestMethod]
-    public async Task DocumentArchive_VerifiesRetainedGenerationsAndRejectsMissingRows()
+    public async Task DocumentArchive_VerifiesRetainedGenerationsAndRejectsMissingDocuments()
     {
         using var fixture = new Fixture();
         var documents = new InMemoryProfileDocuments();
@@ -19,7 +19,7 @@ public sealed class StatisticsArchiveStoreTests
         Assert.AreNotEqual(first.Generation, latest.Generation);
         var archive = new StatisticsArchiveStore(fixture.Root);
         Assert.AreEqual(latest.Generation, (await archive.ReadAsync()).Single().Generation);
-        var rows = documents.List(Path.Combine(archive.DatabasePath, "rows", "t_archive") + Path.DirectorySeparatorChar);
+        var rows = documents.List(Path.Combine(archive.DatabasePath, "generations") + Path.DirectorySeparatorChar);
         Assert.HasCount(2, rows);
         documents.Commit([new ProfileChange(rows[0].Path, null, rows[0].Version)]);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await archive.ReadAsync());

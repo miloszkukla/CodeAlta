@@ -22,6 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\TestSupport\InMemoryProfileDocuments.cs" Link="TestSupport\InMemoryProfileDocuments.cs" />
     <!-- Resolves the temporary directory of the test process, which macOS places below a symbolic link. -->
     <Compile Include="..\CodeAlta.Tests\LinkFreeTempDirectory.cs" Link="LinkFreeTempDirectory.cs" />
   </ItemGroup>

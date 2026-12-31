@@ -6,8 +6,8 @@ using CodeAlta.Fleet.Update;
 using CodeAlta.Fleet.Update.Service;
 using CodeAlta.Server.Api;
 using CodeAlta.Server.Hosting;
-using CodeAlta.Server.Storage.Sqlite;
-using CodeAlta.Storage;
+using CodeAlta.Server.Storage;
+using CodeAlta.Server.Storage.Documents;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using XenoAtom.CommandLine;
@@ -111,7 +111,7 @@ public sealed partial class ServerApplication
         {
             return await CreateApp().RunAsync(args, new CommandRunConfig { Out = _output, Error = _error }).ConfigureAwait(false);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or InvalidDataException)
         {
             await _error.WriteLineAsync($"altaserver: {exception.Message}").ConfigureAwait(false);
             return ServerExitCodes.Failure;
@@ -779,6 +779,7 @@ public sealed partial class ServerApplication
         {
             try
             {
+                using var storage = ProfileStorage.Open(tunnelPaths.DataRoot);
                 var tunnel = Tunnel(tunnelPaths);
                 if (plan.Spec.Scope == ServiceScope.System)
                 {
@@ -820,6 +821,7 @@ public sealed partial class ServerApplication
         if (manager is null || plan is null) return failure;
         options.TryResolve(_error, out var tunnelPaths);
         if (options.DataRoot is null) tunnelPaths = new ServerPaths(Path.Combine(plan.Spec.WorkingDirectory, ".altaserver"));
+        using var storage = ProfileStorage.Open(tunnelPaths!.DataRoot);
         var tunnel = Tunnel(tunnelPaths!);
         var tunnelPlan = tunnel.Read() is not null
             ? manager.Plan(TunnelServiceRequest(ServiceRequestOf(options, tunnelPaths!, plan.Spec.Scope, (ServiceExecutable ?? LocateExecutable)()!), tunnelPaths!)) : null;
@@ -994,9 +996,9 @@ public sealed partial class ServerApplication
     {
         if (!options.TryResolve(_error, out var paths)) return ServerExitCodes.InvalidUsage;
         using var profileStorage = ProfileStorage.Open(paths!.DataRoot);
-        if (DocumentDatabase.For(paths.DatabasePath)?.Exists ?? File.Exists(paths.DatabasePath))
+        if (CoordinatorDocuments.For(paths.DatabasePath)?.Exists ?? File.Exists(paths.DatabasePath))
         {
-            await using var store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions { DatabasePath = paths.DatabasePath, ReadOnly = true });
+            await using var store = IServerStore.Open(new CoordinatorStoreOptions { DatabasePath = paths.DatabasePath, ReadOnly = true });
             await store.InitializeAsync().ConfigureAwait(false);
             if (await store.GetSchemaVersionAsync().ConfigureAwait(false) > 0 && await store.GetOrganizationAsync().ConfigureAwait(false) is not null)
             {

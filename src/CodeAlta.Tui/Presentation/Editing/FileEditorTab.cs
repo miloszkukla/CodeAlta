@@ -3,6 +3,7 @@ using CodeAlta.Tui.Models;
 using CodeAlta.Tui.Presentation.Prompting;
 using CodeAlta.Tui.Presentation.Styling;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Tui.Views;
 using XenoAtom.Terminal;
 using XenoAtom.Terminal.UI;
@@ -405,8 +406,9 @@ internal sealed partial class FileEditorTab : IAsyncDisposable
     {
         try
         {
-            var exists = File.Exists(FullPath);
-            var lastWriteTimeUtc = exists ? File.GetLastWriteTimeUtc(FullPath) : (DateTimeOffset?)null;
+            var file = ProfileFile.Stat(FullPath);
+            var exists = file is not null;
+            DateTimeOffset? lastWriteTimeUtc = file?.LastWriteTimeUtc;
             _sessionState.RefreshExternalState(exists, lastWriteTimeUtc);
             if (_conflictingRevision is not null)
             {

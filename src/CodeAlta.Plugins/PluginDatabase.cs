@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
@@ -56,10 +57,21 @@ public sealed class PluginDatabase : IPluginDatabase
         _lifetime = lifetime;
         Owner = GetOwner(pluginRuntimeKey);
         TablePrefix = CreateTablePrefix(pluginRuntimeKey);
+        if (database.Documents is { } documents)
+        {
+            DocumentRoot = Path.Combine(database.DatabasePath, "plugins", TablePrefix);
+            Documents = new PluginDocuments(documents, DocumentRoot, lifetime);
+        }
     }
 
     /// <inheritdoc />
     public bool HasDatabase => true;
+
+    /// <inheritdoc />
+    public IProfileDocuments? Documents { get; }
+
+    /// <inheritdoc />
+    public string? DocumentRoot { get; }
 
     /// <inheritdoc />
     public string TablePrefix { get; }

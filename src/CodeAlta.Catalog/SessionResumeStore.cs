@@ -31,6 +31,7 @@ public sealed class SessionResumeStore
     private const string Table = "session_resume";
 
     private readonly IApplicationDatabase _database;
+    private readonly CatalogDocuments<SessionResumeRecord>? _documents;
     private readonly SemaphoreSlim _schemaGate = new(initialCount: 1, maxCount: 1);
     // The generation of the file whose table is known to exist; -1 when it has to be made or checked.
     private int _schemaGeneration = -1;
@@ -42,13 +43,17 @@ public sealed class SessionResumeStore
     {
         ArgumentNullException.ThrowIfNull(database);
         _database = database;
+        if (database.Documents is not null)
+            _documents = new(database, Owner, CatalogDocumentJsonContext.Default.SessionResumeRecord);
     }
 
     /// <summary>Reads every resume that waits. A row that does not read as a resume is left out.</summary>
     /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>The resumes; none when the database cannot be used now.</returns>
     public async Task<IReadOnlyList<SessionResumeRecord>> ReadAllAsync(CancellationToken cancellationToken = default)
-        => await RunAsync<IReadOnlyList<SessionResumeRecord>>(() => _database.ReadAsync(Owner, static async (connection, token) =>
+        => _documents is { } resumes
+            ? await CatalogDocuments.TryAsync(() => resumes.Read().Select(item => item.Value).ToArray(), cancellationToken).ConfigureAwait(false) ?? []
+            : await RunAsync<IReadOnlyList<SessionResumeRecord>>(() => _database.ReadAsync(Owner, static async (connection, token) =>
         {
             var rows = new List<SessionResumeRecord>();
             await using var command = connection.CreateCommand();
@@ -71,6 +76,15 @@ public sealed class SessionResumeStore
     public async Task<bool> SaveAsync(SessionResumeRecord record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        if (_documents is { } resumes)
+        {
+            return await CatalogDocuments.TryAsync(() =>
+            {
+                var current = resumes.Store.Stat(resumes.PathOf(record.SessionId));
+                resumes.Store.Commit([resumes.Put(record.SessionId, record with { ResumeAt = record.ResumeAt.ToUniversalTime() }, current?.Version ?? "")]);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
         return await RunAsync<bool?>(async () =>
         {
             await _database.WriteAsync(Owner, async (connection, token) =>
@@ -110,6 +124,15 @@ public sealed class SessionResumeStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(resumeId);
+        if (_documents is { } resumes)
+        {
+            return await CatalogDocuments.TryAsync(() =>
+            {
+                if (resumes.Get(sessionId) is { } item && item.Value.ResumeId == resumeId)
+                    resumes.Store.Commit([new(item.Path, null, item.Version)]);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
         return await RunAsync<bool?>(async () =>
         {
             await _database.WriteAsync(Owner, async (connection, token) =>

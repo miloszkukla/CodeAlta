@@ -8,6 +8,27 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class PluginDatabaseTests
 {
     [TestMethod]
+    public async Task DocumentNamespaces_ProtectBothReadsAndBatchesUntilPluginStops()
+    {
+        using var temp = new TestTempDirectory();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        using var lifetime = new CancellationTokenSource();
+        var first = new PluginDatabase(application.Database, "builtin:first", lifetime.Token);
+        var second = new PluginDatabase(application.Database, "builtin:second");
+        var store = first.Documents!;
+        var own = Path.Combine(first.DocumentRoot!, "records", "one");
+        var other = Path.Combine(second.DocumentRoot!, "records", "one");
+        Assert.ThrowsExactly<ArgumentException>(() => store.Commit([new(own, [1]), new(other, [2])]));
+        Assert.IsNull(store.Get(own));
+        Assert.ThrowsExactly<ArgumentException>(() => store.List(Path.Combine(first.DocumentRoot!, "..", "second_")));
+        Assert.ThrowsExactly<ArgumentException>(() => store.GetMany([own, other]));
+        store.Commit([new(own, [1])]);
+        Assert.IsNotNull(store.Get(own));
+        lifetime.Cancel();
+        Assert.ThrowsExactly<OperationCanceledException>(() => store.Get(own));
+    }
+
+    [TestMethod]
     public void TablePrefix_OfABuiltInPlugin_IsItsIdAndAnUnderscore()
     {
         Assert.AreEqual("statistics_", PluginDatabase.CreateTablePrefix("builtin:statistics"));

@@ -2,7 +2,7 @@ using System.Globalization;
 using CodeAlta.Core.IO;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Update;
-using CodeAlta.Storage;
+using CodeAlta.Server.Storage.Documents;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Server.Hosting;
@@ -255,7 +255,7 @@ internal sealed class ServerUpdates : IAsyncDisposable
     /// <returns>The path of the new backup.</returns>
     internal static string BackupPath(ServerPaths paths, UpdateVersion target, DateTimeOffset now)
     {
-        var documents = DocumentDatabase.For(paths.DatabasePath);
+        var documents = CoordinatorDocuments.For(paths.DatabasePath);
         if (documents is null) Directory.CreateDirectory(paths.BackupsRoot);
         const int Kept = 5;
         var backups = documents is null
@@ -271,7 +271,8 @@ internal sealed class ServerUpdates : IAsyncDisposable
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
 
-        return Path.Combine(paths.BackupsRoot, $"before-{target}-{ServerVersion.Current}-{now.UtcDateTime.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.sqlite3");
+        var extension = documents is null ? "sqlite3" : "documents";
+        return Path.Combine(paths.BackupsRoot, $"before-{target}-{ServerVersion.Current}-{now.UtcDateTime.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.{extension}");
     }
 
     /// <summary>
@@ -284,7 +285,7 @@ internal sealed class ServerUpdates : IAsyncDisposable
     /// <exception cref="UpdateException">The database could not be copied.</exception>
     internal static string? BackupStopped(ServerPaths paths, UpdateVersion target)
     {
-        if (DocumentDatabase.For(paths.DatabasePath) is { } documents)
+        if (CoordinatorDocuments.For(paths.DatabasePath) is { } documents)
         {
             try
             {
@@ -293,7 +294,7 @@ internal sealed class ServerUpdates : IAsyncDisposable
                 documents.CopyTo(copy);
                 return copy;
             }
-            catch (Exception exception) when (exception is IOException or SqliteException or InvalidDataException)
+            catch (Exception exception) when (exception is IOException or InvalidDataException)
             {
                 throw new UpdateException(UpdateErrorCodes.BackupFailed, "Could not back up the coordinator documents.", exception);
             }
@@ -329,7 +330,7 @@ internal sealed class ServerUpdates : IAsyncDisposable
     /// <exception cref="IOException">The backup is missing, or the database cannot be replaced.</exception>
     internal static void RestoreBackup(ServerPaths paths, string backup)
     {
-        if (DocumentDatabase.For(paths.DatabasePath) is { } documents)
+        if (CoordinatorDocuments.For(paths.DatabasePath) is { } documents)
         {
             documents.RestoreFrom(backup);
             return;

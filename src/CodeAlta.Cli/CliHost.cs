@@ -447,7 +447,7 @@ internal sealed class CliHost : IAsyncDisposable
             ShowsApps = false,
             LoadsSkills = request.ListsSkills,
             // Without overlays and without a file, there is no policy (the store would give the template of a new file).
-            GlobalConfigContent = () => overlaid || File.Exists(catalog.ConfigPath) ? store.LoadGlobalConfigContent() : null,
+            GlobalConfigContent = () => overlaid || ProfileFile.Exists(catalog.ConfigPath) ? store.LoadGlobalConfigContent() : null,
             ReadOnlyConfiguration = true,
             CodeAltaRoot = globalRoot,
             // The global root of the other modes is <home>/.alta.

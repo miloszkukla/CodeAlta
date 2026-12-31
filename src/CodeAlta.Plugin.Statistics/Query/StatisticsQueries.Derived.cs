@@ -67,13 +67,17 @@ public sealed partial class StatisticsQueries
         // A run with a record far from the others (more than seven days: a damaged line, a clock that was wrong) keeps its first
         // and its last time, and how much of the time between them is not its own, but not where: it cannot be placed, so it is
         // left out and the result says so.
-        if (sql.ScalarLong($"SELECT COUNT(*) FROM {P}run r{join}{where} AND r.skipped_ms > 0", [.. args]) > 0 && !query.Notes.Contains(RunsLeftOutNote))
+        var native = sql.Documents is { } documents ? DocumentRuns(documents, query, plan.Range, overlapping: true) : null;
+        if ((native?.Any(row => row.Number("skipped_ms") > 0) ?? sql.ScalarLong($"SELECT COUNT(*) FROM {P}run r{join}{where} AND r.skipped_ms > 0", [.. args]) > 0) && !query.Notes.Contains(RunsLeftOutNote))
         {
             query.Notes.Add(RunsLeftOutNote);
         }
 
         var moments = new List<(long At, int Change, string Session)>();
-        foreach (var (session, start, end) in sql.Query(
+        foreach (var (session, start, end) in native is not null
+            ? native.Where(row => row.Number("skipped_ms") == 0)
+                .Select(row => (row.Text("session_id"), row.Number("start_ms"), row.Number("end_ms"))).ToList()
+            : sql.Query(
                      $"SELECT r.session_id, r.start_ms, r.end_ms FROM {P}run r{join}{where} AND r.skipped_ms = 0",
                      static reader => (reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2)),
                      [.. args]))
@@ -136,7 +140,7 @@ public sealed partial class StatisticsQueries
     private SeriesResult BuildContextFill(SqlSession sql, ResolvedQuery query, string? group, int limit)
     {
         var column = group is null ? null : GroupColumn(FactTables.Usage, group);
-        string[] aggregates = ["SUM(f.context_fill_ppm_sum)", "SUM(f.context_samples)"];
+        FactMeasure[] aggregates = [SumOf("context_fill_ppm_sum"), SumOf("context_samples")];
         var groups = column is null ? [] : new[] { column };
         var rows = Aggregate(sql, query, query.Plan, FactTables.Usage, aggregates, groups);
         var compared = query.ComparePlan is { } plan ? Aggregate(sql, query, plan, FactTables.Usage, aggregates, groups) : null;
@@ -265,7 +269,9 @@ public sealed partial class StatisticsQueries
         }
 
         var parents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (id, parent) in sql.Query($"SELECT session_id, COALESCE(parent_session_id, '') FROM {P}session", static reader => (reader.GetString(0), reader.GetString(1))))
+        var sessions = sql.Documents is { } documents ? query.ReadRows(documents, "session") : null;
+        foreach (var (id, parent) in sessions?.Select(row => (row.Text("session_id"), row.Text("parent_session_id"))).ToList()
+            ?? sql.Query($"SELECT session_id, COALESCE(parent_session_id, '') FROM {P}session", static reader => (reader.GetString(0), reader.GetString(1))))
         {
             parents[id] = parent;
         }
@@ -289,7 +295,10 @@ public sealed partial class StatisticsQueries
         var counts = new SortedDictionary<int, long>();
         var unknown = false;
         var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var session in sql.Query(builder.ToString(), static reader => reader.GetString(0), [.. args]))
+        foreach (var session in sessions?.Where(row => row.Text("parent_session_id").Length > 0
+            && row.Number("first_ms") >= lower * QuarterHour.Milliseconds && row.Number("first_ms") < upper * QuarterHour.Milliseconds
+            && InScope(query, row.Text("session_id"), row)).Select(row => row.Text("session_id")).ToList()
+            ?? sql.Query(builder.ToString(), static reader => reader.GetString(0), [.. args]))
         {
             // The parents are followed to a session that has none. A parent the statistics do not know (it was never read, or its
             // numbers were forgotten) is the top of what is known, and so is a parent that was already met (journals that name each

@@ -1,6 +1,7 @@
 using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Journal;
 using CodeAlta.Plugins.Abstractions;
@@ -45,6 +46,7 @@ internal sealed partial class StatisticsStore
 
     private const string DataUpdatedKey = "data.updated_ms";
     private readonly IPluginDatabase _database;
+    private readonly SemaphoreSlim _documentWriter = new(1, 1);
 
     /// <summary>Initializes the store over the database of the plugin.</summary>
     /// <param name="database">The database service the host gives the plugin.</param>
@@ -90,6 +92,24 @@ internal sealed partial class StatisticsStore
     // The engine restores the saved sessions itself once it knows which journals are present: a second pass here would only
     // read the archive again.
     internal async ValueTask InitializeAsync(bool restoreArchives, CancellationToken cancellationToken)
+    {
+        if (_database.Documents is null)
+            await MigrateSqliteAsync(cancellationToken).ConfigureAwait(false);
+
+        var version = await GetMetaAsync(RollupVersionKey, cancellationToken).ConfigureAwait(false);
+        var zone = await GetMetaAsync(RollupTimeZoneKey, cancellationToken).ConfigureAwait(false);
+        if (version != RollupVersion.ToString(CultureInfo.InvariantCulture) || zone != Days.TimeZone.Id)
+        {
+            await RebuildRollupsAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (restoreArchives)
+        {
+            await RestoreArchivesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask MigrateSqliteAsync(CancellationToken cancellationToken)
     {
         await _database.MigrateAsync(SchemaVersion, (connection, from, to, token) =>
         {
@@ -192,18 +212,6 @@ internal sealed partial class StatisticsStore
 
             return ValueTask.CompletedTask;
         }, cancellationToken).ConfigureAwait(false);
-
-        var version = await GetMetaAsync(RollupVersionKey, cancellationToken).ConfigureAwait(false);
-        var zone = await GetMetaAsync(RollupTimeZoneKey, cancellationToken).ConfigureAwait(false);
-        if (version != RollupVersion.ToString(CultureInfo.InvariantCulture) || zone != Days.TimeZone.Id)
-        {
-            await RebuildRollupsAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        if (restoreArchives)
-        {
-            await RestoreArchivesAsync(cancellationToken).ConfigureAwait(false);
-        }
     }
 
     /// <summary>Gets a value of the <c>meta</c> table.</summary>
@@ -211,14 +219,18 @@ internal sealed partial class StatisticsStore
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The value; null when there is none.</returns>
     public ValueTask<string?> GetMetaAsync(string key, CancellationToken cancellationToken = default)
-        => ReadAsync(sql => sql.Scalar($"SELECT value FROM {Table("meta")} WHERE key = @p0", key) as string, cancellationToken);
+        => ReadAsync(sql => sql.Documents is { } docs
+                ? docs.Get("meta", key)?.Text("value")
+                : sql.Scalar($"SELECT value FROM {Table("meta")} WHERE key = @p0", key) as string, cancellationToken);
 
     /// <summary>Gets every value of the <c>meta</c> table.</summary>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The values by key.</returns>
     public ValueTask<IReadOnlyDictionary<string, string>> GetAllMetaAsync(CancellationToken cancellationToken = default)
         => ReadAsync<IReadOnlyDictionary<string, string>>(
-            sql => sql.Query($"SELECT key, value FROM {Table("meta")}", static reader => (reader.GetString(0), reader.GetString(1))).ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.Ordinal),
+            sql => sql.Documents is { } docs
+                ? docs.Rows("meta").ToDictionary(r => r.Text("key"), r => r.Text("value"), StringComparer.Ordinal)
+                : sql.Query($"SELECT key, value FROM {Table("meta")}", static reader => (reader.GetString(0), reader.GetString(1))).ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.Ordinal),
             cancellationToken);
 
     /// <summary>Sets values of the <c>meta</c> table; a null value removes the key.</summary>
@@ -238,7 +250,10 @@ internal sealed partial class StatisticsStore
     /// <returns>The sessions, in the order of their identifiers.</returns>
     internal ValueTask<IReadOnlyList<string>> ListSessionsWithoutFolderAsync(string after, int limit, CancellationToken cancellationToken = default)
         => ReadAsync<IReadOnlyList<string>>(
-            sql => sql.Query($"SELECT session_id FROM {Table("session")} WHERE folder_key IS NULL AND session_id > @p0 ORDER BY session_id LIMIT @p1", static reader => reader.GetString(0), after, (long)limit),
+            sql => sql.Documents is { } docs
+                ? docs.Rows("session").Where(r => r["folder_key"] is null)
+                .Select(r => r.Text("session_id")).Where(id => string.CompareOrdinal(id, after) > 0).Order(StringComparer.Ordinal).Take(limit).ToArray()
+                : sql.Query($"SELECT session_id FROM {Table("session")} WHERE folder_key IS NULL AND session_id > @p0 ORDER BY session_id LIMIT @p1", static reader => reader.GetString(0), after, (long)limit),
             cancellationToken);
 
     /// <summary>Gives sessions the keys of their folders, where they have none yet, and saves how far the backfill went, in one transaction.</summary>
@@ -252,6 +267,15 @@ internal sealed partial class StatisticsStore
             {
                 foreach (var (sessionId, folderKey) in keys)
                 {
+                    if (sql.Documents is { } docs)
+                    {
+                        if (docs.Get("session", sessionId) is { } row && row["folder_key"] is null)
+                        {
+                            row["folder_key"] = folderKey;
+                            docs.Put("session", row);
+                        }
+                        continue;
+                    }
                     sql.Execute($"UPDATE {Table("session")} SET folder_key = @p1 WHERE session_id = @p0 AND folder_key IS NULL", sessionId, folderKey);
                 }
 
@@ -262,15 +286,20 @@ internal sealed partial class StatisticsStore
     /// <summary>Reads the last committed data update in the caller's snapshot; older databases retain their journal catch-up time.</summary>
     internal DateTimeOffset? ReadDataUpdatedAt(SqlSession sql)
     {
-        var milliseconds = sql.ScalarLong($"SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM {Table("meta")} WHERE key=@p0), (SELECT MAX(updated_ms) FROM {Table("journal")}))", DataUpdatedKey);
+        var milliseconds = sql.Documents is { } docs
+            ? long.TryParse(docs.Get("meta", DataUpdatedKey)?.Text("value"), CultureInfo.InvariantCulture, out var updated)
+                ? updated : docs.Rows("journal").Select(r => r.Number("updated_ms")).DefaultIfEmpty().Max()
+            : sql.ScalarLong($"SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM {Table("meta")} WHERE key=@p0), (SELECT MAX(updated_ms) FROM {Table("journal")}))", DataUpdatedKey);
         return milliseconds > 0 && milliseconds <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
             ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds) : null;
     }
 
     // Called inside the same write transaction as the data, never on a query, status publication or page open.
     private void RecordDataUpdate(SqlSession sql)
-        => sql.Execute($"INSERT INTO {Table("meta")} (key, value) VALUES (@p0, @p1) ON CONFLICT (key) DO UPDATE SET value=excluded.value",
-            DataUpdatedKey, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
+        => SetMeta(sql, new Dictionary<string, string?>
+        {
+            [DataUpdatedKey] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
+        });
 
     /// <summary>Runs a read on a connection of its own.</summary>
     /// <typeparam name="T">The result type.</typeparam>
@@ -280,6 +309,20 @@ internal sealed partial class StatisticsStore
     public async ValueTask<T> ReadAsync<T>(Func<SqlSession, T> read, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(read);
+        if (_database.Documents is not null)
+        {
+            return await Task.Run(() =>
+            {
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    var documents = new StatisticsDocuments(_database, cancellationToken);
+                    using var session = new SqlSession(documents);
+                    var result = read(session);
+                    if (documents.Current) return result;
+                }
+                throw new ProfileConflictException();
+            }, cancellationToken).ConfigureAwait(false);
+        }
         return await _database.ReadAsync((connection, token) =>
         {
             using var sql = new SqlSession(connection);
@@ -294,6 +337,25 @@ internal sealed partial class StatisticsStore
     public async ValueTask WriteAsync(Action<SqlSession> write, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(write);
+        if (_database.Documents is not null)
+        {
+            await _documentWriter.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    var documents = new StatisticsDocuments(_database, cancellationToken);
+                    using var session = new SqlSession(documents);
+                    write(session);
+                    documents.Commit();
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _documentWriter.Release();
+            }
+            return;
+        }
         await _database.WriteAsync((connection, token) =>
         {
             using var sql = new SqlSession(connection);
@@ -307,7 +369,9 @@ internal sealed partial class StatisticsStore
     /// <returns>The rows by session.</returns>
     public ValueTask<IReadOnlyDictionary<string, JournalRow>> ListJournalsAsync(CancellationToken cancellationToken = default)
         => ReadAsync<IReadOnlyDictionary<string, JournalRow>>(
-            sql => sql.Query(SelectJournal(), ReadJournal).ToDictionary(static row => row.SessionId, StringComparer.OrdinalIgnoreCase),
+            sql => sql.Documents is { } docs
+                ? docs.Rows("journal").Select(ReadJournal).ToDictionary(row => row.SessionId, StringComparer.OrdinalIgnoreCase)
+                : sql.Query(SelectJournal(), ReadJournal).ToDictionary(static row => row.SessionId, StringComparer.OrdinalIgnoreCase),
             cancellationToken);
 
     /// <summary>Gets where the reading of a journal stopped.</summary>
@@ -315,7 +379,9 @@ internal sealed partial class StatisticsStore
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The row; null when the journal was never read.</returns>
     public ValueTask<JournalRow?> GetJournalAsync(string sessionId, CancellationToken cancellationToken = default)
-        => ReadAsync(sql => sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).FirstOrDefault(), cancellationToken);
+        => ReadAsync(sql => sql.Documents is { } docs
+                ? (docs.Get("journal", sessionId) is { } row ? ReadJournal(row) : null)
+                : sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).FirstOrDefault(), cancellationToken);
 
     /// <summary>Marks the sessions whose journal is gone: their facts stay.</summary>
     /// <param name="sessionIds">The sessions.</param>
@@ -332,6 +398,17 @@ internal sealed partial class StatisticsStore
                     var changed = 0;
                     foreach (var id in sessionIds)
                     {
+                        if (sql.Documents is { } docs)
+                        {
+                            foreach (var table in new[] { "journal", "session" })
+                            {
+                                if (docs.Get(table, id) is not { } row || row.Number("deleted") != 0) continue;
+                                row["deleted"] = 1;
+                                docs.Put(table, row);
+                                if (table == "journal") changed++;
+                            }
+                            continue;
+                        }
                         changed += sql.Execute($"UPDATE {Table("journal")} SET deleted = 1 WHERE session_id = @p0 AND deleted = 0", id);
                         sql.Execute($"UPDATE {Table("session")} SET deleted = 1 WHERE session_id = @p0", id);
                     }
@@ -348,7 +425,9 @@ internal sealed partial class StatisticsStore
     /// <returns>The names by project reference.</returns>
     public ValueTask<IReadOnlyDictionary<string, string>> GetProjectNamesAsync(CancellationToken cancellationToken = default)
         => ReadAsync<IReadOnlyDictionary<string, string>>(
-            sql => sql.Query($"SELECT project_ref, name FROM {Table("project")}", static reader => (reader.GetString(0), reader.GetString(1)))
+            sql => sql.Documents is { } docs
+                ? docs.Rows("project").ToDictionary(r => r.Text("project_ref"), r => r.Text("name"), StringComparer.OrdinalIgnoreCase)
+                : sql.Query($"SELECT project_ref, name FROM {Table("project")}", static reader => (reader.GetString(0), reader.GetString(1)))
                 .ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.OrdinalIgnoreCase),
             cancellationToken);
 
@@ -367,6 +446,11 @@ internal sealed partial class StatisticsStore
                     var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     foreach (var (reference, name) in names)
                     {
+                        if (sql.Documents is { } docs)
+                        {
+                            docs.Put("project", new StatisticsRow { ["project_ref"] = reference, ["name"] = name, ["updated_ms"] = now });
+                            continue;
+                        }
                         sql.Execute($"INSERT INTO {Table("project")} (project_ref, name, updated_ms) VALUES (@p0, @p1, @p2) ON CONFLICT (project_ref) DO UPDATE SET name = excluded.name, updated_ms = excluded.updated_ms", reference, name, now);
                     }
                 },
@@ -396,11 +480,19 @@ internal sealed partial class StatisticsStore
         await WriteAsync(
             sql =>
             {
-                var ids = sql.Query($"SELECT session_id FROM {Table("journal")} WHERE deleted = 1 AND session_id NOT IN (SELECT session_id FROM {Table("archive")})", static reader => reader.GetString(0));
+                var ids = sql.Documents is { } docs
+                    ? docs.Rows("journal", new ProfileFilter("deleted", 1L)).Select(r => r.Text("session_id")).Where(id => docs.Get("archive", id) is null).ToList()
+                    : sql.Query($"SELECT session_id FROM {Table("journal")} WHERE deleted = 1 AND session_id NOT IN (SELECT session_id FROM {Table("archive")})", static reader => reader.GetString(0));
                 var quarters = new HashSet<int>();
                 foreach (var id in ids)
                 {
                     RemoveSession(sql, id, quarters);
+                    if (sql.Documents is { } records)
+                    {
+                        records.Delete("session", id);
+                        records.Delete("journal", id);
+                        continue;
+                    }
                     sql.Execute($"DELETE FROM {Table("session")} WHERE session_id = @p0", id);
                     sql.Execute($"DELETE FROM {Table("journal")} WHERE session_id = @p0", id);
                 }
@@ -431,13 +523,17 @@ internal sealed partial class StatisticsStore
             sql =>
             {
                 // The prefix is the name of the plugin followed by an underscore, which LIKE reads as any character: compare the start of the name.
-                var tables = sql.Query(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, length(@p0)) = @p0",
-                    static reader => reader.GetString(0),
-                    Prefix);
-                foreach (var table in tables)
+                if (sql.Documents is { } docs) docs.Clear();
+                else
                 {
-                    sql.Execute($"DELETE FROM {table}");
+                    var tables = sql.Query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, length(@p0)) = @p0",
+                        static reader => reader.GetString(0),
+                        Prefix);
+                    foreach (var table in tables)
+                    {
+                        sql.Execute($"DELETE FROM {table}");
+                    }
                 }
 
                 foreach (var archive in archives)
@@ -468,6 +564,14 @@ internal sealed partial class StatisticsStore
         foreach (var table in FactTables.All)
         {
             var factRows = table.Extract(batch).Where(row => row.Quarter >= floor).ToList();
+            if (sql.Documents is { } records)
+            {
+                records.AddFacts(table, session, factRows);
+                newQuarters.UnionWith(factRows.Select(row => row.Quarter));
+                rows += factRows.Count;
+                continue;
+            }
+
             var upsert = table.UpsertSql(Prefix, RollupLevel.Quarter);
             foreach (var row in factRows)
             {
@@ -485,12 +589,22 @@ internal sealed partial class StatisticsStore
         var extremes = ExtremeRows(batch, floor);
         foreach (var extreme in extremes)
         {
-            sql.Execute(ExtremeUpsertSql(RollupLevel.Quarter), session, (long)extreme.Quarter, (long)extreme.Measure, extreme.Subject, extreme.Value, extreme.RunId, extreme.AtMs);
+            if (sql.Documents is { } records)
+            {
+                var previous = records.Get("extreme_q", session, extreme.Quarter, (long)extreme.Measure, extreme.Subject);
+                if (previous is null || extreme.Value > previous.Number("value")
+                    || (extreme.Value == previous.Number("value") && extreme.AtMs < previous.Number("at_ms")))
+                {
+                    records.Put("extreme_q", StatisticsRow.From(["session_id", "q", "measure", "subject", "value", "run_id", "at_ms"],
+                        session, extreme.Quarter, (long)extreme.Measure, extreme.Subject, extreme.Value, extreme.RunId, extreme.AtMs));
+                }
+            }
+            else sql.Execute(ExtremeUpsertSql(RollupLevel.Quarter), session, (long)extreme.Quarter, (long)extreme.Measure, extreme.Subject, extreme.Value, extreme.RunId, extreme.AtMs);
             newQuarters.Add(extreme.Quarter);
             rows++;
         }
 
-        if (!request.Replace)
+        if (!request.Replace && sql.Documents is null)
         {
             AddExtremesToRollups(sql, extremes);
         }
@@ -511,7 +625,16 @@ internal sealed partial class StatisticsStore
         WriteSession(sql, batch);
         WriteJournal(sql, request);
         RecordDataUpdate(sql);
-        sql.Execute($"UPDATE {Table("archive")} SET effective=0,source_seen=@p1 WHERE session_id=@p0", session, request.VerifiedArchiveReplacement ? 1L : 0L);
+        if (sql.Documents is { } documents)
+        {
+            if (documents.Get("archive", session) is { } archive)
+            {
+                archive["effective"] = 0;
+                archive["source_seen"] = request.VerifiedArchiveReplacement ? 1 : 0;
+                documents.Put("archive", archive);
+            }
+        }
+        else sql.Execute($"UPDATE {Table("archive")} SET effective=0,source_seen=@p1 WHERE session_id=@p0", session, request.VerifiedArchiveReplacement ? 1L : 0L);
         if (request.Meta is { Count: > 0 } meta)
         {
             SetMeta(sql, meta.ToDictionary(static pair => pair.Key, static pair => (string?)pair.Value, StringComparer.Ordinal));
@@ -522,6 +645,11 @@ internal sealed partial class StatisticsStore
 
     private void RemoveSession(SqlSession sql, string session, HashSet<int> quarters)
     {
+        if (sql.Documents is { } docs)
+        {
+            docs.RemoveSession(session, quarters);
+            return;
+        }
         foreach (var table in FactTables.All)
         {
             var name = table.TableName(Prefix, RollupLevel.Quarter);
@@ -560,7 +688,7 @@ internal sealed partial class StatisticsStore
                 continue;
             }
 
-            sql.Execute(
+            WriteRecord(sql, "run",
                 insert,
                 session,
                 run.RunId,
@@ -610,7 +738,7 @@ internal sealed partial class StatisticsStore
                 continue;
             }
 
-            sql.Execute(
+            WriteRecord(sql, "script_run",
                 insert,
                 session,
                 run.RunId,
@@ -640,7 +768,7 @@ internal sealed partial class StatisticsStore
             return;
         }
 
-        sql.Execute(
+        WriteRecord(sql, "session",
             $"INSERT INTO {Table("session")} (session_id, project_ref, session_kind, parent_session_id, created_by_kind, created_by_session_id, automation_id, title, provider, permission_mode, first_ms, last_ms, deleted, space_id, folder_key, script_run_id) "
             + "VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, 0, @p12, @p13, @p14) "
             + "ON CONFLICT (session_id) DO UPDATE SET project_ref = excluded.project_ref, session_kind = excluded.session_kind, parent_session_id = excluded.parent_session_id, created_by_kind = excluded.created_by_kind, "
@@ -666,7 +794,7 @@ internal sealed partial class StatisticsStore
     private void WriteJournal(SqlSession sql, ApplyRequest request, long? updatedMilliseconds = null)
     {
         var cursor = request.Cursor;
-        sql.Execute(
+        WriteRecord(sql, "journal",
             $"INSERT OR REPLACE INTO {Table("journal")} (session_id, read_offset, file_length, file_stamp, first_line_length, first_line_hash, state, facts_version, floor_q, updated_ms, open_runs, deleted) "
             + "VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, 0)",
             request.SessionId,
@@ -681,6 +809,34 @@ internal sealed partial class StatisticsStore
             updatedMilliseconds ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             (long)cursor.State.OpenRuns.Count);
     }
+
+    private static void WriteRecord(SqlSession sql, string table, string statement, params object?[] values)
+    {
+        if (sql.Documents is not { } docs)
+        {
+            sql.Execute(statement, values);
+            return;
+        }
+
+        string[] columns = table switch
+        {
+            "run" => ["session_id", "run_id", "start_ms", "end_ms", "outcome", "sender", "prompt_kind", "prompt_chars", "prompt_words", "requests", "tool_calls", "tool_failures", "input_tokens", "output_tokens", "compactions", "answer_chars", "answer_words", "cost_usd_micro", "cost_credits_micro", "provider", "model", "effort", "permission_mode", "skipped_ms", "exec_calls", "generation_ticks", "estimated_output_tokens", "reported_generation_tokens", "ttft_ticks"],
+            "script_run" => ["session_id", "run_id", "script", "origin", "title", "status", "error", "start_ms", "end_ms", "duration_ms", "resumes_run_id", "provider", "model", "calls", "steps", "steps_failed", "sessions", "wait_ms"],
+            "session" => ["session_id", "project_ref", "session_kind", "parent_session_id", "created_by_kind", "created_by_session_id", "automation_id", "title", "provider", "permission_mode", "first_ms", "last_ms", "space_id", "folder_key", "script_run_id"],
+            "journal" => ["session_id", "read_offset", "file_length", "file_stamp", "first_line_length", "first_line_hash", "state", "facts_version", "floor_q", "updated_ms", "open_runs"],
+            _ => throw new ArgumentOutOfRangeException(nameof(table)),
+        };
+        var row = StatisticsRow.From(columns, values);
+        if (table is "session" or "journal") row["deleted"] = 0;
+        if (table == "session" && row["folder_key"] is null)
+            row["folder_key"] = docs.Get(table, row["session_id"])?["folder_key"];
+        docs.Put(table, row);
+    }
+
+    private static JournalRow ReadJournal(StatisticsRow row)
+        => new(row.Text("session_id"), row.Number("read_offset"), row.Number("file_length"), row.Number("file_stamp"),
+            row["first_line_length"] is long length ? new JournalFingerprint(length, unchecked((ulong)row.Number("first_line_hash"))) : null,
+            (byte[])row["state"]!, (int)row.Number("facts_version"), (int)row.Number("floor_q"), row.Number("deleted") != 0, (int)row.Number("open_runs"));
 
     private string SelectJournal()
         => $"SELECT session_id, read_offset, file_length, file_stamp, first_line_length, first_line_hash, state, facts_version, floor_q, deleted, open_runs FROM {Table("journal")}";
@@ -702,6 +858,12 @@ internal sealed partial class StatisticsStore
     {
         foreach (var (key, value) in values)
         {
+            if (sql.Documents is { } docs)
+            {
+                if (value is null) docs.Delete("meta", key);
+                else docs.Put("meta", new StatisticsRow { ["key"] = key, ["value"] = value });
+                continue;
+            }
             if (value is null)
             {
                 sql.Execute($"DELETE FROM {Table("meta")} WHERE key = @p0", key);

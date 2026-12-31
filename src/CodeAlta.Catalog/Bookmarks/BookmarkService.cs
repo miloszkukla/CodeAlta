@@ -598,7 +598,8 @@ public sealed class BookmarkService
         // The database says that its file was replaced once it is used: the version of the table is read from it,
         // which also makes the table in a file that does not have it.
         await _store.MigrateAsync(cancellationToken).ConfigureAwait(false);
-        if (_bookmarks is not null && _generation == _store.Generation)
+        // Other clients can edit documents without changing this process's database generation.
+        if (!_store.IsShared && _bookmarks is not null && _generation == _store.Generation)
         {
             return false;
         }
@@ -616,6 +617,7 @@ public sealed class BookmarkService
             }
 
             bookmarks.Sort(NewestFirst);
+            if (_store.IsShared && _bookmarks is not null && bookmarks.SequenceEqual(_bookmarks)) return false;
             _bookmarks = bookmarks;
             _generation = generation;
             Volatile.Write(ref _sessionIds, SessionsOf(bookmarks));

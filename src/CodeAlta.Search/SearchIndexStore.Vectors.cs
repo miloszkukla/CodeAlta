@@ -96,7 +96,7 @@ public sealed partial class SearchIndexStore
 {
     private const string ChangeEpochKey = "change_epoch";
     private const string ChangeFloorKey = "change_floor";
-    private const long KeptChanges = 100_000;
+    internal const long KeptChanges = 100_000;
     private const string VectorSetColumns = "id, model, revision, dims, prompts, runtime, state, created_at";
 
     // The generation of the file whose narrow indexes were checked, or -1.
@@ -173,6 +173,8 @@ public sealed partial class SearchIndexStore
     /// <returns>The sets, the oldest first.</returns>
     public async ValueTask<IReadOnlyList<SearchVectorSet>> GetVectorSetsAsync(CancellationToken cancellationToken = default)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.Sets(), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyList<SearchVectorSet>>(Owner, async (connection, token) =>
         {
@@ -208,6 +210,8 @@ public sealed partial class SearchIndexStore
         ArgumentNullException.ThrowIfNull(identity.Prompts);
         ArgumentNullException.ThrowIfNull(identity.Runtime);
         ArgumentOutOfRangeException.ThrowIfLessThan(identity.Dimensions, 1);
+        if (_documents is { } native)
+            return await Task.Run(() => native.OpenSet(identity, cancellationToken), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -278,6 +282,8 @@ public sealed partial class SearchIndexStore
 
     private async ValueTask<bool> ActivateAsync(long setId, bool onlyWhenComplete, CancellationToken cancellationToken)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.Activate(setId, onlyWhenComplete, cancellationToken), cancellationToken).ConfigureAwait(false);
         await EnsureVectorIndexesAsync(cancellationToken).ConfigureAwait(false);
         return await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -334,6 +340,8 @@ public sealed partial class SearchIndexStore
     /// <returns>False when there was no such set.</returns>
     public async ValueTask<bool> DeleteVectorSetAsync(long setId, CancellationToken cancellationToken = default)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.DeleteSet(setId, cancellationToken), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -359,6 +367,8 @@ public sealed partial class SearchIndexStore
             if (vector.EmbedHash is not { Length: > 0 }) throw new ArgumentException("A vector has no hash.", nameof(vectors));
         }
 
+        if (_documents is { } native)
+            return await Task.Run(() => native.PutVectors(setId, vectors, cancellationToken), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -396,6 +406,8 @@ public sealed partial class SearchIndexStore
     /// <returns>The coverage.</returns>
     public async ValueTask<SearchVectorCoverage> GetVectorCoverageAsync(long setId, CancellationToken cancellationToken = default)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.Coverage(setId, null).Coverage, cancellationToken).ConfigureAwait(false);
         await EnsureVectorIndexesAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync(Owner, async (connection, token) =>
         {
@@ -422,6 +434,8 @@ public sealed partial class SearchIndexStore
     public async ValueTask<SearchScopeCoverage> GetVectorCoverageAsync(long setId, SearchScope scope, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
+        if (_documents is { } native)
+            return await Task.Run(() => native.Coverage(setId, scope), cancellationToken).ConfigureAwait(false);
         await EnsureVectorIndexesAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync(Owner, async (connection, token) =>
         {
@@ -476,6 +490,8 @@ public sealed partial class SearchIndexStore
     public async ValueTask<IReadOnlyList<SearchEmbeddingWork>> ListMissingVectorsAsync(long setId, int limit, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        if (_documents is { } native)
+            return await Task.Run(() => native.Missing(setId, limit), cancellationToken).ConfigureAwait(false);
         await EnsureVectorIndexesAsync(cancellationToken).ConfigureAwait(false);
         var list = await _database.ReadAsync<List<SearchEmbeddingWork>>(Owner, async (connection, token) =>
         {
@@ -513,6 +529,8 @@ public sealed partial class SearchIndexStore
     /// <returns>The vectors removed.</returns>
     public async ValueTask<int> CompactVectorsAsync(CancellationToken cancellationToken = default)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.Compact(cancellationToken), cancellationToken).ConfigureAwait(false);
         await EnsureVectorIndexesAsync(cancellationToken).ConfigureAwait(false);
         return await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -532,6 +550,8 @@ public sealed partial class SearchIndexStore
     /// <summary>Loads a set, or the active set when <paramref name="setId"/> is null, with the cursor of the log read before its rows.</summary>
     internal async ValueTask<SearchVectorLoad?> LoadVectorsAsync(long? setId, CancellationToken cancellationToken)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.Load(setId), cancellationToken).ConfigureAwait(false);
         await EnsureVectorIndexesAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<SearchVectorLoad?>(Owner, async (connection, token) =>
         {
@@ -627,6 +647,8 @@ public sealed partial class SearchIndexStore
     /// <param name="cancellationToken">Cancels.</param>
     internal async ValueTask<SearchVectorChanges> ReadVectorChangesAsync(long setId, string epoch, long since, int maxChanges, CancellationToken cancellationToken)
     {
+        if (_documents is { } native)
+            return await Task.Run(() => native.ReadChanges(setId, epoch, since, maxChanges), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync(Owner, async (connection, token) =>
         {
@@ -689,6 +711,11 @@ public sealed partial class SearchIndexStore
     /// <summary>Removes the changes a reader applied: a reader whose cursor is older loads again.</summary>
     internal async ValueTask PruneVectorChangesAsync(long through, CancellationToken cancellationToken)
     {
+        if (_documents is { } native)
+        {
+            await Task.Run(() => native.Prune(through, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         await _database.WriteAsync(Owner, async (connection, token) => await DeleteChangesAsync(connection, through, token).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
     }

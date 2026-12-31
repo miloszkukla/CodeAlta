@@ -1,4 +1,5 @@
 using CodeAlta.Catalog.Search;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Search;
 
@@ -159,12 +160,12 @@ public sealed class FolderSearchSource : ISearchSource
         var stamp = new System.Text.StringBuilder(Revision.Length == 0 ? string.Empty : Revision + ";");
         foreach (var (folder, kind, _) in _folders)
         {
-            if (!Directory.Exists(folder) || ShouldSkip?.Invoke(folder) == true) continue;
-            foreach (var file in Directory.EnumerateFiles(folder, "*.md").Order(StringComparer.Ordinal))
+            if (!ProfileDirectory.Exists(folder) || ShouldSkip?.Invoke(folder) == true) continue;
+            foreach (var file in ProfileDirectory.EnumerateFiles(folder, "*.md").Order(StringComparer.Ordinal))
             {
                 if (ShouldSkip?.Invoke(file) == true) continue;
-                var info = new FileInfo(file);
-                stamp.Append(info.Name).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append(';');
+                if (ProfileFile.Stat(file) is not { } info) continue;
+                stamp.Append(Path.GetFileName(file)).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append(';');
                 files.Add((file, kind));
             }
         }
@@ -176,7 +177,7 @@ public sealed class FolderSearchSource : ISearchSource
         {
             cancellationToken.ThrowIfCancellationRequested();
             string text;
-            try { text = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false); }
+            try { text = await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { continue; }
             if (_document(path, kind, text) is { } document) documents.Add(document);
         }

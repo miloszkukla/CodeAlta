@@ -1,6 +1,6 @@
 using System.Globalization;
 using CodeAlta.Core.IO;
-using CodeAlta.Storage;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 using XenoAtom.Logging;
 
@@ -69,8 +69,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private static readonly TimeSpan MoveRetryDelay = TimeSpan.FromMilliseconds(25);
 
     private readonly ApplicationDatabaseOptions _options;
-    private readonly DocumentDatabase? _documents;
-    private readonly SqliteConnection? _memory;
+    private readonly IProfileDocuments? _documents;
     private readonly Logger _logger = LogManager.GetLogger("CodeAlta.Database");
     private readonly AsyncFifoLock _writeQueue = new();
 
@@ -102,10 +101,9 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         ArgumentException.ThrowIfNullOrWhiteSpace(options.DatabasePath);
         _options = options;
         DatabasePath = Path.GetFullPath(options.DatabasePath);
-        if (options.InMemory)
-            _memory = new SqliteConnection($"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False");
-        else
-            _documents = DocumentDatabase.For(DatabasePath, reuseQueries: true);
+        _documents = options.InMemory ? new EphemeralProfileDocuments() : ProfileDocuments.For(DatabasePath);
+        if (_documents?.Stat(Path.Combine(DatabasePath, "schema.json")) is not null)
+            throw new InvalidDataException("This database contains earlier SQL projection data. Migrate it or choose a separate profile before using native documents.");
         _backupDirectory = string.IsNullOrWhiteSpace(options.BackupDirectory)
             ? Path.Combine(Path.GetDirectoryName(DatabasePath)!, "backups")
             : Path.GetFullPath(options.BackupDirectory);
@@ -131,7 +129,10 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     /// <inheritdoc />
     public string DatabasePath { get; }
 
-    internal bool Exists => _memory is not null || (_documents?.Exists ?? File.Exists(DatabasePath));
+    /// <inheritdoc />
+    public IProfileDocuments? Documents => _documents;
+
+    internal bool Exists => _documents is not null || File.Exists(DatabasePath);
 
     /// <inheritdoc />
     public int Generation => Volatile.Read(ref _generation);
@@ -400,6 +401,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     public async ValueTask<IReadOnlyList<string>> ListTablesAsync(string tablePrefix, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
+        if (_documents is not null) return PluginCollections(tablePrefix, drop: false, cancellationToken);
         return await ReadAsync(
                 "database",
                 async (connection, token) =>
@@ -437,6 +439,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
+        if (_documents is not null) return PluginCollections(tablePrefix, drop: true, cancellationToken);
         return await WriteAsync<IReadOnlyList<string>>(
                 owner,
                 async (connection, token) =>
@@ -485,7 +488,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         ArgumentNullException.ThrowIfNull(failure);
         ThrowIfDisposed();
         ThrowIfInsideWrite("The replacement of the damaged file");
-        if (_documents is not null || _memory is not null) throw new InvalidDataException("This database cannot be repaired from a local file.", failure);
+        if (_documents is not null) throw new InvalidDataException("This database cannot be repaired from a local file.", failure);
         using var turn = await _writeQueue.AcquireAsync(cancellationToken).ConfigureAwait(false);
         if (Generation != observedGeneration)
         {
@@ -518,13 +521,24 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     public async ValueTask<string?> BackupAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        if (_memory is not null) return null;
-        using var lease = await AcquireConnectionAsync(cancellationToken).ConfigureAwait(false);
+        if (_options.InMemory) return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        using ConnectionLease? lease = _documents is null ? await AcquireConnectionAsync(cancellationToken).ConfigureAwait(false) : null;
         var now = _options.TimeProvider.GetUtcNow();
         var path = Path.Combine(_backupDirectory, BackupFilePrefix + now.UtcDateTime.ToString(BackupTimestampFormat, CultureInfo.InvariantCulture) + ".sqlite3");
         if (_documents is not null)
         {
-            _documents.CopyTo(path, overwrite: true, connection => MarkBackup(connection, now));
+            path = Path.ChangeExtension(path, ".documents");
+            var prefix = DatabasePath + Path.DirectorySeparatorChar;
+            var items = _documents.List(prefix);
+            var versions = _documents.ListMetadata(prefix).ToDictionary(item => item.Path, item => item.Version, StringComparer.Ordinal);
+            if (versions.Count != items.Count || items.Any(item => versions.GetValueOrDefault(item.Path) != item.Version))
+                throw new ProfileConflictException();
+            var changes = items.Select(item => new ProfileChange(Path.Combine(path, item.Path[prefix.Length..]),
+                item.Content, "", ModifiedUtc: item.ModifiedUtc)).ToList();
+            changes.Add(new(Path.Combine(path, "complete"), "1"u8.ToArray(), ""));
+            cancellationToken.ThrowIfCancellationRequested();
+            _documents.Commit(changes);
             PruneBackups();
             return path;
         }
@@ -568,6 +582,19 @@ public sealed class ApplicationDatabase : IApplicationDatabase
 
         PruneBackups();
         return path;
+    }
+
+    private IReadOnlyList<string> PluginCollections(string prefix, bool drop, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (prefix.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) throw new ArgumentException("Invalid plugin prefix.", nameof(prefix));
+        var root = Path.Combine(DatabasePath, "plugins", prefix) + Path.DirectorySeparatorChar;
+        var entries = _documents!.ListMetadata(root);
+        var names = entries.Select(item => prefix + item.Path[root.Length..].Split(Path.DirectorySeparatorChar)[0])
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (drop && entries.Count > 0) _documents.Commit(entries.Select(item => new ProfileChange(item.Path, null, item.Version)).ToArray());
+        return names;
     }
 
     private static void MarkBackup(SqliteConnection connection, DateTimeOffset now)
@@ -635,7 +662,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     public void StartMaintenance()
     {
         ThrowIfDisposed();
-        if (_documents is not null || _memory is not null) return; // A document store owns its backup policy.
+        if (_documents is not null) return; // A document store owns its backup policy.
         lock (_maintenanceGate)
         {
             _maintenance ??= RunMaintenanceAsync(_lifetime.Token);
@@ -669,8 +696,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
 
         // The queue is closed behind every write that was admitted: shutdown waits for them.
         using var turn = await _writeQueue.AcquireAsync(CancellationToken.None).ConfigureAwait(false);
-        _documents?.CloseQueries();
-        if (_memory is not null) await _memory.DisposeAsync().ConfigureAwait(false);
         _lifetime.Dispose();
     }
 
@@ -712,8 +737,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         var started = _options.TimeProvider.GetTimestamp();
         try
         {
-            var operation = _documents?.Open();
-            await using var connection = operation?.Connection ?? await OpenAsync(readOnly: false, create: false, cancellationToken).ConfigureAwait(false);
+            await using var connection = await OpenAsync(readOnly: false, create: false, cancellationToken).ConfigureAwait(false);
             // IMMEDIATE: the lock is taken, and waited for, up front; a deferred transaction that upgrades later fails at once.
             // The transaction is plain SQL, not a transaction object of the provider: the commands of the write do not
             // have to name it.
@@ -722,7 +746,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             {
                 var result = await write(connection, cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(connection, "COMMIT;", CancellationToken.None).ConfigureAwait(false);
-                operation?.Commit();
                 return result;
             }
             catch
@@ -800,25 +823,8 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     // Runs with the init gate held. Opens the file when needed, after all old connections have closed.
     private async ValueTask EnsureReadyAsync(CancellationToken cancellationToken)
     {
-        if (_memory is not null)
-        {
-            if (_ready) return;
-            if (_memory.State != System.Data.ConnectionState.Open) await _memory.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await CreateMetaTableAsync(_memory, cancellationToken).ConfigureAwait(false);
-            _ready = true;
-            return;
-        }
-
         if (_documents is not null)
-        {
-            if (_ready) return;
-            var operation = _documents.Open();
-            using var connection = operation.Connection;
-            await CreateMetaTableAsync(connection, cancellationToken).ConfigureAwait(false);
-            operation.Commit();
-            _ready = true;
-            return;
-        }
+            throw new NotSupportedException("SQLite callbacks require file system storage. Use the document API of the selected provider.");
 
         if (Volatile.Read(ref _ready) && File.Exists(DatabasePath))
         {
@@ -1091,12 +1097,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     // in its place: without the log, without the versions, and in the way of the copy that replaces a damaged file.
     private async Task<SqliteConnection> OpenAsync(bool readOnly, bool create, CancellationToken cancellationToken)
     {
-        if (_documents is not null)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return _documents.Open(readOnly).Connection;
-        }
-
         var timeout = _options.BusyTimeout;
         var builder = new SqliteConnectionStringBuilder
         {
@@ -1106,14 +1106,13 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             DefaultTimeout = Math.Max(1, (int)Math.Ceiling(timeout.TotalSeconds)),
             Pooling = false,
         };
-        var connection = new SqliteConnection(_memory?.ConnectionString ?? builder.ToString());
+        var connection = new SqliteConnection(builder.ToString());
         try
         {
             Interlocked.Increment(ref _connectionOpenCount);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = $"PRAGMA busy_timeout = {(int)timeout.TotalMilliseconds}; PRAGMA synchronous = NORMAL;"
-                + (_memory is not null ? " PRAGMA temp_store = MEMORY;" : string.Empty)
                 + (readOnly ? " PRAGMA query_only = ON;" : string.Empty);
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return connection;
@@ -1255,14 +1254,17 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private List<(string Path, DateTimeOffset Timestamp)> GetBackups()
     {
         var result = new List<(string Path, DateTimeOffset Timestamp)>();
-        if (_memory is not null || (_documents is null && !Directory.Exists(_backupDirectory)))
+        if (_options.InMemory || (_documents is null && !Directory.Exists(_backupDirectory)))
         {
             return result;
         }
 
         var files = _documents is null
             ? Directory.EnumerateFiles(_backupDirectory, BackupFilePrefix + "*.sqlite3")
-            : _documents.Copies(_backupDirectory).Where(file => Path.GetFileName(file).StartsWith(BackupFilePrefix, StringComparison.Ordinal));
+            : _documents.ListMetadata(_backupDirectory + Path.DirectorySeparatorChar)
+                .Where(item => Path.GetFileName(item.Path) == "complete")
+                .Select(item => Path.GetDirectoryName(item.Path)!)
+                .Where(file => Path.GetDirectoryName(file) == _backupDirectory && Path.GetFileName(file).StartsWith(BackupFilePrefix, StringComparison.Ordinal));
         foreach (var file in files)
         {
             var stem = Path.GetFileNameWithoutExtension(file)[BackupFilePrefix.Length..];
@@ -1283,7 +1285,8 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             try
             {
                 if (_documents is null) File.Delete(backup.Path);
-                else _documents.DeleteCopy(backup.Path);
+                else _documents.Commit(_documents.ListMetadata(backup.Path + Path.DirectorySeparatorChar)
+                    .Select(item => new ProfileChange(item.Path, null, item.Version)).ToArray());
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -1375,7 +1378,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     // TableName: the table an index or a trigger is on; the name itself for a table or a view.
     // SQLite could not open the file (error 14) and the file is not there.
     private bool IsFileGone(SqliteException exception)
-        => _documents is null && _memory is null && exception.SqliteErrorCode == SqliteCannotOpen && !File.Exists(DatabasePath);
+        => _documents is null && exception.SqliteErrorCode == SqliteCannotOpen && !File.Exists(DatabasePath);
 
     private readonly record struct SchemaObject(string Type, string Name, string TableName, string Sql);
 }

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Memory;
 
@@ -51,15 +52,15 @@ public sealed class MemoryPromotionService
         }
 
         string beforeContent = string.Empty;
-        var exists = File.Exists(fullPath);
+        var exists = ProfileFile.Exists(fullPath);
         if (exists)
         {
-            if (new FileInfo(fullPath).LinkTarget is not null)
+            if (!ProfileFile.IsRemote(fullPath) && new FileInfo(fullPath).LinkTarget is not null)
             {
                 return FailPreview($"Target file '{relativePath}' is a symbolic link and cannot be promoted into.");
             }
 
-            beforeContent = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
+            beforeContent = await ProfileFile.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
         }
 
         var targetHashBefore = ComputeHash(beforeContent);
@@ -118,7 +119,7 @@ public sealed class MemoryPromotionService
         var parentDir = Path.GetDirectoryName(preview.FullTargetPath);
         if (!string.IsNullOrWhiteSpace(parentDir))
         {
-            Directory.CreateDirectory(parentDir);
+            ProfileDirectory.CreateDirectory(parentDir);
         }
 
         await SafeFile.WriteAllBytesAsync(preview.FullTargetPath, Utf8NoBom.GetBytes(preview.ProposedFileContent), cancellationToken).ConfigureAwait(false);

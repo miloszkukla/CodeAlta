@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
@@ -222,7 +223,7 @@ internal sealed class NodeScopeProviders
         string text;
         try
         {
-            text = File.ReadAllText(path);
+            text = ProfileFile.ReadAllText(path);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -244,7 +245,7 @@ internal sealed class NodeScopeProviders
 
     private void WriteApplied(Dictionary<string, ScopeProvidersOfLink> applied)
     {
-        Directory.CreateDirectory(_catalog.FleetRoot);
+        ProfileDirectory.CreateDirectory(_catalog.FleetRoot);
         // Written whole, then moved over the file: a machine stopped halfway keeps the checkpoints it had.
         var path = Path.Combine(_catalog.FleetRoot, FileName);
         SafeFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(applied, NodeScopeProvidersJson.Default.DictionaryStringScopeProvidersOfLink));

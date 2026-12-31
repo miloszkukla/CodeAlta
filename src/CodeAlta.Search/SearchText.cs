@@ -292,30 +292,39 @@ public static class SearchText
     /// <returns>The FTS5 expression, or null when the query has no term, or only terms left out.</returns>
     public static string? BuildMatch(string query, bool any, bool prefixLastTerm, IReadOnlySet<string>? leftOut)
     {
-        var terms = Terms(query).Where(static term => term.Any(char.IsLetterOrDigit)).ToList();
+        var terms = MatchTerms(query, any, prefixLastTerm, leftOut);
         if (terms.Count == 0) return null;
+        return string.Join(any ? " OR " : " AND ", terms.Select(static term =>
+        {
+            var quoted = Quote(term.Text) + (term.Prefix ? "*" : "");
+            return term.Parts is null ? quoted : $"({quoted} OR words : {Quote(term.Parts)})";
+        }));
+    }
+
+    internal readonly record struct MatchTerm(string Text, bool Prefix, string? Parts);
+
+    internal static IReadOnlyList<MatchTerm> MatchTerms(string query, bool any, bool prefixLastTerm, IReadOnlySet<string>? leftOut)
+    {
+        var terms = Terms(query).Where(static term => term.Any(char.IsLetterOrDigit)).ToList();
+        if (terms.Count == 0) return [];
         var required = any ? terms : terms.Where(term => term.Contains(' ') || !StopWords.Contains(term)).ToList();
         if (any && leftOut is { Count: > 0 })
         {
             required = required.Where(term => !leftOut.Contains(term.ToLowerInvariant())).ToList();
-            if (required.Count == 0) return null;
+            if (required.Count == 0) return [];
         }
 
         if (required.Count == 0) required = terms;
-        var expressions = new List<string>(required.Count);
-        for (var i = 0; i < required.Count; i++)
+        var expressions = new List<MatchTerm>(required.Count);
+        foreach (var term in required)
         {
-            var term = required[i];
             var last = prefixLastTerm && ReferenceEquals(term, terms[^1]) && !term.Contains(' ');
-            var quoted = Quote(term) + (last ? "*" : "");
             var parts = new List<string>();
             SplitToken(term.AsSpan(), parts);
-            expressions.Add(parts.Count >= 2 && !term.Contains(' ')
-                ? $"({quoted} OR words : {Quote(string.Join(' ', parts))})"
-                : quoted);
+            expressions.Add(new(term, last, parts.Count >= 2 && !term.Contains(' ') ? string.Join(' ', parts) : null));
         }
 
-        return string.Join(any ? " OR " : " AND ", expressions);
+        return expressions;
     }
 
     private static string Quote(string term) => "\"" + term.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";

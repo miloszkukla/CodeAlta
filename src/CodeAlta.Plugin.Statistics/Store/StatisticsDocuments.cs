@@ -1,0 +1,243 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Core.Storage;
+using CodeAlta.Plugins.Abstractions;
+
+namespace CodeAlta.Plugin.Statistics.Store;
+
+// The statistics plugin's fact families have different dimensions and measures. Each fact is a
+// structured JSON object whose keys and measures are ordinary, independently queryable fields.
+internal sealed class StatisticsRow
+{
+    private readonly Dictionary<string, object?> _values = new(StringComparer.Ordinal);
+
+    internal object? this[string name]
+    {
+        get => _values.GetValueOrDefault(name);
+        set => _values[name] = value is null or string or byte[] or long ? value : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+    }
+
+    internal string Text(string name) => this[name] as string ?? "";
+    internal long Number(string name) => this[name] as long? ?? 0;
+    internal double Real(string name)
+    {
+        if (name != "tokens_per_second") return Number(name);
+        var ticks = Number("generation_ticks");
+        return ticks < AgentGenerationSample.MinimumRateTicks ? 0
+            : (this["reported_generation_tokens"] as long? ?? Number("estimated_output_tokens")) * (double)TimeSpan.TicksPerSecond / ticks;
+    }
+
+    internal static StatisticsRow From(string[] fields, params object?[] values)
+    {
+        if (fields.Length != values.Length) throw new ArgumentException("Incorrect statistics field count.", nameof(values));
+        var row = new StatisticsRow();
+        for (var i = 0; i < fields.Length; i++) row[fields[i]] = values[i];
+        return row;
+    }
+
+    internal static StatisticsRow Decode(byte[] content)
+    {
+        using var json = JsonDocument.Parse(content);
+        var row = new StatisticsRow();
+        foreach (var field in json.RootElement.EnumerateObject())
+        {
+            row[field.Name] = field.Value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.String when field.Name == "state" => field.Value.GetBytesFromBase64(),
+                JsonValueKind.String => field.Value.GetString(),
+                JsonValueKind.Number => field.Value.GetInt64(),
+                _ => throw new InvalidDataException("Invalid statistics document field."),
+            };
+        }
+        return row;
+    }
+
+    internal byte[] Encode()
+    {
+        using var bytes = new MemoryStream();
+        using (var json = new Utf8JsonWriter(bytes))
+        {
+            json.WriteStartObject();
+            foreach (var (name, value) in _values)
+            {
+                switch (value)
+                {
+                    case string text: json.WriteString(name, text); break;
+                    case long number: json.WriteNumber(name, number); break;
+                    case byte[] data: json.WriteBase64String(name, data); break;
+                    case null: json.WriteNull(name); break;
+                    default: throw new InvalidDataException("Unsupported statistics field.");
+                }
+            }
+            json.WriteEndObject();
+        }
+        return bytes.ToArray();
+    }
+}
+
+// One session per report or catch-up. Track only touched IDs. The revision is committed with the
+// changes, including deletes, so concurrent catch-ups cannot consume the same journal range twice.
+internal sealed class StatisticsDocuments
+{
+    private readonly IProfileDocuments _store;
+    private readonly string _root;
+    private readonly string _revision;
+    private readonly string _version;
+    private readonly CancellationToken _token;
+    private readonly Dictionary<string, ProfileDocument?> _loaded = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, StatisticsRow?> _pending = new(StringComparer.Ordinal);
+
+    internal StatisticsDocuments(IPluginDatabase database, CancellationToken token)
+    {
+        _token = token;
+        _store = database.Documents!;
+        _root = database.DocumentRoot!;
+        _revision = Path.Combine(_root, "revision", "current");
+        _version = _store.Stat(_revision)?.Version ?? "";
+    }
+
+    internal bool Current => (_store.Stat(_revision)?.Version ?? "") == _version;
+
+    private string Prefix(string table) => Path.Combine(_root, table) + Path.DirectorySeparatorChar;
+
+    private string PathOf(string table, object?[] key)
+    {
+        // A length-delimited key avoids collisions between dimensions that include punctuation.
+        using var buffer = new MemoryStream();
+        using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+            foreach (var part in key) writer.Write(Convert.ToString(part, CultureInfo.InvariantCulture) ?? "");
+        return Prefix(table) + Convert.ToHexStringLower(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
+    }
+
+    private static object?[] Key(string table, StatisticsRow row) => table switch
+    {
+        "meta" => [row["key"]],
+        "project" => [row["project_ref"]],
+        "journal" or "session" or "archive" => [row["session_id"]],
+        "run" or "script_run" => [row["session_id"], row["run_id"]],
+        "extreme_q" => [row["session_id"], row["q"], row["measure"], row["subject"]],
+        _ => FactTables.All.Single(f => f.Name + "_q" == table).KeyColumns(RollupLevel.Quarter).Select(name => row[name]).ToArray(),
+    };
+
+    internal StatisticsRow? Get(string table, params object?[] key)
+    {
+        _token.ThrowIfCancellationRequested();
+        var id = PathOf(table, key);
+        if (_pending.TryGetValue(id, out var item)) return item;
+        if (!_loaded.TryGetValue(id, out var doc)) _loaded.Add(id, doc = _store.Get(id));
+        return doc is null ? null : StatisticsRow.Decode(doc.Content);
+    }
+
+    internal IReadOnlyList<StatisticsRow> Rows(string table, params ProfileFilter[] filters)
+    {
+        _token.ThrowIfCancellationRequested();
+        var prefix = Prefix(table);
+        var matches = filters.Length == 0 ? _store.List(prefix) : _store.Query(prefix, filters);
+        var result = new List<StatisticsRow>(matches.Count);
+        foreach (var doc in matches)
+        {
+            _loaded.TryAdd(doc.Path, doc);
+            if (!_pending.ContainsKey(doc.Path)) result.Add(StatisticsRow.Decode(doc.Content));
+        }
+        foreach (var (id, row) in _pending)
+        {
+            if (row is null || !id.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            if (filters.Length > 0)
+            {
+                using var json = JsonDocument.Parse(row.Encode());
+                if (!filters.All(filter => filter.Matches(json.RootElement))) continue;
+            }
+            result.Add(row);
+        }
+        return result;
+    }
+
+    internal static IEnumerable<StatisticsRow> OrderRows(IEnumerable<StatisticsRow> rows, string[] fields)
+    {
+        var order = rows.OrderBy(_ => 0);
+        foreach (var field in fields)
+            order = order.ThenBy(row => row[field], Comparer<object?>.Create((a, b) =>
+                a is string || b is string ? string.CompareOrdinal(a as string, b as string) : Nullable.Compare(a as long?, b as long?)));
+        return order;
+    }
+
+    internal void AddFacts(FactTable table, string session, List<FactRow> facts)
+    {
+        if (facts.Count == 0) return;
+        var name = table.Name + "_q";
+        var fields = table.KeyColumns(RollupLevel.Quarter);
+        var rows = facts.Select(fact => StatisticsRow.From(fields, [session, fact.Quarter, .. fact.Keys])).ToArray();
+        Preload(name, rows);
+        for (var index = 0; index < rows.Length; index++)
+        {
+            var row = rows[index];
+            var previous = Get(name, Key(name, row));
+            for (var i = 0; i < table.Measures.Length; i++)
+            {
+                var measure = table.Measures[i];
+                var value = facts[index].Measures[i];
+                var prior = previous?.Number(measure.Name) ?? 0;
+                row[measure.Name] = previous is null ? value : measure.IsMax ? Math.Max(prior, value) : prior + value;
+            }
+            Put(name, row);
+        }
+    }
+
+    internal void Preload(string table, IEnumerable<StatisticsRow> rows)
+        => Load(rows.Select(row => PathOf(table, Key(table, row))));
+
+    private void Load(IEnumerable<string> paths)
+    {
+        var ids = paths.Where(id => !_loaded.ContainsKey(id)).Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0) return;
+        var docs = _store.GetMany(ids);
+        for (var index = 0; index < ids.Length; index++) _loaded.Add(ids[index], docs[index]);
+    }
+
+    internal void Put(string table, StatisticsRow row) => _pending[PathOf(table, Key(table, row))] = row;
+
+    internal void Delete(string table, params object?[] key) => _pending[PathOf(table, key)] = null;
+
+    internal void RemoveSession(string session, HashSet<int> quarters)
+    {
+        foreach (var name in FactTables.All.Select(f => f.Name + "_q").Concat(["extreme_q", "run", "script_run"]))
+        {
+            foreach (var row in Rows(name, new ProfileFilter("session_id", session)))
+            {
+                if (row["q"] is long q) quarters.Add(checked((int)q));
+                Delete(name, Key(name, row));
+            }
+        }
+    }
+
+    internal void Clear()
+    {
+        foreach (var doc in _store.ListMetadata(_root + Path.DirectorySeparatorChar))
+        {
+            if (doc.Path == _revision) continue;
+            _loaded[doc.Path] = new(doc.Path, [], doc.Version, doc.LastWriteTimeUtc);
+            _pending[doc.Path] = null;
+        }
+    }
+
+    internal void Commit()
+    {
+        if (_pending.Count == 0) return;
+        Load(_pending.Keys);
+        var changes = new List<ProfileChange>(_pending.Count + 1)
+        {
+            new(_revision, new StatisticsRow { ["Revision"] = Guid.NewGuid().ToString("N") }.Encode(), _version, Json: true),
+        };
+        foreach (var (id, row) in _pending)
+        {
+            var previous = _loaded[id];
+            if (row is null && previous is null) continue;
+            changes.Add(new(id, row?.Encode(), previous?.Version ?? "", Json: true));
+        }
+        _token.ThrowIfCancellationRequested();
+        _store.Commit(changes);
+    }
+}

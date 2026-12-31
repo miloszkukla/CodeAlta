@@ -13,9 +13,9 @@ public sealed class SqliteCoordinatorStoreTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 3, 12, 0, 0, TimeSpan.Zero);
 
-    private static async Task<SqliteCoordinatorStore> OpenAsync(TempDirectory root, TestClock? clock = null, ServerSecretSealer? sealer = null)
+    private static async Task<IServerStore> OpenAsync(TempDirectory root, TestClock? clock = null, ServerSecretSealer? sealer = null)
     {
-        var store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions
+        var store = IServerStore.Open(new CoordinatorStoreOptions
         {
             DatabasePath = Path.Combine(root.Path, "test.sqlite3"),
             TimeProvider = clock ?? new TestClock(Start),
@@ -43,30 +43,30 @@ public sealed class SqliteCoordinatorStoreTests
         var paths = new ServerPaths(root.Path);
         var documents = new InMemoryProfileDocuments();
         using var registration = ProfileDocuments.Register(root.Path, documents);
-        var options = new SqliteCoordinatorStoreOptions { DatabasePath = paths.DatabasePath };
-        await using (var store = new SqliteCoordinatorStore(options))
+        var options = new CoordinatorStoreOptions { DatabasePath = paths.DatabasePath };
+        await using (var store = IServerStore.Open(options))
         {
             await store.InitializeAsync();
-            Assert.AreEqual(SqliteCoordinatorStore.GetMigrations()[^1].Version, await store.GetSchemaVersionAsync());
+            Assert.AreEqual(1, await store.GetSchemaVersionAsync());
         }
 
         var backup = ServerUpdates.BackupStopped(paths, UpdateVersion.Parse("99.0.0"));
         Assert.IsNotNull(backup);
         Assert.AreEqual(backup, ServerBackups.List(paths).Single().Path);
-        await using (var store = new SqliteCoordinatorStore(options))
+        await using (var store = IServerStore.Open(options))
         {
             await store.InitializeAsync();
             await SetUpAsync(store);
         }
 
-        await using (var offline = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions { DatabasePath = paths.DatabasePath, ReadOnly = true }))
+        await using (var offline = IServerStore.Open(new CoordinatorStoreOptions { DatabasePath = paths.DatabasePath, ReadOnly = true }))
         {
             await offline.InitializeAsync();
             Assert.AreEqual("org", (await offline.GetOrganizationAsync())?.Id);
         }
 
         ServerUpdates.RestoreBackup(paths, backup);
-        await using var reopened = new SqliteCoordinatorStore(options);
+        await using var reopened = IServerStore.Open(options);
         await reopened.InitializeAsync();
         Assert.IsNull(await reopened.GetOrganizationAsync());
         Assert.IsFalse(File.Exists(paths.DatabasePath));
@@ -74,9 +74,89 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task TheRunThatTookADueTime_OutlivesTheRunsShown_SoThatAMachineCatchingUpDoesNotTakeItAgain()
+    public async Task DocumentCoordinator_RetriesAHeadConflictAndCommitsOnlyOneAuditWithTheOwner()
     {
         using var root = new TempDirectory();
+        var documents = new ConflictingDocuments();
+        using var registration = ProfileDocuments.Register(root.Path, documents);
+        await using var store = await OpenAsync(root);
+        documents.ConflictOnce = true;
+        await SetUpAsync(store);
+        Assert.IsFalse(documents.ConflictOnce);
+        var verification = await store.VerifyAuditAsync();
+        Assert.IsTrue(verification.IsValid);
+        Assert.AreEqual(1L, verification.Count);
+        Assert.AreEqual("alex", (await store.GetPersonAsync("alex"))!.Id);
+        var records = documents.List(Path.Combine(root.Path, "coordinator") + Path.DirectorySeparatorChar);
+        Assert.HasCount(6, records);
+        Assert.IsFalse(records.Any(record => record.Path.Contains("sqlite", StringComparison.OrdinalIgnoreCase)));
+        Assert.IsFalse(Directory.EnumerateFileSystemEntries(root.Path).Any());
+    }
+
+    [TestMethod]
+    public async Task DocumentCoordinator_RefusesLegacyRowsOrMissingOrganizationInsteadOfStartingANewServer()
+    {
+        using var root = new TempDirectory();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root.Path, documents);
+        var database = new ServerPaths(root.Path).DatabasePath;
+        var legacy = Path.Combine(database, "schema.json");
+        documents.Commit([new(legacy, "{}"u8.ToArray(), Json: true)]);
+        var options = new CoordinatorStoreOptions { DatabasePath = database };
+        await using var store = IServerStore.Open(options);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.InitializeAsync().AsTask());
+        documents.Commit([new(legacy, null)]);
+        await store.InitializeAsync();
+        await SetUpAsync(store);
+        var owner = documents.List(Path.Combine(root.Path, "coordinator", "organizationrecord") + Path.DirectorySeparatorChar).Single();
+        documents.Commit([new(owner.Path, null, owner.Version)]);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.GetOrganizationAsync().AsTask());
+    }
+
+    [TestMethod]
+    public async Task DocumentCoordinator_SealsSecretsAndPreservesThemInDocumentBackups()
+    {
+        using var root = new TempDirectory();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root.Path, documents);
+        var paths = new ServerPaths(root.Path);
+        await using var store = await OpenAsync(root, sealer: ServerSecretSealer.Create(paths.KeysRoot));
+        await SetUpAsync(store);
+        Assert.IsTrue(await store.SetSignInSettingsAsync(new SignInSettingsRecord("org", "{}", "private-client", 1, Start), Audit("sign_in.settings")));
+        Assert.IsTrue(await store.SetTelemetrySettingsAsync(new TelemetrySettingsRecord("org", 1, "{}", "sig", "desktop", "private-headers", Start), Audit("telemetry.settings")));
+        await store.BackupAsync(Path.Combine(paths.BackupsRoot, "manual.documents"));
+        Assert.HasCount(1, ServerBackups.List(paths));
+        Assert.IsFalse(documents.List(root.Path + Path.DirectorySeparatorChar)
+            .Any(d => System.Text.Encoding.UTF8.GetString(d.Content).Contains("private-", StringComparison.Ordinal)));
+        Assert.AreEqual("private-client", (await store.GetSignInSettingsAsync("org"))!.CompanyClientSecret);
+        Assert.AreEqual("private-headers", (await store.GetTelemetrySettingsAsync("org"))!.ServerHeaders);
+    }
+
+    private sealed class ConflictingDocuments : IProfileDocuments
+    {
+        private readonly InMemoryProfileDocuments _inner = new();
+        internal bool ConflictOnce { get; set; }
+        public ProfileDocument? Get(string path) => _inner.Get(path);
+        public IReadOnlyList<ProfileDocument> List(string prefix) => _inner.List(prefix);
+        public IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes)
+        {
+            if (ConflictOnce)
+            {
+                ConflictOnce = false;
+                var head = _inner.Get(changes.Single(c => Path.GetFileName(c.Path) == "head.json").Path)!;
+                _inner.Commit([new(head.Path, head.Content, head.Version, Json: true)]);
+            }
+            return _inner.Commit(changes);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TheRunThatTookADueTime_OutlivesTheRunsShown_SoThatAMachineCatchingUpDoesNotTakeItAgain(bool documents)
+    {
+        using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         var (organization, _) = await SetUpAsync(store);
         AutomationRunRecord Run(string id, string machine, string? occurrence, DateTimeOffset at)
@@ -246,9 +326,12 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task OneOrganizationPerServer()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OneOrganizationPerServer(bool documents)
     {
         using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         await SetUpAsync(store);
         var second = new OrganizationRecord("org2", "Other", Start);
@@ -301,9 +384,12 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task AnEnrollmentTokenWorksOnceAndUntilItExpires()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AnEnrollmentTokenWorksOnceAndUntilItExpires(bool documents)
     {
         using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         var (organization, owner) = await SetUpAsync(store);
         await store.CreateEnrollmentTokenAsync(new EnrollmentTokenRecord("t1", organization.Id, "hash-1", "mac", owner.OwnerPersonId, owner.Id, Start, Start.AddMinutes(10), null, null),
@@ -326,9 +412,12 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task TheWriterChecksNamesAfterOtherRequestsHaveCommitted()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TheWriterChecksNamesAfterOtherRequestsHaveCommitted(bool documents)
     {
         using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         var (organization, owner) = await SetUpAsync(store);
         var person = new PersonRecord("bea", organization.Id, "Béa", FleetOrganizationRoles.Member, Start);
@@ -344,9 +433,12 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task AnEnrollmentQueuedBeforeReplacementOrSuspensionCannotUseTheRetiredCode()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AnEnrollmentQueuedBeforeReplacementOrSuspensionCannotUseTheRetiredCode(bool documents)
     {
         using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         var (organization, owner) = await SetUpAsync(store);
         var person = new PersonRecord("bea", organization.Id, "Bea", FleetOrganizationRoles.Member, Start);
@@ -360,9 +452,12 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task OnlyAnOutstandingInvitationOrARefusedFirstDeviceAllowsANewCode()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OnlyAnOutstandingInvitationOrARefusedFirstDeviceAllowsANewCode(bool documents)
     {
         using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         var (organization, owner) = await SetUpAsync(store);
         var person = new PersonRecord("bea", organization.Id, "Bea", FleetOrganizationRoles.Member, Start);
@@ -383,9 +478,12 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
-    public async Task TheDeviceListGrowsOnlyFromItsLastEntry()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TheDeviceListGrowsOnlyFromItsLastEntry(bool documents)
     {
         using var root = new TempDirectory();
+        if (documents) root.UseDocuments();
         await using var store = await OpenAsync(root);
         var (organization, owner) = await SetUpAsync(store);
         await store.CreateEnrollmentTokenAsync(new EnrollmentTokenRecord("t1", organization.Id, "hash-1", null, owner.OwnerPersonId, owner.Id, Start, Start.AddHours(1), null, null),

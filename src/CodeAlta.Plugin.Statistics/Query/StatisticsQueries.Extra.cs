@@ -80,7 +80,7 @@ public sealed partial class StatisticsQueries
             }
         }
 
-        var counts = Aggregate(sql, query, single, FactTables.Details, ["SUM(f.n)"], ["name"], $"f.list = {(int)detail}")
+        var counts = Aggregate(sql, query, single, FactTables.Details, [SumOf("n")], ["name"], OneOf("list", (int)detail))
             .Where(static row => row.Values[0] > 0)
             .OrderByDescending(static row => row.Values[0])
             .ThenBy(static row => row.Keys[0], StringComparer.Ordinal)
@@ -116,7 +116,8 @@ public sealed partial class StatisticsQueries
     {
         var args = new List<object?>();
         var where = RunWhere(query, query.Plan.Range, args);
-        var total = (int)sql.ScalarLong($"SELECT COUNT(*) FROM {P}run r{RunJoin(query)}{where}", [.. args]);
+        var native = sql.Documents is { } documents ? DocumentRuns(documents, query, query.Plan.Range) : null;
+        var total = native?.Count ?? (int)sql.ScalarLong($"SELECT COUNT(*) FROM {P}run r{RunJoin(query)}{where}", [.. args]);
         var order = sort switch
         {
             "longest" => "(r.end_ms - r.start_ms - r.skipped_ms) DESC",
@@ -125,7 +126,15 @@ public sealed partial class StatisticsQueries
             _ => "r.start_ms DESC",
         };
         var limit = LimitOf(query.Request);
-        var runs = sql.Query(
+        var runs = native is not null
+            ? native.OrderByDescending(row => sort switch
+                {
+                    "longest" => RunDuration(row),
+                    "tokens" => row.Number("input_tokens") + row.Number("output_tokens"),
+                    "tools" => row.Number("tool_calls"),
+                    _ => row.Number("start_ms"),
+                }).ThenBy(row => row.Text("run_id"), StringComparer.Ordinal).Take(limit).Select(Sample).ToList()
+            : sql.Query(
             $"SELECT r.session_id, r.run_id, r.start_ms, r.end_ms - r.skipped_ms, r.outcome, r.sender, r.prompt_kind, r.prompt_chars, r.prompt_words, r.requests, r.tool_calls, r.tool_failures, r.input_tokens, r.output_tokens, r.answer_chars, r.answer_words, r.provider, r.model, r.effort FROM {P}run r{RunJoin(query)}{where} ORDER BY {order}, r.run_id LIMIT {limit.ToString(CultureInfo.InvariantCulture)}",
             static reader => new RunSample(
                 reader.GetString(0),
@@ -216,7 +225,9 @@ public sealed partial class StatisticsQueries
         var where = RunWhere(query, plan.Range, args);
         var rows = new Dictionary<string, AggRow>(StringComparer.Ordinal);
         var join = RunJoin(query);
-        foreach (var (startMs, sender) in sql.Query($"SELECT r.start_ms, r.sender FROM {P}run r{join}{where}", static reader => (reader.GetInt64(0), reader.GetInt64(1)), [.. args]))
+        foreach (var (startMs, sender) in sql.Documents is { } documents
+            ? DocumentRuns(documents, query, plan.Range).Select(row => (row.Number("start_ms"), row.Number("sender"))).ToList()
+            : sql.Query($"SELECT r.start_ms, r.sender FROM {P}run r{join}{where}", static reader => (reader.GetInt64(0), reader.GetInt64(1)), [.. args]))
         {
             var bucket = plan.OfQuarter((int)Math.Floor(startMs / (double)QuarterHour.Milliseconds));
             if (bucket >= 0)

@@ -1,9 +1,10 @@
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog;
 
 /// <summary>
-/// The SQLite database of one CodeAlta instance, shared by the application and its plugins.
+/// The database of one CodeAlta instance, shared by the application and its plugins.
 /// </summary>
 /// <remarks>
 /// Reads never wait for a writer. Writes run one at a time, in turn, each in one transaction. Every owner of
@@ -11,7 +12,10 @@ namespace CodeAlta.Catalog;
 /// </remarks>
 public interface IApplicationDatabase : IAsyncDisposable
 {
-    /// <summary>Gets the path of the database file.</summary>
+    /// <summary>The native document store. When present SQL callbacks are unavailable.</summary>
+    IProfileDocuments? Documents => null;
+
+    /// <summary>Gets the logical database root or the path of the local database file.</summary>
     string DatabasePath { get; }
 
     /// <summary>

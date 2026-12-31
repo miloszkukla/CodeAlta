@@ -20,11 +20,40 @@ caller without falling back to a local copy. Unregister the provider only after 
   or close. Journal offsets remain byte offsets. A stale conditional write raises `ProfileConflictException`.
 - `Commit` applies a whole batch atomically. An empty version requires a new item, a nonempty version
   requires a match, and a null version allows replacement. Use a single batch for dependent updates.
-- `DocumentDatabase` keeps a schema document and structured row documents under each logical database
-  name. Existing SQL callbacks run against an in-memory SQLite projection. A write compares the rows
-  and commits the changes together with a new schema revision before returning. Reads check that revision
-  before reusing a projection. Editing rows independently would bypass the revision check. Large writes
-  can be expensive because the projection processes the full set of rows. No SQLite file is required.
+- `IProfileDocuments.GetMany` reads explicit IDs. `Query` accepts validated field paths and scalar
+  parameters for equality, prefix, range and full-text searches. The provider performs the query.
+  A document-backed `ApplicationDatabase` exposes `Documents` and rejects SQL callbacks.
+- The journal index, session views, bookmarks, scheduled resumes, external headers, artifacts and search
+  each own document types and IDs. Search stores sources, items, chunks, activity and vectors. Word
+  queries select candidates by full text, then check phrases, permissions and ranking in the application.
+  The CLI retains a private disposable index for headless work.
+- Plugins use `IPluginDatabase.Documents` with IDs beneath `DocumentRoot`. The adapter checks every
+  path, including multi-reads and batches, and rejects calls after deactivation. Plugins that require
+  a `SqliteConnection` need to implement the document path to work with a document provider.
+- Statistics updates individual quarter-hour facts, runs, session records and the journal cursor in
+  a conditional batch. Reports aggregate the selected quarters in the requested time zone. The durable
+  archive uses immutable generations and a separate selection document with checksums.
+- Server uses `IServerStore`. Its document implementation stores individual coordinator records, with a
+  conditional head that orders transactions and audit entries. Backups and restores copy a consistent set
+  of documents. The SQLite implementation remains available for local deployments.
+
+### Filesystem boundary
+
+When adding persistence, resolve the logical name through the active provider before testing existence,
+checking length or timestamps, enumerating directories or opening a stream. In particular, CLI and TUI
+configuration, Node scope providers, Desktop fleet and artifact metadata, project rules and Jira settings
+can all be present while the corresponding physical file is absent.
+
+| Data | Intended location |
+| --- | --- |
+| Profile settings, catalogs, journals and managed attachments, plugin records, statistics, search and coordinator state | Selected storage provider |
+| Repository metadata under `.alta` | Project registration where configured, otherwise the checkout |
+| Working trees, Git transport bundles, browser downloads, script and sandbox working copies | Native tool directories |
+| Credentials, private keys, device authorizations, machine settings, locks and leases, process discovery | Local machine |
+| Installed software, browser profiles, logs, traces and disposable caches | Local machine |
+
+A logical path containing `.sqlite3` can be a namespace for documents. Only local database providers
+use a physical SQLite file. The SQLite details in the rest of this guide describe the local provider.
 
 ## Global root and instance state root
 

@@ -321,7 +321,7 @@ internal static class StatisticsCommands
         }
 
         var meta = await store.GetAllMetaAsync(context.CancellationToken).ConfigureAwait(false);
-        var sessions = await store.ReadAsync(sql => (int)sql.ScalarLong($"SELECT COUNT(*) FROM {store.Prefix}journal"), context.CancellationToken).ConfigureAwait(false);
+        var sessions = await store.ReadAsync(sql => sql.Documents?.Rows("journal").Count ?? (int)sql.ScalarLong($"SELECT COUNT(*) FROM {store.Prefix}journal"), context.CancellationToken).ConfigureAwait(false);
         var choice = meta.GetValueOrDefault("history.choice");
         var state = string.IsNullOrEmpty(choice) ? HistoryState.NeedsChoice
             : meta.GetValueOrDefault("history.stopped") == "1" ? HistoryState.StoppedHere
