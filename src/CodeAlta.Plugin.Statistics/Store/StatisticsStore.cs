@@ -46,6 +46,7 @@ internal sealed partial class StatisticsStore
 
     private const string DataUpdatedKey = "data.updated_ms";
     private readonly IPluginDatabase _database;
+    private readonly PluginDocumentScope? _documentScope;
     private readonly SemaphoreSlim _documentWriter = new(1, 1);
 
     /// <summary>Initializes the store over the database of the plugin.</summary>
@@ -68,6 +69,7 @@ internal sealed partial class StatisticsStore
         }
 
         _database = database;
+        _documentScope = (database as IPluginDocumentSource)?.DocumentScope;
         _archives = archives;
         Days = days;
         Prefix = database.TablePrefix;
@@ -93,7 +95,7 @@ internal sealed partial class StatisticsStore
     // read the archive again.
     internal async ValueTask InitializeAsync(bool restoreArchives, CancellationToken cancellationToken)
     {
-        if (_database.Documents is null)
+        if (_documentScope is null)
             await MigrateSqliteAsync(cancellationToken).ConfigureAwait(false);
 
         var version = await GetMetaAsync(RollupVersionKey, cancellationToken).ConfigureAwait(false);
@@ -309,13 +311,13 @@ internal sealed partial class StatisticsStore
     public async ValueTask<T> ReadAsync<T>(Func<SqlSession, T> read, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(read);
-        if (_database.Documents is not null)
+        if (_documentScope is { } scope)
         {
             return await Task.Run(() =>
             {
                 for (var attempt = 0; attempt < 3; attempt++)
                 {
-                    var documents = new StatisticsDocuments(_database, cancellationToken);
+                    var documents = new StatisticsDocuments(scope, cancellationToken);
                     using var session = new SqlSession(documents);
                     var result = read(session);
                     if (documents.Current) return result;
@@ -337,14 +339,14 @@ internal sealed partial class StatisticsStore
     public async ValueTask WriteAsync(Action<SqlSession> write, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(write);
-        if (_database.Documents is not null)
+        if (_documentScope is { } scope)
         {
             await _documentWriter.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 await Task.Run(() =>
                 {
-                    var documents = new StatisticsDocuments(_database, cancellationToken);
+                    var documents = new StatisticsDocuments(scope, cancellationToken);
                     using var session = new SqlSession(documents);
                     write(session);
                     documents.Commit();

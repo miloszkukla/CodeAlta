@@ -8,19 +8,31 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class PluginDatabaseTests
 {
     [TestMethod]
+    public void DocumentStorageDoesNotExtendThePublicPluginDatabaseContract()
+    {
+        foreach (var type in new[] { typeof(IPluginDatabase), typeof(PluginDatabase) })
+        {
+            Assert.IsNull(type.GetProperty("Documents"));
+            Assert.IsNull(type.GetProperty("DocumentRoot"));
+            Assert.IsNull(type.GetProperty(nameof(IPluginDocumentSource.DocumentScope)));
+        }
+    }
+
+    [TestMethod]
     public async Task DocumentNamespaces_ProtectBothReadsAndBatchesUntilPluginStops()
     {
         using var temp = new TestTempDirectory();
         await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
         using var lifetime = new CancellationTokenSource();
-        var first = new PluginDatabase(application.Database, "builtin:first", lifetime.Token);
-        var second = new PluginDatabase(application.Database, "builtin:second");
-        var store = first.Documents!;
-        var own = Path.Combine(first.DocumentRoot!, "records", "one");
-        var other = Path.Combine(second.DocumentRoot!, "records", "one");
+        IPluginDocumentSource first = new PluginDatabase(application.Database, "builtin:first", lifetime.Token);
+        IPluginDocumentSource second = new PluginDatabase(application.Database, "builtin:second");
+        var scope = first.DocumentScope!;
+        var store = scope.Store;
+        var own = Path.Combine(scope.Root, "records", "one");
+        var other = Path.Combine(second.DocumentScope!.Root, "records", "one");
         Assert.ThrowsExactly<ArgumentException>(() => store.Commit([new(own, [1]), new(other, [2])]));
         Assert.IsNull(store.Get(own));
-        Assert.ThrowsExactly<ArgumentException>(() => store.List(Path.Combine(first.DocumentRoot!, "..", "second_")));
+        Assert.ThrowsExactly<ArgumentException>(() => store.List(Path.Combine(scope.Root, "..", "second_")));
         Assert.ThrowsExactly<ArgumentException>(() => store.GetMany([own, other]));
         store.Commit([new(own, [1])]);
         Assert.IsNotNull(store.Get(own));
@@ -81,6 +93,7 @@ public sealed class PluginDatabaseTests
         await using var application = CreateApplicationDatabase(temp);
         var first = new PluginDatabase(application, "builtin:first");
         var second = new PluginDatabase(application, "builtin:second");
+        Assert.IsNull(((IPluginDocumentSource)first).DocumentScope);
         await first.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, "CREATE TABLE first_rows (id INTEGER); INSERT INTO first_rows VALUES (1);", token));
         await second.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, "CREATE TABLE second_rows (id INTEGER);", token));
 

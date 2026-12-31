@@ -20,7 +20,7 @@ internal sealed partial class StatisticsStore
     /// <returns>A task representing the rebuild.</returns>
     public async ValueTask RebuildRollupsAsync(CancellationToken cancellationToken = default)
     {
-        if (_database.Documents is not null)
+        if (_documentScope is not null)
         {
             // Document reports aggregate the selected quarters in the requested time zone.
             await SetMetaAsync(new Dictionary<string, string?>
