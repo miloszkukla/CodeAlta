@@ -192,12 +192,8 @@ public sealed class PluginRuntimeEndToEndTests
         // Build once, then activate the same assembly on both storage backends.
         foreach (var documents in new[] { false, true })
         {
-            await using var application = new CodeAlta.Catalog.ApplicationDatabase(new CodeAlta.Catalog.ApplicationDatabaseOptions
-            {
-                DatabasePath = Path.Combine(temp.Path, documents ? "documents" : "data", "alta.sqlite3"),
-                InMemory = documents,
-            });
-
+            await using var host = CodeAlta.Catalog.PrivateApplicationDatabase.Create(temp.Path, inMemory: documents);
+            var application = host.Database;
             var loadResult = new PluginAssemblyLoader().Load(buildResult);
             Assert.IsTrue(loadResult.Succeeded, string.Join(Environment.NewLine, loadResult.Diagnostics.Select(static diagnostic => diagnostic.Message)));
             var discoveredType = new PluginTypeDiscoveryService().Discover(loadResult).Single();
