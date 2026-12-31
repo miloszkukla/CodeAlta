@@ -122,6 +122,51 @@ public sealed class DocumentPluginDatabaseTests
     }
 
     [TestMethod]
+    public async Task MixedPluginStorage_ListsAndDropsNativeCollectionsAndSqlTablesTogether()
+    {
+        using var temp = new TestTempDirectory();
+        await using var backing = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        var documents = new FailingDocuments(backing.Database.Documents!);
+        using var registration = ProfileDocuments.Register(backing.Directory, documents);
+        await using var database = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = backing.Database.DatabasePath });
+        var plugin = await CreateCounterAsync(database);
+        var note = Path.Combine(database.DatabasePath, "plugins", plugin.TablePrefix, "notes", "one.json");
+        var version = documents.Commit([new(note, "{}"u8.ToArray(), "", Json: true)])[0];
+        var expected = new[] { "sample_counter", "sample_notes" };
+        CollectionAssert.AreEqual(expected, (await database.ListTablesAsync(plugin.TablePrefix)).ToArray());
+
+        var failure = new IOException("Cannot publish the SQL change.");
+        documents.CommitFailure = failure;
+        var caught = await Assert.ThrowsExactlyAsync<IOException>(async () =>
+            await database.DropTablesAsync("plugin:sample", plugin.TablePrefix));
+        Assert.AreSame(failure, caught);
+        Assert.AreEqual(version, documents.Get(note)!.Version);
+        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
+        Assert.AreEqual(1, await database.GetVersionAsync("plugin:sample"));
+
+        CollectionAssert.AreEquivalent(expected, (await database.DropTablesAsync("plugin:sample", plugin.TablePrefix)).ToArray());
+        Assert.IsNull(documents.Get(note));
+        Assert.IsEmpty(await database.ListTablesAsync(plugin.TablePrefix));
+        Assert.AreEqual(0, await database.GetVersionAsync("plugin:sample"));
+    }
+
+    [TestMethod]
+    public async Task MissingHeader_DoesNotReinitializeCommittedPages()
+    {
+        using var temp = new TestTempDirectory();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        var database = application.Database;
+        var plugin = await CreateCounterAsync(database);
+        var documents = database.Documents!;
+        var head = documents.Get(Path.Combine(database.DatabasePath, "plugin-sql", "head.json"))!;
+        documents.Commit([new(head.Path, null, head.Version)]);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await CreateCounterAsync(database));
+        Assert.IsNull(documents.Get(head.Path));
+        documents.Commit([new(head.Path, head.Content, "", Json: true)]);
+        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
+    }
+
+    [TestMethod]
     public async Task Read_IsReadOnlyAndSeesThePreviousCommitInsideAWrite()
     {
         using var temp = new TestTempDirectory();

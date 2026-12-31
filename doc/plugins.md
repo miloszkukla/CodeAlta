@@ -416,7 +416,7 @@ no native bridge, so plugin calls cannot be services of that contract. Instead:
 | --- | --- | --- |
 | `Services.Settings` (`IPluginSettingsService`) | The settings the plugin declares (`GetSettings()`), which the user changes in Settings and agents with `alta settings` | `config.toml` under `[plugins.<id>]`: the user's file, or the project's for a setting of each project (`PluginSettingsStore`) |
 | `Services.State` (`IPluginStateStore`) | Small documents read and written whole | JSON items in the user, instance, session or project scope of the plugin |
-| `Services.Database` (`IPluginDatabase`) | Records that need queries or related writes | Plugin documents or SQLite tables in the [application database](catalog-and-config.md#profile-storage) |
+| `Services.Database` (`IPluginDatabase`) | Records that need queries or related writes | SQL tables managed by the host in the [application database](catalog-and-config.md#profile-storage) |
 
 Settings are declared, not stored by the plugin: the host validates them (`PluginSettingValidation`), writes one key
 of the table with `ConfigTableSyntax` so the rest of the file stays, and gives each plugin a view of its own keys whose
@@ -429,13 +429,16 @@ the storage provider for each item. A path from `GetDirectory` can be a logical 
 directory on disk. Using `System.IO.File` directly at that path bypasses the selected provider.
 
 Check `Services.Database.HasDatabase` before using the database. Some hosts only provide the catalog.
-When `Services.Database.Documents` is available, combine `DocumentRoot` with a relative name for each
-record. The adapter limits reads, queries and writes to the plugin's own namespace. `Get` loads a
-record by ID. `Query` filters JSON fields. `Commit` saves related changes together, and an expected
-version guards against overwriting a concurrent change. The Statistics plugin implements both
-providers. SQL callbacks require SQLite and have no automatic translation to document operations.
+Call `MigrateAsync`, `ReadAsync` and `WriteAsync` with the supplied `SqliteConnection` on either backend.
+The host manages the transaction. Keep commands and readers within the callback and use `TablePrefix`
+for your schema. Avoid relying on a filename or opening a second connection from its connection string.
 
-With SQLite, the database service gives each plugin a stable `TablePrefix` from its key, versioned migrations run in one write
+On document storage the host loads the pages a SQL statement needs and commits changed pages directly
+to the provider. SQL execution stays in the bundled SQLite engine. A competing client may cause a
+version conflict. Reload the affected data before deciding whether to repeat the operation.
+See [SQL plugin compatibility](catalog-and-config.md#sql-plugin-compatibility).
+
+The database service gives each plugin a stable `TablePrefix` from its key, versioned migrations run in one write
 transaction, reads on a connection that never waits for a writer, and writes in turn with every other writer of the
 application. A migration that touches an object outside its prefix is rolled back: a plugin is trusted, so this is a
 checked convention, not a wall. Writes must stay short (others wait), and a write cannot start another write. When

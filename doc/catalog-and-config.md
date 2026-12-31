@@ -22,14 +22,14 @@ caller without falling back to a local copy. Unregister the provider only after 
   requires a match, and a null version allows replacement. Use a single batch for dependent updates.
 - `IProfileDocuments.GetMany` reads explicit IDs. `Query` accepts validated field paths and scalar
   parameters for equality, prefix, range and full-text searches. The provider performs the query.
-  A document-backed `ApplicationDatabase` exposes `Documents` and rejects SQL callbacks.
+  Application stores use `IApplicationDatabase.Documents` when present. Only plugin callbacks can open a SQL connection on a document host.
 - The journal index, session views, bookmarks, scheduled resumes, external headers, artifacts and search
   each own document types and IDs. Search stores sources, items, chunks, activity and vectors. Word
   queries select candidates by full text, then check phrases, permissions and ranking in the application.
   The CLI retains a private disposable index for headless work.
-- Plugins use `IPluginDatabase.Documents` with IDs beneath `DocumentRoot`. The adapter checks every
-  path, including multi-reads and batches, and rejects calls after deactivation. Plugins that require
-  a `SqliteConnection` need to implement the document path to work with a document provider.
+- Plugins use the existing `IPluginDatabase` callbacks. The host supplies a real `SqliteConnection`
+  and maps its page I/O to the selected store. The built-in Statistics plugin uses a private, scoped
+  document adapter for its native queries. Unloading the plugin cancels access to that scope.
 - Statistics updates individual quarter-hour facts, runs, session records and the journal cursor in
   a conditional batch. Reports aggregate the selected quarters in the requested time zone. The durable
   archive uses immutable generations and a separate selection document with checksums.
@@ -65,8 +65,22 @@ chooses where Git and browsers can open real directories and whether to keep ver
 packages. A complete package has an immutable set of chunks and a completion marker published last.
 The installer checks the release digest again before using a restored package.
 
+### SQL plugin compatibility
+
 A logical path containing `.sqlite3` can be a namespace for documents. Only local database providers
-use a physical SQLite file. The SQLite details in the rest of this guide describe the local provider.
+use a physical SQLite file. With document storage, plugins that execute SQL share a separate logical
+database under `data/alta.sqlite3/plugin-sql/`. The host registers a private SQLite virtual file system
+(VFS) for this purpose. Each callback uses a fresh unpooled connection. The VFS loads individual
+16 KiB pages by ID on demand. Temporary tables and the rollback journal are volatile. A successful
+write commits its dirty pages, any truncation and the versioned head in one conditional batch.
+The same batch includes changes to the plugin's migration version. An aborted callback publishes
+nothing. There is no file to synchronize or database image to load on startup.
+
+The application serializes local writes. A competing client can invalidate the version a callback
+started from. If a reader encounters a page newer than its snapshot or a write loses the head version
+check, the operation fails with `ProfileConflictException`. The host never automatically replays
+plugin code. Restore the head and all pages together. The SQLite file management details below
+describe the local provider.
 
 ### RavenDB storage
 

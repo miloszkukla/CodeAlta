@@ -247,11 +247,19 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     /// </exception>
     /// <exception cref="ObjectDisposedException">The database was disposed.</exception>
     /// <exception cref="SqliteException">SQLite failed; a lock that outlasts the busy timeout is error 5 or 6.</exception>
-    public async ValueTask<T> WriteAsync<T>(
+    public ValueTask<T> WriteAsync<T>(
         string owner,
         Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
         bool recoverDamagedFile,
         CancellationToken cancellationToken = default)
+        => WriteCoreAsync(owner, write, recoverDamagedFile, cancellationToken, null);
+
+    private async ValueTask<T> WriteCoreAsync<T>(
+        string owner,
+        Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
+        bool recoverDamagedFile,
+        CancellationToken cancellationToken,
+        IReadOnlyList<ProfileChange>? pluginDeletes)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentNullException.ThrowIfNull(write);
@@ -272,7 +280,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                 _currentWrite.Value = scope;
                 try
                 {
-                    if (plugin) return await RunPluginSqlAsync(write, readOnly: false, cancellationToken).ConfigureAwait(false);
+                    if (plugin) return await RunPluginSqlAsync(write, readOnly: false, cancellationToken, pluginDeletes).ConfigureAwait(false);
                     return await RunWriteAsync(owner, write, cancellationToken).ConfigureAwait(false);
                 }
                 finally
@@ -409,10 +417,11 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     public async ValueTask<IReadOnlyList<string>> ListTablesAsync(string tablePrefix, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
+        IReadOnlyList<string> native = [];
         if (_documents is not null)
         {
-            var native = PluginCollections(tablePrefix, drop: false, cancellationToken);
-            if (native.Count > 0 || _documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null) return native;
+            native = PluginCollections(tablePrefix, deletes: null, cancellationToken);
+            if (_documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null) return native;
         }
         return await ReadAsync(
                 _documents is null ? "database" : "plugin:catalog",
@@ -422,6 +431,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     return (IReadOnlyList<string>)objects
                         .Where(item => item.Type == "table" && item.Name.StartsWith(tablePrefix, StringComparison.OrdinalIgnoreCase))
                         .Select(static item => item.Name)
+                        .Union(native, StringComparer.OrdinalIgnoreCase)
                         .Order(StringComparer.OrdinalIgnoreCase)
                         .ToArray();
                 },
@@ -451,13 +461,22 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
+        IReadOnlyList<string> native = [];
+        List<ProfileChange>? deletes = null;
         if (_documents is not null)
         {
+            // A plugin that changed storage formats may own both collections and SQL tables.
+            // Remove them in the same conditional batch as its migration version.
             ThrowIfInsideWrite($"Dropping tables of '{owner}'");
-            var native = PluginCollections(tablePrefix, drop: true, cancellationToken);
-            if (native.Count > 0 || !UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null) return native;
+            deletes = [];
+            native = PluginCollections(tablePrefix, deletes, cancellationToken);
+            if (!UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(DatabasePath)) is null)
+            {
+                if (deletes.Count > 0) _documents.Commit(deletes);
+                return native;
+            }
         }
-        return await WriteAsync<IReadOnlyList<string>>(
+        return await WriteCoreAsync<IReadOnlyList<string>>(
                 owner,
                 async (connection, token) =>
                 {
@@ -482,10 +501,11 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     command.CommandText = $"DELETE FROM {MetaTable} WHERE owner = $owner;";
                     command.Parameters.AddWithValue("$owner", owner);
                     await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                    return tables;
+                    return native.Count == 0 ? tables : tables.Union(native, StringComparer.OrdinalIgnoreCase).ToArray();
                 },
                 recoverDamagedFile,
-                cancellationToken)
+                cancellationToken,
+                deletes)
             .ConfigureAwait(false);
     }
 
@@ -601,7 +621,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         return path;
     }
 
-    private IReadOnlyList<string> PluginCollections(string prefix, bool drop, CancellationToken cancellationToken)
+    private IReadOnlyList<string> PluginCollections(string prefix, List<ProfileChange>? deletes, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
@@ -610,7 +630,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         var entries = _documents!.ListMetadata(root);
         var names = entries.Select(item => prefix + item.Path[root.Length..].Split(Path.DirectorySeparatorChar)[0])
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        if (drop && entries.Count > 0) _documents.Commit(entries.Select(item => new ProfileChange(item.Path, null, item.Version)).ToArray());
+        deletes?.AddRange(entries.Select(item => new ProfileChange(item.Path, null, item.Version)));
         return names;
     }
 
@@ -751,7 +771,8 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private bool UsesPluginSql(string owner) => _documents is not null && owner.StartsWith("plugin:", StringComparison.Ordinal);
 
     private async ValueTask<T> RunPluginSqlAsync<T>(
-        Func<SqliteConnection, CancellationToken, ValueTask<T>> callback, bool readOnly, CancellationToken cancellationToken)
+        Func<SqliteConnection, CancellationToken, ValueTask<T>> callback, bool readOnly, CancellationToken cancellationToken,
+        IReadOnlyList<ProfileChange>? pluginDeletes = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var pages = new PluginPageFile(_documents!, DatabasePath);
@@ -776,7 +797,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                 else result = await InTransactionAsync(connection, callback, cancellationToken).ConfigureAwait(false);
             }
             pages.ThrowIfFailed();
-            if (!readOnly) pages.Commit();
+            if (!readOnly) pages.Commit(pluginDeletes);
             return result;
         }
         catch
@@ -889,7 +910,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private async ValueTask EnsureReadyAsync(CancellationToken cancellationToken)
     {
         if (_documents is not null)
-            throw new NotSupportedException("SQLite callbacks require file system storage. Use the document API of the selected provider.");
+            throw new NotSupportedException("Only plugins can use SQL callbacks with document storage. Application stores must use the document API.");
 
         if (Volatile.Read(ref _ready) && File.Exists(DatabasePath))
         {
