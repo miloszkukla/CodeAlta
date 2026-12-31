@@ -14,6 +14,7 @@ import type { RuntimeObservationControls } from "./RuntimeObservation";
 import { sessionRunning } from "./runtimeObservations";
 import { tabKey } from "./sessionTabs";
 import { checkableChecked, checkedRange, sessionDeletionPlan, treeCheckState, withChecked, withCheckedTree } from "./sessionBrowserSelection";
+import { sessionDeletionDetail } from "./sessionDeletionMessages";
 import { sessionTime } from "./sessionTime";
 import { plainTitle } from "./sessionTitle";
 import { useShellLanguage } from "./shellLanguage";
@@ -374,8 +375,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
           title={plan.order.length === 0 ? t("Nothing can be deleted.") : plan.order.length === 1 ? t("Delete this session?") : t("Delete {count} sessions?", { count: plan.order.length })}
           // Several sessions are counted in the title: none of them is named, since none matters more than the others.
           subject={plan.order.length === 1 ? plainTitle(plan.order[0].title) : ""}
-          detail={plan.order.length === 1 ? t("Its history is deleted and cannot be restored. The files of the project are kept.")
-            : t("Their history is deleted and cannot be restored. The files of the projects are kept.")}
+          detail={sessionDeletionDetail(t, plan.order.length)}
           confirmLabel={t("Delete")} onConfirm={() => void deleteChecked()} onCancel={() => { worktreeChecks.current++; setCheckingWorktrees(false); setDeletingChecked(null); }}>
           {plan.kept.length > 0 && <div className="confirm-kept">
             <p>{plan.kept.length === 1 ? t("One of them has child sessions you did not select: it is kept.")
@@ -394,7 +394,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
         <Button size="small" variant="minimal" intent="danger" text={archive.deleteAsks ? `${t("Delete")}…` : t("Delete")} disabled={!selectedMutable || archive.busy}
           onClick={() => { if (selectedRow && selectedMutable) askRemove(selectedRow); }} />
         {deleting && selectedRow?.id === deleting.id && layer && <PortalProvider portalContainer={layer}><ConfirmPopover placement="top-end" title={t("Delete this session?")} subject={plainTitle(selectedRow.title)}
-          detail={t("Its history is deleted and cannot be restored. The files of the project are kept.")}
+          detail={sessionDeletionDetail(t)}
           confirmLabel={t("Delete")} intent="danger" busy={archive.busy} error={deleting.error}
           onConfirm={remember => void remove(selectedRow, remember)} onCancel={() => setDeleting(null)} /></PortalProvider>}
       </span>

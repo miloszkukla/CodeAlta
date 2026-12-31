@@ -272,6 +272,7 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     await until(`!!${deleteEntry}`, "delete entry in the other scope");
     await evaluate(`${deleteEntry}.click()`);
     await until("document.querySelector('.confirm-subject')?.textContent === 'one'", "delete the project session, not the chat");
+    assert.equal(await evaluate("document.querySelector('.confirm-form p').textContent.includes('uncounted activity')"), true);
     await evaluate("document.querySelector('.confirm-form button.bp6-intent-danger').click()");
     await until("settingsShellFixture.deleteRequests.length === 1", "delete sent");
     assert.deepEqual(await evaluate("settingsShellFixture.deleteRequests.map(r=>[r.sessionId,r.projectId,r.confirmedTitle])"), [["one","project","one"]]);

@@ -27,6 +27,12 @@ export const sessionChildrenMessages = {
   "Delete with all child sessions…": ["Eliminar con todas las sesiones hijas…", "Supprimer avec toutes les sessions enfants…", "Mit allen untergeordneten Sitzungen löschen …", "すべての子セッションとともに削除…", "连同所有子会话一起删除…"],
   "Delete {count} sessions?": ["¿Eliminar {count} sesiones?", "Supprimer {count} sessions ?", "{count} Sitzungen löschen?", "{count} 件のセッションを削除しますか？", "删除 {count} 个会话？"],
   "Delete all": ["Eliminar todo", "Tout supprimer", "Alle löschen", "すべて削除", "全部删除"],
+  "If Statistics is off or still catching up, uncounted activity will be lost.": [
+    "Si Estadísticas está desactivado o aún se está actualizando, se perderá la actividad que no haya registrado.",
+    "Si les statistiques sont désactivées ou en cours de mise à jour, l’activité qui n’a pas encore été comptabilisée sera perdue.",
+    "Wenn die Statistik deaktiviert ist oder noch aktualisiert wird, gehen bisher nicht erfasste Aktivitäten verloren.",
+    "統計がオフまたは集計中の場合、まだ集計されていないアクティビティは失われます。",
+    "如果统计功能已关闭或仍在更新，尚未统计的活动将会丢失。"],
   "This session and the session below it are deleted with their history. Projects and their files are kept.": [
     "Esta sesión y la sesión que tiene debajo se eliminan con su historial. Los proyectos y sus archivos se conservan.",
     "Cette session et la session en dessous sont supprimées avec leur historique. Les projets et leurs fichiers sont conservés.",

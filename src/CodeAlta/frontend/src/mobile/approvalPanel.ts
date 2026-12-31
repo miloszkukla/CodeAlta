@@ -2,6 +2,7 @@ import { ApiError, failureText, SignedOutError, type Api } from "./api";
 import { approvalIsBlind, approvalKey, approvalMarkKey, approvalQuestion, approvalSubject, approvalTakeOver } from "./approval";
 import type { ApprovalAutomation, ApprovalRequest, Live } from "./contract";
 import { el, icon } from "./dom";
+import { deletionStatisticsWarning } from "../sessionDeletionMessages";
 
 /** How long the choices of a request stay off once it shows: a tap meant for the request before does not answer it. */
 export const approvalArmDelay = 400;
@@ -116,7 +117,7 @@ export function createApprovalPanel(options: Readonly<{
     const blind = approvalIsBlind(request);
     if (request.kind === "sessionDeletion") card.append(el(document, "p", "approval-warning", blind
       ? "The machine of this session does not say which sessions: answer this request on the computer."
-      : "These sessions and the sessions below them are deleted with their history: they cannot be restored."));
+      : "These sessions and the sessions below them are deleted with their history: they cannot be restored. " + deletionStatisticsWarning));
     if (request.shortened) card.append(el(document, "p", "approval-warning", "This request is too long to show in full: allowing it allows more than what is shown here."));
     if (state.note) {
       const note = el(document, "p", "ask-note", state.note);

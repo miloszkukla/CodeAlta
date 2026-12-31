@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { WorkspaceProject } from "#neoastra";
 import { ConfirmPopover } from "../ConfirmPopover";
 import type { ProjectDeleteOutcome, ProjectDeleteTarget } from "../projectDeletion";
+import { deletionStatisticsWarning } from "../sessionDeletionMessages";
 import type { useShellLanguage } from "../shellLanguage";
 
 /** Presents a project deletion and its outcome while the workspace holds the captured target and mutation lock. */
@@ -21,7 +22,8 @@ export function useProjectDeleteQuestion({ target, project, busy, onConfirm, onC
 
   const question = target && project && target.id === project.id ? { id: target.id,
     form: <ConfirmPopover always title={t("Delete this project?")} subject={project.name}
-      detail={t("It is removed from CodeAlta and its sessions are deleted: they cannot be restored. Its folder and its files are kept.")}
+      detail={t("It is removed from CodeAlta and its sessions are deleted: they cannot be restored. Its folder and its files are kept.")
+        + " " + t(deletionStatisticsWarning)}
       confirmLabel={t("Delete")} intent="danger" busy={busy} error={error || null}
       onConfirm={onConfirm}
       onCancel={() => { onCancel(); clearError(); }} /> } : undefined;

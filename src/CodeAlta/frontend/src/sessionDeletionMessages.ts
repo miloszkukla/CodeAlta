@@ -1,5 +1,17 @@
 import type { MessageKey } from "./localization";
 
+// Explicit deletion does not wait for Statistics. Warn about unread activity without implying that
+// the counts already in reports disappear, or that the plugin is active on another machine.
+export const deletionStatisticsWarning = "If Statistics is off or still catching up, uncounted activity will be lost.";
+
+/** What a deletion of one or more sessions removes, before the user decides. */
+export function sessionDeletionDetail(t: (key: MessageKey) => string, count = 1): string {
+  if (count === 0) return "";
+  const history = count === 1 ? t("Its history is deleted and cannot be restored. The files of the project are kept.")
+    : t("Their history is deleted and cannot be restored. The files of the projects are kept.");
+  return history + " " + t(deletionStatisticsWarning);
+}
+
 /** Why the node refused a deletion, or why its outcome is unknown. */
 export function remoteDeletionMessage(code: string): MessageKey {
   switch (code) {

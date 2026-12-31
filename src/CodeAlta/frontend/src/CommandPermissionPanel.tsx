@@ -4,6 +4,7 @@ import type { SessionPermissionCommand, sessionPermissions } from "#neoastra";
 import { AppIcon } from "./AppIcon";
 import { PaneObservingContext } from "./hostReadsContext";
 import { formatFileSize } from "./editor/editorDocuments";
+import { deletionStatisticsWarning } from "./sessionDeletionMessages";
 import { feedbackGoesWithDenial, offersAllowAlways, signInOf, type CommandDecision, type createPermissionReviewer, type PermissionReviewState } from "./sessionPermissions";
 import { useShellLanguage } from "./shellLanguage";
 
@@ -275,7 +276,7 @@ export function CommandPermissionPanel({ reviewer, epoch, sessionId, canReview, 
       : entry.kind === "sessionDeletion" && entry.sessionDeletion
       ? <>
         <pre data-permission-session-deletion>{entry.sessionDeletion.detail}</pre>
-        <p className="detail">{t("An agent asks to delete these sessions and the sessions below them, with their history. They cannot be restored.")}</p>
+        <p className="detail">{t("An agent asks to delete these sessions and the sessions below them, with their history. They cannot be restored.")} {t(deletionStatisticsWarning)}</p>
       </>
       : entry.kind === "credential" && entry.credential
       ? <>

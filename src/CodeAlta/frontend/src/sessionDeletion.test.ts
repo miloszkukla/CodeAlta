@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceSnapshot } from "#neoastra";
 import { createMutationCapability } from "./sessionOperations";
+import { locales, translate } from "./localization";
+import { deletionStatisticsWarning, sessionDeletionDetail } from "./sessionDeletionMessages";
 import { confirmDeletedSession, createSessionDeletion, deletedSessionRecovery, deleteSelectionCurrent, hostSessionPresence, sessionDeletionMessage } from "./sessionDeletion";
 
 const epoch = "11111111-1111-4111-8111-111111111111";
@@ -13,6 +15,17 @@ const reply = (status: string, overrides = {}) => ({ status, hostEpoch: epoch, s
 const snapshot: WorkspaceSnapshot = { configured: true, projects: [{ id: "p1", name: "Project", path: project.projectPath, archived: false }],
   sessions: [{ messageCount: null, automationId: null, worktreePath: null, worktreeRoot: null, worktreeName: null, worktreeMissing: false, forkedFromSessionId: null, forkedFromTitle: null, forkKind: null, forkTurnCount: 0, rewindCount: 0, archived: false, archivedAt: null, spaceId: null, createdAt: null, id: "s2", title: "Kept", fullTitle: "Kept", fullTitleTruncated: false, parentSessionId: null, scopeKind: "project", projectId: "p1", lineageIssue: null, workspacePath: project.projectPath, providerKey: "fixture", updatedAt: "2026-01-01T00:00:00Z" }],
   projectsTruncated: false, sessionsTruncated: false, displayTextTruncated: false };
+
+test("session deletion warns about uncounted activity in every language, only when sessions can be deleted", () => {
+  for (const locale of locales) {
+    const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+    const warning = t(deletionStatisticsWarning);
+    if (locale !== "en") assert.notEqual(warning, deletionStatisticsWarning);
+    assert.ok(sessionDeletionDetail(t, 1).endsWith(warning));
+    assert.ok(sessionDeletionDetail(t, 3).endsWith(warning));
+    assert.equal(sessionDeletionDetail(t, 0), "");
+  }
+});
 
 test("a delete freezes scope, session identity and listed title; recovered selection stays in exact scope", async () => {
   let request: unknown;
