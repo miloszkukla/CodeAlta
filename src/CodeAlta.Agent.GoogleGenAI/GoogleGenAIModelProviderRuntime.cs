@@ -97,7 +97,7 @@ public sealed class GoogleGenAIModelProviderRuntime : IAgentModelProviderRuntime
     private static IModelProviderTurnExecutor CreateTurnExecutor(GoogleGenAIProviderOptions provider)
     {
         return new ChatClientTurnExecutor(
-            (providerDescriptor, cancellationToken) => CreateChatClientAsync(provider, providerDescriptor, cancellationToken),
+            (request, cancellationToken) => CreateChatClientAsync(provider, request, cancellationToken),
             (providerDescriptor, cancellationToken) => ListModelsAsync(provider, providerDescriptor, cancellationToken),
             classifyFailure: ClassifyFailure)
         {
@@ -174,16 +174,16 @@ public sealed class GoogleGenAIModelProviderRuntime : IAgentModelProviderRuntime
 
     // The SDK asks again on its own for a service that is unavailable for a moment; a 429 carries its delay and is left
     // to the fallback.
-    private static HttpRetryOptions CreateRetryOptions()
+    private static HttpRetryOptions CreateRetryOptions(bool isPromptPrediction)
         => new()
         {
-            Attempts = 3,
+            Attempts = isPromptPrediction ? 1 : 3,
             HttpStatusCodes = [408, 500, 502, 503, 504],
         };
 
     private static ValueTask<IChatClient> CreateChatClientAsync(
         GoogleGenAIProviderOptions provider,
-        ModelProviderRuntimeDescriptor providerDescriptor,
+        AgentTurnRequest request,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -192,7 +192,7 @@ public sealed class GoogleGenAIModelProviderRuntime : IAgentModelProviderRuntime
             return ValueTask.FromResult(provider.ChatClientFactory());
         }
 
-        var client = CreateSdkClient(provider);
+        var client = CreateSdkClient(provider, request.IsPromptPrediction);
         return ValueTask.FromResult<IChatClient>(new OwnedChatClient(client.AsIChatClient(), client));
     }
 
@@ -244,7 +244,7 @@ public sealed class GoogleGenAIModelProviderRuntime : IAgentModelProviderRuntime
             provider.ModelsIncludeRegex);
     }
 
-    internal static Client CreateSdkClient(GoogleGenAIProviderOptions provider)
+    internal static Client CreateSdkClient(GoogleGenAIProviderOptions provider, bool isPromptPrediction = false)
     {
         var httpOptions = new HttpOptions
         {
@@ -255,7 +255,7 @@ public sealed class GoogleGenAIModelProviderRuntime : IAgentModelProviderRuntime
             Headers = provider.ExtraHeaders is null
                 ? null
                 : new Dictionary<string, string>(provider.ExtraHeaders, StringComparer.OrdinalIgnoreCase),
-            RetryOptions = CreateRetryOptions(),
+            RetryOptions = CreateRetryOptions(isPromptPrediction),
         };
         return new Client(
             vertexAI: provider.UseVertexAI,

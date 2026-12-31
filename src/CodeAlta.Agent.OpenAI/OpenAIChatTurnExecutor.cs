@@ -51,7 +51,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         try
         {
             var protocolTrace = OpenAIProtocolTraceLogger.Create(provider.ProtocolTracing, request);
-            var client = OpenAIProviderSdkFactory.CreateChatClient(provider, request.ModelId, protocolTrace);
+            var client = OpenAIProviderSdkFactory.CreateChatClient(provider, request.ModelId, protocolTrace, request.IsPromptPrediction);
             var modelRequest = OpenAIModelRequestOverrides.Find(provider.ModelRequestOverrides, request.ModelId);
             using var headerScope = provider.RequestHeaderContext?.Push(
                 OpenAIRequestHeaderPlaceholders.ForTurn(provider.ExtraHeaders, modelRequest, request));
@@ -68,7 +68,8 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
                 {
                     return await StreamAsync(request, client, messages, options, attempt, onUpdate, protocolTrace, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception exception) when (ShouldAskAgain(exception, attempt, attemptNumber - 1, cancellationToken, out var delay, out var reason))
+                catch (Exception exception) when (!request.IsPromptPrediction &&
+                    ShouldAskAgain(exception, attempt, attemptNumber - 1, cancellationToken, out var delay, out var reason))
                 {
                     Logger.Warn($"The response of an OpenAI chat turn stopped; asking again provider={request.Provider.ProviderKey} model={request.ModelId ?? "(none)"} session={request.SessionId} run={request.RunId.Value} attempt={attemptNumber}: {AgentErrorData.RedactText(exception.Message)}");
                     protocolTrace?.WriteLine($"!!! retry attempt={attemptNumber} reason={reason} error={SanitizeProtocolTraceValue(exception.Message)}");
@@ -178,6 +179,19 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
                     toolState.Arguments.Append(argumentDelta);
                 }
             }
+        }
+
+        // A filter or the output cap can leave no visible text but still report billable tokens in the last chunk.
+        // Keep that usage and discard any partial prediction, even when the text happens to be valid JSON.
+        if (request.IsPromptPrediction && (refused || finishReason != ChatFinishReason.Stop ||
+            streamedAssistantContent.Length == 0 || streamedToolCalls.Count != 0))
+        {
+            return new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+                SuppressPromptPrediction = true,
+                Usage = CreateUsage(request, modelId, usage),
+            };
         }
 
         // A stream that ends after its reasoning without a finish reason was cut: a degraded provider (DeepSeek) ends
@@ -482,6 +496,10 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         }
 
         OpenAIExtraBodyPatchHelper.Apply(ref options.Patch, extraBody);
+
+        // On the OpenAI API, omitting the tier inherits the project's priority setting.
+        if (request.IsPromptPrediction && OpenAIResponsesTurnExecutor.IsOfficialOpenAIResponsesEndpoint(provider))
+            options.Patch.Set("$.service_tier"u8, "default");
 
         var allowStrictTools = request.Provider.Profile?.SupportsStrictTools ?? provider.Profile?.SupportsStrictTools ?? false;
         var supportsTypeUnions = request.Provider.Profile?.SupportsToolSchemaTypeUnions ?? provider.Profile?.SupportsToolSchemaTypeUnions ?? true;

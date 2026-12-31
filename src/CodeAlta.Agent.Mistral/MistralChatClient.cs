@@ -23,6 +23,7 @@ internal sealed class MistralChatClient : IChatClient
     private readonly string? _apiKey;
     private readonly HttpClient _httpClient;
     private readonly bool _disposeHttpClient;
+    private readonly bool _isPromptPrediction;
     private ChatClientMetadata? _metadata;
 
     public MistralChatClient(MistralProviderOptions provider)
@@ -30,12 +31,13 @@ internal sealed class MistralChatClient : IChatClient
     {
     }
 
-    public MistralChatClient(MistralProviderOptions provider, string? apiKey)
+    public MistralChatClient(MistralProviderOptions provider, string? apiKey, bool isPromptPrediction = false)
     {
         ArgumentNullException.ThrowIfNull(provider);
 
         _provider = provider;
         _apiKey = apiKey;
+        _isPromptPrediction = isPromptPrediction;
         _httpClient = provider.HttpClient ?? new HttpClient();
         _disposeHttpClient = provider.HttpClient is null;
     }
@@ -139,7 +141,7 @@ internal sealed class MistralChatClient : IChatClient
         ChatOptions? options,
         CancellationToken cancellationToken)
     {
-        var maxAttempts = GetMaxRetryAttempts(_provider);
+        var maxAttempts = _isPromptPrediction ? 1 : GetMaxRetryAttempts(_provider);
         for (var attempt = 0; ; attempt++)
         {
             using var request = CreateRequest(messages, options);

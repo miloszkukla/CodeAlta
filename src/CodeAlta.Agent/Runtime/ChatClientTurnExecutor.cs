@@ -25,7 +25,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.Runtime");
 
-    private readonly Func<ModelProviderRuntimeDescriptor, CancellationToken, ValueTask<IChatClient>> _chatClientFactory;
+    private readonly Func<AgentTurnRequest, CancellationToken, ValueTask<IChatClient>> _chatClientFactory;
     private readonly Func<ModelProviderRuntimeDescriptor, CancellationToken, Task<IReadOnlyList<AgentModelInfo>>> _listModelsAsync;
     private readonly Func<AgentTurnRequest, AgentReasoningEffort, bool>? _supportsReasoningEffort;
     private readonly Action<AgentTurnRequest, ChatOptions>? _configureOptions;
@@ -40,7 +40,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatClientTurnExecutor"/> class.
     /// </summary>
-    /// <param name="chatClientFactory">Factory that creates an <see cref="IChatClient"/> for a provider.</param>
+    /// <param name="chatClientFactory">Factory that creates an <see cref="IChatClient"/> with the retry policy of this request.</param>
     /// <param name="listModelsAsync">Delegate that lists models for a provider.</param>
     /// <param name="supportsReasoningEffort">
     /// Optional provider-specific fallback for reasoning-effort support when model metadata is unavailable.
@@ -74,7 +74,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
     /// absent or false, the images follow the tool results in a user message.
     /// </param>
     public ChatClientTurnExecutor(
-        Func<ModelProviderRuntimeDescriptor, CancellationToken, ValueTask<IChatClient>> chatClientFactory,
+        Func<AgentTurnRequest, CancellationToken, ValueTask<IChatClient>> chatClientFactory,
         Func<ModelProviderRuntimeDescriptor, CancellationToken, Task<IReadOnlyList<AgentModelInfo>>> listModelsAsync,
         Func<AgentTurnRequest, AgentReasoningEffort, bool>? supportsReasoningEffort = null,
         Action<AgentTurnRequest, ChatOptions>? configureOptions = null,
@@ -173,7 +173,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
         using var turnScope = BeginTurn?.Invoke(request);
         try
         {
-            var chatClient = await _chatClientFactory(request.Provider, cancellationToken).ConfigureAwait(false);
+            var chatClient = await _chatClientFactory(request, cancellationToken).ConfigureAwait(false);
             try
             {
                 // A tool result of these clients is text, unless the provider says it carries its images: the images
@@ -213,7 +213,13 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
 
                         break;
                     }
-                    catch (Exception exception) when (!replayRefused && updates.Count == 0 &&
+                    catch (Exception) when (request.IsPromptPrediction &&
+                        updates.Any(static update => update.Contents.Any(static content => content is UsageContent)))
+                    {
+                        // A broken stream can already have reported billable tokens. Never send the prompt again.
+                        return SuppressedPrediction(CreateUsage(request, updates.ToChatResponse(), requestStartedAt));
+                    }
+                    catch (Exception exception) when (!request.IsPromptPrediction && !replayRefused && updates.Count == 0 &&
                                                       !cancellationToken.IsCancellationRequested &&
                                                       IsRefusedReplayedReasoning?.Invoke(exception) == true &&
                                                       AgentReasoningReplay.HasReplayedReasoning(conversation))
@@ -233,7 +239,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                             Message = "The provider refused the thinking of earlier answers, which it cannot verify. Asking again with that thinking as text.",
                         }, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (Exception exception) when (!askedAgain && ShouldAskAgain(exception, updates, cancellationToken))
+                    catch (Exception exception) when (!request.IsPromptPrediction && !askedAgain && ShouldAskAgain(exception, updates, cancellationToken))
                     {
                         askedAgain = true;
                         TryAttachFailureDiagnostics(exception);
@@ -261,6 +267,12 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
                         Details = CreateRerouteDetails(request.ModelId, reroutedTo),
                     }, cancellationToken).ConfigureAwait(false);
                 }
+
+                // Even valid JSON is not a prediction when the provider cut off or filtered the reply.
+                if (request.IsPromptPrediction && (response.FinishReason != ChatFinishReason.Stop ||
+                    response.Messages.Any(static message => message.Contents.Any(static content => content is FunctionCallContent)) ||
+                    !response.Messages.Any(static message => message.Role == ChatRole.Assistant && !string.IsNullOrWhiteSpace(message.Text))))
+                    return SuppressedPrediction(CreateUsage(request, response, requestStartedAt));
 
                 // A response stopped by the content filter (a refusal of the model) fails the turn: what it wrote
                 // before is not an answer, and is not kept.
@@ -309,6 +321,14 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
             throw CreateTurnExecutionException(ex, _describeFailure?.Invoke(ex, request));
         }
     }
+
+    private static AgentTurnResponse SuppressedPrediction(AgentSessionUsage? usage)
+        => new()
+        {
+            AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+            SuppressPromptPrediction = true,
+            Usage = usage,
+        };
 
     private (IReadOnlyList<ChatMessage> Messages, ChatOptions Options) PrepareRequest(
         AgentTurnRequest request,

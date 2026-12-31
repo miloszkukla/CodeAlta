@@ -118,7 +118,7 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
     internal static IModelProviderTurnExecutor CreateTurnExecutor(AnthropicProviderOptions provider)
     {
         return new ChatClientTurnExecutor(
-            (providerDescriptor, cancellationToken) => CreateChatClientAsync(provider, providerDescriptor, cancellationToken),
+            (request, cancellationToken) => CreateChatClientAsync(provider, request, cancellationToken),
             (providerDescriptor, cancellationToken) => ListModelsAsync(provider, providerDescriptor, cancellationToken),
             configureOptions: ConfigureOptions,
             // The results of parallel tool calls go out in one user message, then the markers go on that message. A tool
@@ -504,10 +504,11 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
 
     private static ValueTask<IChatClient> CreateChatClientAsync(
         AnthropicProviderOptions provider,
-        ModelProviderRuntimeDescriptor providerDescriptor,
+        AgentTurnRequest request,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var providerDescriptor = request.Provider;
         var useStreamingCompatibilityFallback = ShouldUseStreamingCompatibilityFallback(providerDescriptor);
 
         if (provider.ChatClientFactory is not null)
@@ -522,7 +523,7 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
                     claudeApi && provider.RefusalFallback));
         }
 
-        var client = CreateSdkClient(provider, providerDescriptor);
+        var client = CreateSdkClient(provider, providerDescriptor, request.IsPromptPrediction);
         // Adaptive thinking, with its output_config.effort, is what AnthropicAdaptiveThinkingChatClient gives the models
         // that take it. Every other model gets the thinking budget of the effort (thinking.type=enabled): older models
         // reject adaptive thinking and an effort, which the SDK sends by default.
@@ -676,7 +677,7 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
 
     private static AnthropicClient CreateSdkClient(
         AnthropicProviderOptions provider,
-        ModelProviderRuntimeDescriptor providerDescriptor)
+        ModelProviderRuntimeDescriptor providerDescriptor, bool isPromptPrediction = false)
     {
         // The headers whose values name a placeholder are filled for each turn (AnthropicTurnHeadersHandler), and left out of
         // a request outside a turn, such as the list of the models.
@@ -686,6 +687,7 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
             ApiKey = provider.ApiKey,
             ExtraHeaders = turnHeaders ? AgentRequestHeaderPlaceholders.OutsideTurn(provider.ExtraHeaders) : provider.ExtraHeaders,
         };
+        if (isPromptPrediction) options.MaxRetries = 0;
         if (!string.IsNullOrEmpty(provider.AuthToken))
         {
             // Route bearer tokens through the SDK's Credentials pipeline so the Authorization

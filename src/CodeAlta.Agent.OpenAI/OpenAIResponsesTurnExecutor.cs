@@ -144,6 +144,9 @@ internal sealed class OpenAIResponsesTurnExecutor(
             var refreshedCredentialAfterUnauthorized = false;
             var activatedHttpFallbackAfterWebSocketRetries = false;
             var prunedAudio = false;
+            // A retry or transport switch must not undo an earlier moderation decision for this turn.
+            var moderation = provider.PromptPredictionModeration ?? OpenAIPromptPredictionModerationPolicy.Default;
+            var suppressPrediction = false;
             for (var attempt = 1; ; attempt++)
             {
                 var attemptState = new CodexStreamAttemptState(
@@ -198,15 +201,22 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         $"request attempt={attempt} session={request.SessionId} run={request.RunId.Value} transport={initialTransport}");
                     ResponseResult? completedResponse = null;
                     ResponseResult? latestResponse = null;
-                    var refused = false;
                     var streamedOutputItems = new SortedDictionary<int, ResponseItem>();
                     var streamedOutputItemIds = new Dictionary<int, string>();
                     var streamedReasoningSummarySections = new HashSet<(string ItemId, int SummaryIndex)>();
                     var streamedReasoningTextSections = new HashSet<(string ItemId, int ContentIndex)>();
                     int? activeReasoningOutputIndex = null;
-                    var sideChannelEvents = new List<OpenAIResponsesWebSocketSideChannelEvent>();
                     var codexMetadata = new CodexMetadataAccumulator();
                     var requiresProviderFollowUp = false;
+
+                    // The WebSocket transport delivers metadata-only events via the side channel instead of
+                    // yielding a response update. Keep just the decision, even if the stream fails immediately.
+                    void InspectSideChannel(OpenAIResponsesWebSocketSideChannelEvent item)
+                    {
+                        if (suppressPrediction || item.Type != "response.metadata") return;
+                        var parsed = CodexProtocolEventParser.Parse(CodexProtocolTransport.WebSocket, item.Payload, item.Type);
+                        suppressPrediction = moderation.Suppresses(parsed.Metadata.TurnModeration);
+                    }
 
                     async Task ProcessStreamAsync(OpenAIResponsesTransport transport)
                     {
@@ -231,12 +241,13 @@ internal sealed class OpenAIResponsesTurnExecutor(
                                 fullOptions,
                                 requestContext,
                                 transport,
-                                sideChannelEvents,
+                                InspectSideChannel,
                                 attemptState,
                                 cancellationToken).ConfigureAwait(false))
                         {
                             if (provider.CodexSubscription is not null)
                             {
+                                suppressPrediction = suppressPrediction || moderation.Suppresses(protocolEvent.Metadata.TurnModeration);
                                 foreach (var sessionUpdate in codexMetadata.Apply(request.ModelId, protocolEvent.Metadata))
                                 {
                                     await onSessionUpdate(sessionUpdate, cancellationToken).ConfigureAwait(false);
@@ -306,7 +317,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                                         cancellationToken).ConfigureAwait(false);
                                     break;
                                 case StreamingResponseRefusalDeltaUpdate refusalDelta when !string.IsNullOrEmpty(refusalDelta.Delta):
-                                    refused = true;
+                                    suppressPrediction = true;
                                     attemptState.EmittedAssistantDelta = true;
                                     await onUpdate(
                                         new AgentTurnDelta
@@ -417,6 +428,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                                 case StreamingResponseIncompleteUpdate incomplete:
                                     latestResponse = incomplete.Response;
                                     completedResponse = incomplete.Response;
+                                    if (request.IsPromptPrediction) return;
                                     if (provider.CodexSubscription is not null)
                                     {
                                         throw CreateResponseFailureException(incomplete.Response, "incomplete");
@@ -424,13 +436,18 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
                                     break;
                                 case StreamingResponseFailedUpdate failed:
+                                    if (request.IsPromptPrediction)
+                                    {
+                                        completedResponse = failed.Response;
+                                        return;
+                                    }
                                     throw CreateResponseFailureException(failed.Response, "failed");
                                 case StreamingResponseErrorUpdate error:
                                     throw CreateStreamErrorException(error);
                                 case StreamingResponseCompletedUpdate completed:
                                     latestResponse = completed.Response;
                                     completedResponse = completed.Response;
-                                    if (provider.CodexSubscription is not null)
+                                    if (request.IsPromptPrediction || provider.CodexSubscription is not null)
                                     {
                                         return;
                                     }
@@ -444,7 +461,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     {
                         await ProcessStreamAsync(initialTransport).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (ShouldFallbackFromWebSocket(provider, initialTransport, attemptState, ex))
+                    catch (Exception ex) when (!request.IsPromptPrediction && ShouldFallbackFromWebSocket(provider, initialTransport, attemptState, ex))
                     {
                         MarkWebSocketHttpFallback(request.SessionId, ex);
                         ResetWebSocketSession(request.SessionId);
@@ -458,7 +475,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         streamedReasoningSummarySections.Clear();
                         streamedReasoningTextSections.Clear();
                         activeReasoningOutputIndex = null;
-                        sideChannelEvents.Clear();
                         attemptState.ResetAfterTransportFallback();
                         if (fullOptions.Patch.Contains("$.input"u8))
                         {
@@ -502,6 +518,23 @@ internal sealed class OpenAIResponsesTurnExecutor(
                             "The OpenAI Responses stream completed without a terminal response payload or reconstructable output.");
                     }
 
+                    suppressPrediction = suppressPrediction || completedResponse.OutputItems.OfType<MessageResponseItem>()
+                        .Any(static item => item.Content.Any(static part => part.Kind == ResponseContentPartKind.Refusal));
+                    // A standalone prediction may hit its output limit before writing any text. A terminal refusal,
+                    // partial answer or empty completion is still a request, never a reason to ask the model again.
+                    if (request.IsPromptPrediction && (!receivedTerminalResponse || suppressPrediction ||
+                        completedResponse.Status is ResponseStatus.Incomplete or ResponseStatus.Failed ||
+                        !completedResponse.OutputItems.OfType<MessageResponseItem>().Any(static item => item.Content.Any(
+                            static part => part.Kind == ResponseContentPartKind.OutputText && !string.IsNullOrWhiteSpace(part.Text)))))
+                    {
+                        return new AgentTurnResponse
+                        {
+                            AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+                            SuppressPromptPrediction = true,
+                            Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
+                        };
+                    }
+
                     if (completedResponse.Status is ResponseStatus.Failed)
                     {
                         throw CreateResponseFailureException(completedResponse, "failed");
@@ -539,8 +572,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     LogCodexDiagnostic("response", request, attempt, completedResponse.Id);
                     return new AgentTurnResponse
                     {
-                        SuppressPromptPrediction = refused || completedResponse.OutputItems.OfType<MessageResponseItem>()
-                            .Any(static item => item.Content.Any(static part => part.Kind == ResponseContentPartKind.Refusal)),
+                        SuppressPromptPrediction = suppressPrediction,
                         AssistantMessage = assistantMessage,
                         AssistantPartContentIds = assistantPartContentIds,
                         Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
@@ -555,6 +587,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     // The run was stopped: .NET reports the read it ends as an aborted transport, which is not an outage.
+                    throw;
+                }
+                catch (Exception) when (request.IsPromptPrediction)
+                {
+                    // Do not put an optional, potentially billable request on the retry paths of a foreground turn.
                     throw;
                 }
                 catch (Exception ex) when (!prunedAudio && provider.CodexSubscription is null &&
@@ -915,7 +952,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         CreateResponseOptions fullOptions,
         CodexSubscriptionRequestContext? requestContext,
         OpenAIResponsesTransport transport,
-        List<OpenAIResponsesWebSocketSideChannelEvent> sideChannelEvents,
+        Action<OpenAIResponsesWebSocketSideChannelEvent> inspectSideChannel,
         CodexStreamAttemptState attemptState,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -936,7 +973,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             {
                 entry.Session.SideChannelReceived = sideChannelEvent =>
                 {
-                    sideChannelEvents.Add(sideChannelEvent);
+                    inspectSideChannel(sideChannelEvent);
                     previousSideChannelReceived?.Invoke(sideChannelEvent);
                 };
                 await foreach (var protocolEvent in entry.Session
@@ -1708,9 +1745,9 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
         // A session's explicit speed wins over provider and model defaults, including their raw JSON patches.
         // With no choice, leave those defaults alone; otherwise off also overrides a project's priority default.
-        if (request.FastMode is { } fastMode && IsOfficialOpenAIResponsesEndpoint(provider))
+        if ((request.IsPromptPrediction || request.FastMode is not null) && IsOfficialOpenAIResponsesEndpoint(provider))
         {
-            var tier = fastMode ? "priority" : "default";
+            var tier = !request.IsPromptPrediction && request.FastMode == true ? "priority" : "default";
             options.ServiceTier = new ResponseServiceTier(tier);
             options.Patch.Set("$.service_tier"u8, tier);
         }
@@ -4700,13 +4737,12 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 });
             }
 
-            if (Normalize(metadata.TurnModeration) is { } moderation)
+            if (!string.IsNullOrWhiteSpace(metadata.TurnModeration))
             {
                 updates.Add(new AgentTurnSessionUpdate
                 {
                     Kind = AgentSessionUpdateKind.Warning,
                     Message = "Codex reported turn moderation metadata.",
-                    Details = CreateDetails(("metadata", moderation)),
                 });
             }
 

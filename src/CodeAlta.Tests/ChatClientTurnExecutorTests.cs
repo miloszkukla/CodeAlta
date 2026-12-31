@@ -1,6 +1,11 @@
+using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Anthropic;
+using CodeAlta.Agent.GoogleGenAI;
+using CodeAlta.Agent.Mistral;
 using CodeAlta.Agent.Runtime;
 using Microsoft.Extensions.AI;
 
@@ -469,6 +474,101 @@ public sealed class ChatClientTurnExecutorTests
 
         StringAssert.Contains(failure.Message, "content filter");
         Assert.AreEqual(AgentFailureKind.Other, failure.Failure.Failure?.Kind);
+    }
+
+    [TestMethod]
+    [DataRow("filtered")]
+    [DataRow("length")]
+    [DataRow("missing")]
+    [DataRow("tool")]
+    [DataRow("empty")]
+    [DataRow("stop")]
+    public async Task PredictionOnlyReturnsCompleteTextAndRetainsBilledUsage(string reason)
+    {
+        var finish = reason switch
+        {
+            "filtered" => ChatFinishReason.ContentFilter,
+            "length" => ChatFinishReason.Length,
+            "missing" => (ChatFinishReason?)null,
+            _ => ChatFinishReason.Stop,
+        };
+        var first = new ChatResponseUpdate(ChatRole.Assistant, [new TextContent(reason == "empty" ? "" : "answer")]);
+        if (reason == "tool") first.Contents.Add(new FunctionCallContent("call-1", "read_file"));
+        var client = new RecordingChatClient
+        {
+            Updates =
+            [
+                first,
+                new ChatResponseUpdate(ChatRole.Assistant, [PredictionUsage()]) { FinishReason = finish },
+            ],
+        };
+        var executor = CreateRetryingExecutor(client, AgentFailureKind.Other);
+        var response = await executor.ExecuteTurnAsync(PredictionRequest(), static (_, _) => ValueTask.CompletedTask);
+        Assert.AreEqual(12L, response.Usage?.LastOperation?.InputTokens);
+        Assert.AreEqual(8L, response.Usage?.LastOperation?.OutputTokens);
+        Assert.AreEqual(reason != "stop", response.SuppressPromptPrediction);
+        if (reason == "stop") Assert.AreEqual("answer", Assert.IsInstanceOfType<AgentMessagePart.Text>(response.AssistantMessage.Parts.Single()).Value);
+        else Assert.IsEmpty(response.AssistantMessage.Parts);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PredictionNeverRetriesAnInterruptedResponse(bool reportedUsage)
+    {
+        var first = new List<ChatResponseUpdate> { new(ChatRole.Assistant, [new TextContent("partial")]) };
+        if (reportedUsage) first.Add(new ChatResponseUpdate(ChatRole.Assistant, [PredictionUsage()]));
+        var client = new FailingOnceChatClient(first, new IOException("overloaded_error"), second: null);
+        var executor = CreateRetryingExecutor(client, AgentFailureKind.Unavailable);
+        Task<AgentTurnResponse> PredictAsync() => executor.ExecuteTurnAsync(PredictionRequest(), static (_, _) => ValueTask.CompletedTask);
+        if (reportedUsage)
+        {
+            var response = await PredictAsync();
+            Assert.IsTrue(response.SuppressPromptPrediction);
+            Assert.IsEmpty(response.AssistantMessage.Parts);
+            Assert.AreEqual(8L, response.Usage?.LastOperation?.OutputTokens);
+        }
+        else await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(PredictAsync);
+        Assert.AreEqual(1, client.Calls);
+    }
+
+    [TestMethod]
+    [DataRow("anthropic")]
+    [DataRow("google")]
+    [DataRow("mistral")]
+    public async Task PredictionNeverRetriesAnUnavailableProvider(string provider)
+    {
+        using var handler = new UnavailableHandler();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        await using IAgentModelProviderRuntime runtime = provider switch
+        {
+            "anthropic" => new AnthropicModelProviderRuntime(new() { Providers = { new() { ProviderKey = provider, ApiKey = "test", HttpClient = client } } }),
+            "google" => new GoogleGenAIModelProviderRuntime(new() { Providers = { new() { ProviderKey = provider, ApiKey = "test", HttpMessageHandler = handler } } }),
+            _ => new MistralModelProviderRuntime(new() { Providers = { new() { ProviderKey = provider, ApiKey = "test", HttpClient = client } } }),
+        };
+        var request = PredictionRequest() with { Provider = runtime.RuntimeDescriptor, ProviderId = runtime.Descriptor.ProviderId };
+        await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(() => runtime.CreateTurnExecutor()
+            .ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask));
+        Assert.AreEqual(1, handler.Requests);
+    }
+
+    private static AgentTurnRequest PredictionRequest()
+        => CreateTurnRequest() with { Tools = [], IsPromptPrediction = true, IsStandalone = true, MaxOutputTokens = 512, ReasoningEffort = null };
+
+    private static UsageContent PredictionUsage() => new(new UsageDetails { InputTokenCount = 12, OutputTokenCount = 8 });
+
+    private sealed class UnavailableHandler : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent("""{"error":{"code":503,"message":"Unavailable","status":"UNAVAILABLE"}}""", Encoding.UTF8, "application/json"),
+            });
+        }
     }
 
     [TestMethod]

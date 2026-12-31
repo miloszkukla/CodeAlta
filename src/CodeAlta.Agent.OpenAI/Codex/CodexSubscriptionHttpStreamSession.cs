@@ -147,22 +147,26 @@ internal sealed class CodexSubscriptionHttpStreamSession
 
     // What a trace says of an event beyond its size: the status, the model and the service tier of the response an event
     // carries (as Codex names it: with a ChatGPT sign-in, "default" whatever ran it, openai/codex#14204), and the small
-    // metadata event of Codex as it is.
+    // metadata event of Codex unless it carries turn moderation.
     internal static void TraceEventDetails(OpenAIProtocolTraceLogger trace, string? eventType, string data)
     {
-        if (eventType == "response.metadata")
-        {
-            trace.WriteLine($"<<< SSE data: {(data.Length <= 2048 ? data : data[..2048] + "…")}");
-            return;
-        }
-
-        if (eventType is not ("response.created" or "response.completed" or "response.incomplete" or "response.failed"))
+        if (eventType is not ("response.metadata" or "response.created" or "response.completed" or "response.incomplete" or "response.failed"))
         {
             return;
         }
 
         try
         {
+            if (eventType == "response.metadata")
+            {
+                // Scan the full event before truncating, including nested or escaped property names.
+                var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(data));
+                while (reader.Read())
+                    if (reader.TokenType == JsonTokenType.PropertyName && reader.ValueTextEquals("openai_chatgpt_moderation_metadata"u8)) return;
+                trace.WriteLine($"<<< SSE data: {(data.Length <= 2048 ? data : data[..2048] + "…")}");
+                return;
+            }
+
             using var document = JsonDocument.Parse(data);
             if (document.RootElement.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object)
             {

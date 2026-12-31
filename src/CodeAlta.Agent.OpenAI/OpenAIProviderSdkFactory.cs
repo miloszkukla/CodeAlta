@@ -67,18 +67,19 @@ internal static class OpenAIProviderSdkFactory
         }
 
         var protocolTrace = OpenAIProtocolTraceLogger.Create(provider.ProtocolTracing, context);
-        return new ResponsesClient(CreateCredential(provider), CreateResponsesClientOptions(provider, protocolTrace));
+        return new ResponsesClient(CreateCredential(provider), CreateResponsesClientOptions(provider, protocolTrace, context.IsPromptPrediction));
     }
 
     public static ChatClient CreateChatClient(
         OpenAIProviderOptions provider,
         string? model,
-        OpenAIProtocolTraceLogger? protocolTrace = null)
+        OpenAIProtocolTraceLogger? protocolTrace = null,
+        bool isPromptPrediction = false)
         => provider.ChatClientFactory is not null
             ? provider.ChatClientFactory(model)
             : provider.IsAzureOpenAI
-                ? CreateAzureOpenAIClient(provider, protocolTrace).GetChatClient(model ?? string.Empty)
-            : new ChatClient(model ?? string.Empty, CreateCredential(provider), CreateClientOptionsCore(provider, protocolTrace));
+                ? CreateAzureOpenAIClient(provider, protocolTrace, isPromptPrediction).GetChatClient(model ?? string.Empty)
+            : new ChatClient(model ?? string.Empty, CreateCredential(provider), CreateClientOptionsCore(provider, protocolTrace, isPromptPrediction));
 
     public static async ValueTask ForceRefreshCodexSubscriptionCredentialAsync(
         OpenAIProviderOptions provider,
@@ -524,7 +525,8 @@ internal static class OpenAIProviderSdkFactory
 
     private static OpenAIClientOptions CreateClientOptionsCore(
         OpenAIProviderOptions provider,
-        OpenAIProtocolTraceLogger? protocolTrace = null)
+        OpenAIProtocolTraceLogger? protocolTrace = null,
+        bool isPromptPrediction = false)
     {
         var options = new OpenAIClientOptions
         {
@@ -535,7 +537,7 @@ internal static class OpenAIProviderSdkFactory
             // Keep the OpenAI SDK network timeout configurable while preserving its default
             // timeout unless a provider explicitly overrides it.
             NetworkTimeout = ResolveNetworkTimeout(provider),
-            RetryPolicy = new OpenAIRetryPolicy(),
+            RetryPolicy = isPromptPrediction ? new ClientRetryPolicy(0) : new OpenAIRetryPolicy(),
         };
 
         if (protocolTrace is not null)
@@ -641,7 +643,8 @@ internal static class OpenAIProviderSdkFactory
 
     private static ResponsesClientOptions CreateResponsesClientOptions(
         OpenAIProviderOptions provider,
-        OpenAIProtocolTraceLogger? protocolTrace = null)
+        OpenAIProtocolTraceLogger? protocolTrace = null,
+        bool isPromptPrediction = false)
     {
         var options = new ResponsesClientOptions
         {
@@ -652,7 +655,7 @@ internal static class OpenAIProviderSdkFactory
             // Keep the OpenAI SDK network timeout configurable while preserving its default
             // timeout unless a provider explicitly overrides it.
             NetworkTimeout = ResolveNetworkTimeout(provider),
-            RetryPolicy = new OpenAIRetryPolicy(),
+            RetryPolicy = isPromptPrediction ? new ClientRetryPolicy(0) : new OpenAIRetryPolicy(),
         };
 
         if (protocolTrace is not null)
@@ -675,25 +678,27 @@ internal static class OpenAIProviderSdkFactory
 
     private static AzureOpenAIClient CreateAzureOpenAIClient(
         OpenAIProviderOptions provider,
-        OpenAIProtocolTraceLogger? protocolTrace)
+        OpenAIProtocolTraceLogger? protocolTrace,
+        bool isPromptPrediction)
     {
         if (provider.BaseUri is not { } endpoint)
         {
             throw new InvalidOperationException("Azure OpenAI providers require an Azure OpenAI resource endpoint in api_url.");
         }
 
-        return new AzureOpenAIClient(endpoint, CreateCredential(provider), CreateAzureOpenAIClientOptions(provider, protocolTrace));
+        return new AzureOpenAIClient(endpoint, CreateCredential(provider), CreateAzureOpenAIClientOptions(provider, protocolTrace, isPromptPrediction));
     }
 
     private static AzureOpenAIClientOptions CreateAzureOpenAIClientOptions(
         OpenAIProviderOptions provider,
-        OpenAIProtocolTraceLogger? protocolTrace)
+        OpenAIProtocolTraceLogger? protocolTrace,
+        bool isPromptPrediction)
     {
         var options = new AzureOpenAIClientOptions
         {
             Transport = provider.HttpClient is null ? null : new HttpClientPipelineTransport(provider.HttpClient),
             NetworkTimeout = ResolveNetworkTimeout(provider),
-            RetryPolicy = new OpenAIRetryPolicy(),
+            RetryPolicy = isPromptPrediction ? new ClientRetryPolicy(0) : new OpenAIRetryPolicy(),
         };
 
         if (protocolTrace is not null)
@@ -726,7 +731,7 @@ internal static class OpenAIProviderSdkFactory
             options,
             ResolveStateRootPath(provider));
         var protocolTrace = OpenAIProtocolTraceLogger.Create(provider.ProtocolTracing, context);
-        var clientOptions = CreateResponsesClientOptions(provider, protocolTrace);
+        var clientOptions = CreateResponsesClientOptions(provider, protocolTrace, context.IsPromptPrediction);
         clientOptions.UserAgentApplicationId = CreateCodeAltaUserAgentApplicationId();
         clientOptions.AddPolicy(
             new CodexSubscriptionHeadersPolicy(

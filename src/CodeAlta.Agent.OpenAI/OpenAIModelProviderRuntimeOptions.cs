@@ -158,6 +158,12 @@ public sealed class OpenAIProviderOptions
     public OpenAICodexSubscriptionOptions? CodexSubscription { get; set; }
 
     /// <summary>
+    /// Gets or sets the moderation policy for prompt suggestions. By default every reported moderation label
+    /// suppresses a suggestion, and no numeric score threshold is assumed.
+    /// </summary>
+    public OpenAIPromptPredictionModerationPolicy? PromptPredictionModeration { get; set; }
+
+    /// <summary>
     /// Gets or sets optional low-level protocol tracing settings.
     /// </summary>
     public OpenAIProtocolTraceOptions? ProtocolTracing { get; set; }

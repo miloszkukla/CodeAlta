@@ -22,6 +22,8 @@ public sealed class CodexProtocolTraceTests
                 """{"type":"response.created","response":{"id":"resp_1","status":"in_progress","model":"gpt-6-astra","service_tier":"auto","output":[]}}""");
             CodexSubscriptionHttpStreamSession.TraceEventDetails(trace, "response.metadata",
                 """{"type":"response.metadata","response_id":"resp_1","metadata":{"generation":{}}}""");
+            CodexSubscriptionHttpStreamSession.TraceEventDetails(trace, "response.metadata",
+                """{"type":"response.metadata","metadata":{"openai_chatgpt_moderation_metadata":{"flagged":true,"secret":"transient-only"}}}""");
             CodexSubscriptionHttpStreamSession.TraceEventDetails(trace, "response.output_text.delta", """{"type":"response.output_text.delta","delta":"the answer"}""");
             CodexSubscriptionHttpStreamSession.TraceEventDetails(trace, "response.completed",
                 """{"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"gpt-6-astra","service_tier":"default","output":[]}}""");
@@ -30,6 +32,7 @@ public sealed class CodexProtocolTraceTests
             StringAssert.Contains(text, "<<< SSE response: status=in_progress model=gpt-6-astra service_tier=auto");
             StringAssert.Contains(text, "<<< SSE response: status=completed model=gpt-6-astra service_tier=default");
             StringAssert.Contains(text, "\"metadata\":{\"generation\":{}}");
+            Assert.DoesNotContain("transient-only", text);
             Assert.DoesNotContain("the answer", text, "the text of an answer is not written");
         }
         finally

@@ -103,7 +103,7 @@ public sealed class MistralModelProviderRuntime : IAgentModelProviderRuntime
         }
 
         return new ChatClientTurnExecutor(
-            (providerDescriptor, cancellationToken) => CreateChatClientAsync(provider, providerDescriptor, cancellationToken),
+            (request, cancellationToken) => CreateChatClientAsync(provider, request, cancellationToken),
             (providerDescriptor, cancellationToken) => ListModelsAsync(provider, providerDescriptor, cancellationToken),
             SupportsMistralReasoningEffort,
             ConfigureMistralChatOptions,
@@ -152,7 +152,7 @@ public sealed class MistralModelProviderRuntime : IAgentModelProviderRuntime
 
     private static async ValueTask<IChatClient> CreateChatClientAsync(
         MistralProviderOptions provider,
-        ModelProviderRuntimeDescriptor providerDescriptor,
+        AgentTurnRequest request,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -161,7 +161,7 @@ public sealed class MistralModelProviderRuntime : IAgentModelProviderRuntime
             return provider.ChatClientFactory();
         }
 
-        return new MistralChatClient(provider, await provider.ResolveApiKeyAsync(cancellationToken).ConfigureAwait(false));
+        return new MistralChatClient(provider, await provider.ResolveApiKeyAsync(cancellationToken).ConfigureAwait(false), request.IsPromptPrediction);
     }
 
     internal static async Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(

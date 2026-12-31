@@ -27,7 +27,7 @@ internal sealed record CodexResponseMetadata(
     CodexSafetyBuffering? SafetyBuffering = null,
     IReadOnlyList<CodexNamedRateLimitSnapshot>? RateLimits = null,
     string? VerificationRecommendation = null,
-    string? TurnModeration = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? TurnModeration = null,
     string? TurnState = null,
     CodexSafetyBufferingTreatment? SafetyBufferingTreatment = null);
 
