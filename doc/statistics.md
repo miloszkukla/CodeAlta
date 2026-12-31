@@ -71,6 +71,23 @@ Definitions the reducer guarantees:
 `SessionFactsState.CurrentVersion` (9) versions the definitions. A new version rereads every session that still has
 its journal, one at a time, keeping the old numbers until each session's new rows are saved.
 
+## Concurrent updates in document storage
+
+The host gives the built-in plugin a private document scope. Each session has a revision beside
+its journal cursor, run records and quarter-hour facts. The engine reads the revision before
+opening the journal. A write checks for changes since that read, including the time spent
+computing facts. The same check protects a decision to mark a missing journal as deleted.
+
+An atomic batch publishes the session revision, records and a shared sequence. If another
+session advanced the sequence, the store can retry the batch against the new sequence. It keeps
+the latest update time and earliest completed history day. The reducer runs once. A change to
+the same session or a global operation such as a reset invalidates the batch. A reset also
+checks for concurrent changes during archive preparation.
+
+The shared sequence still serializes publication. A report that sees the sequence change while
+it reads retries to avoid mixing snapshots. Under sustained contention the store can return a
+conflict after three report attempts or sixteen attempts to publish a session batch.
+
 ## Reading journals
 
 The journal is the source of the numbers; an agent event is only a signal to read it. An event that was dropped, or
