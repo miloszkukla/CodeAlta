@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using CodeAlta.Agent;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
@@ -11,9 +12,9 @@ public sealed class StatisticsArchiveSource : IAsyncDisposable
 {
     private readonly ISessionJournalCatalog _catalog;
     private readonly SessionJournalFile _file;
-    private readonly FileStream _stream;
+    private readonly Stream _stream;
 
-    private StatisticsArchiveSource(ISessionJournalCatalog catalog, SessionJournalFile file, FileStream stream)
+    private StatisticsArchiveSource(ISessionJournalCatalog catalog, SessionJournalFile file, Stream stream)
     {
         _catalog = catalog;
         _file = file;
@@ -44,8 +45,8 @@ public sealed class StatisticsArchiveSource : IAsyncDisposable
         }
 
         RejectLinks(file.Path);
-        var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
-        if (stream.Length != file.Length || File.GetLastWriteTimeUtc(file.Path).Ticks != file.LastWriteUtc.UtcTicks)
+        var stream = ProfileFile.Open(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
+        if (stream.Length != file.Length || ProfileFile.GetLastWriteTimeUtc(file.Path).Ticks != file.LastWriteUtc.UtcTicks)
         {
             await stream.DisposeAsync().ConfigureAwait(false);
             throw new IOException("The journal changed while opening the retirement source.");
@@ -64,13 +65,13 @@ public sealed class StatisticsArchiveSource : IAsyncDisposable
         _stream.Position = 0;
         var hash = Convert.ToHexString(await SHA256.HashDataAsync(_stream, cancellationToken).ConfigureAwait(false));
         var current = await _catalog.GetAsync(_file.SessionId, cancellationToken).ConfigureAwait(false);
-        if (current != _file || _stream.Length != _file.Length || File.GetLastWriteTimeUtc(_file.Path).Ticks != _file.LastWriteUtc.UtcTicks || (scanSha256 is not null && scanSha256 != hash))
+        if (current != _file || _stream.Length != _file.Length || ProfileFile.GetLastWriteTimeUtc(_file.Path).Ticks != _file.LastWriteUtc.UtcTicks || (scanSha256 is not null && scanSha256 != hash))
         {
             return null;
         }
 
         // Reopen the path: on platforms that permit replacement while an old inode is open, do not validate the old inode alone.
-        await using var currentStream = new FileStream(_file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
+        await using var currentStream = ProfileFile.Open(_file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
         var currentHash = Convert.ToHexString(await SHA256.HashDataAsync(currentStream, cancellationToken).ConfigureAwait(false));
         return currentHash == hash && currentStream.Length == _file.Length
             ? new SessionStatisticsSource(_file.SessionId, _file.Path, _file.Length, _file.LastWriteUtc, hash)
@@ -82,9 +83,10 @@ public sealed class StatisticsArchiveSource : IAsyncDisposable
 
     private static void RejectLinks(string path)
     {
+        if (ProfileFile.IsRemote(path)) return;
         for (var current = path; current is not null; current = Path.GetDirectoryName(current))
         {
-            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            if ((ProfileFile.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {
                 throw new IOException("Linked journal paths cannot be retired.");
             }

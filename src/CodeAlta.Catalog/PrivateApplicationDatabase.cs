@@ -47,7 +47,15 @@ public sealed class PrivateApplicationDatabase : IAsyncDisposable
     /// <exception cref="ArgumentException"><paramref name="root"/> is not an absolute path.</exception>
     /// <exception cref="IOException">The folder cannot be created.</exception>
     /// <exception cref="UnauthorizedAccessException">The folder cannot be created.</exception>
-    public static PrivateApplicationDatabase Create(string? root = null)
+    public static PrivateApplicationDatabase Create(string? root = null) => Create(root, inMemory: false);
+
+    /// <summary>Creates a private database with a temporary directory for the process lock and scratchpads.</summary>
+    /// <param name="root">The parent of the temporary directory or null to use the default.</param>
+    /// <param name="inMemory">Keep the private SQL projection entirely in memory.</param>
+    /// <returns>The database, not yet opened.</returns>
+    /// <exception cref="ArgumentException">The root is not absolute.</exception>
+    /// <exception cref="IOException">The process directory or lock cannot be created.</exception>
+    public static PrivateApplicationDatabase Create(string? root, bool inMemory)
     {
         root = ResolveRoot(root);
         SweepLeftovers(root);
@@ -61,6 +69,7 @@ public sealed class PrivateApplicationDatabase : IAsyncDisposable
             var database = new ApplicationDatabase(new ApplicationDatabaseOptions
             {
                 DatabasePath = Path.Combine(directory, DatabaseFileName),
+                InMemory = inMemory,
                 BackupDirectory = Path.Combine(directory, "backups"),
                 // A database that is thrown away is never copied: the host starts no upkeep for it, and a copy asked
                 // for is never due.

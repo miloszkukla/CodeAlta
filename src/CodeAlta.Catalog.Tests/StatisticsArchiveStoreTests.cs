@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using CodeAlta.Agent;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog.Tests;
@@ -7,6 +8,24 @@ namespace CodeAlta.Catalog.Tests;
 [TestClass]
 public sealed class StatisticsArchiveStoreTests
 {
+    [TestMethod]
+    public async Task DocumentArchive_VerifiesRetainedGenerationsAndRejectsMissingRows()
+    {
+        using var fixture = new Fixture();
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(fixture.Root, documents);
+        var first = await fixture.Store.SaveAsync("session", [1, 2, 3], null);
+        var latest = await fixture.Store.SaveAsync("session", [4, 5, 6], null);
+        Assert.AreNotEqual(first.Generation, latest.Generation);
+        var archive = new StatisticsArchiveStore(fixture.Root);
+        Assert.AreEqual(latest.Generation, (await archive.ReadAsync()).Single().Generation);
+        var rows = documents.List(Path.Combine(archive.DatabasePath, "rows", "t_archive") + Path.DirectorySeparatorChar);
+        Assert.HasCount(2, rows);
+        documents.Commit([new ProfileChange(rows[0].Path, null, rows[0].Version)]);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await archive.ReadAsync());
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(archive.DatabasePath)));
+    }
+
     [TestMethod]
     public async Task ImmutableGenerations_ReopenExactlyOnce_AndRemainSeparateFromApplicationDatabase()
     {

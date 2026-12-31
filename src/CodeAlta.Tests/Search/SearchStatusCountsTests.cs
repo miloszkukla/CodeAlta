@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using CodeAlta.Search;
 
 namespace CodeAlta.Tests.Search;
@@ -6,6 +7,25 @@ namespace CodeAlta.Tests.Search;
 [TestClass]
 public sealed class SearchStatusCountsTests
 {
+    [TestMethod]
+    public async Task DocumentSearch_RecreatesFullTextFromTheStoredChunksWithoutLocalFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "data", "search.sqlite3");
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root, documents);
+        await using (var index = new SearchIndexStore(path))
+        {
+            await index.ApplyAsync(new SearchSourceUpdate(Source("docs"), [Doc("doc:a", "worktree cleanup")]) { Complete = true });
+        }
+
+        await using var reopened = new SearchIndexStore(path);
+        Assert.HasCount(1, await reopened.SearchWordsAsync("worktree", new SearchScope(), 5, CancellationToken.None));
+        Assert.AreEqual(1L, (await reopened.CountTermsAsync(["worktree"], CancellationToken.None)).Documents["worktree"]);
+        Assert.IsGreaterThan(0L, reopened.FileSize());
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
     [TestMethod]
     public async Task Status_ReadsTheCountsOnce_UntilTheIndexChanges_AndStaysRightAfterEachChange()
     {

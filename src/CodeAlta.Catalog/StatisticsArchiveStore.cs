@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using CodeAlta.Agent;
+using CodeAlta.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog;
@@ -46,7 +47,7 @@ public sealed class StatisticsArchiveStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var connection = Open();
+            using var connection = Open(out _);
             var entries = ReadAndVerify(connection);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT generation FROM effective ORDER BY session_id";
@@ -94,7 +95,7 @@ public sealed class StatisticsArchiveStore
         try
         {
             string generation;
-            using (var connection = Open())
+            using (var connection = Open(out var documents))
             {
                 var entries = ReadAndVerify(connection);
                 generation = entries.Values.FirstOrDefault(entry => entry.SessionId == sessionId && entry.PayloadSha256 == digest && entry.Source == source)?.Generation
@@ -107,10 +108,11 @@ public sealed class StatisticsArchiveStore
                     ("$length", source?.Length), ("$stamp", source?.LastWriteUtc.UtcTicks), ("$hash", source?.Sha256));
                 Execute(connection, transaction, "INSERT INTO effective (session_id,generation) VALUES ($s,$g) ON CONFLICT(session_id) DO UPDATE SET source_deleted=CASE WHEN generation=excluded.generation THEN source_deleted ELSE 0 END, artifacts_remaining=CASE WHEN generation=excluded.generation THEN artifacts_remaining ELSE 0 END, generation=excluded.generation", ("$s", sessionId), ("$g", generation));
                 transaction.Commit();
+                documents?.Commit();
             }
 
             // A success from SQLite alone is not a receipt: reopen and verify what survived the commit.
-            using var verify = Open();
+            using var verify = Open(out _);
             var saved = ReadAndVerify(verify)[generation];
             if (saved.PayloadSha256 != digest || saved.Source != source || !saved.Payload.AsSpan().SequenceEqual(payload))
             {
@@ -137,7 +139,7 @@ public sealed class StatisticsArchiveStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var connection = Open();
+            using var connection = Open(out var documents);
             var entries = ReadAndVerify(connection);
             if (!entries.TryGetValue(receipt.Generation, out var entry) || entry.PayloadSha256 != receipt.PayloadSha256 || entry.Source != receipt.Source)
             {
@@ -153,6 +155,7 @@ public sealed class StatisticsArchiveStore
             command.Parameters.AddWithValue("$g", entry.Generation);
             var changed = command.ExecuteNonQuery() == 1;
             transaction.Commit();
+            documents?.Commit();
             return changed;
         }
         finally
@@ -161,7 +164,16 @@ public sealed class StatisticsArchiveStore
         }
     }
 
-    private SqliteConnection Open()
+    private SqliteConnection Open(out DocumentDatabase.Operation? documents)
+    {
+        // Keep the schema at the independent initialization marker. A missing row or table directory
+        // after successful initialization must fail closed instead of becoming a new empty archive.
+        documents = DocumentDatabase.For(DatabasePath, _initializationPath)?.Open();
+        if (documents is not null) return Initialize(documents.Connection, documents.IsNew, documents);
+        return OpenLocal();
+    }
+
+    private SqliteConnection OpenLocal()
     {
         RejectLinks(_directory);
         RejectLinks(_initializationPath);
@@ -200,9 +212,14 @@ public sealed class StatisticsArchiveStore
             Mode = create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
             Pooling = false,
         }.ToString());
+        return Initialize(connection, create, null);
+    }
+
+    private static SqliteConnection Initialize(SqliteConnection connection, bool create, DocumentDatabase.Operation? documents)
+    {
         try
         {
-            connection.Open();
+            if (documents is null) connection.Open();
             Execute(connection, null, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
             if (create)
             {
@@ -222,6 +239,7 @@ public sealed class StatisticsArchiveStore
                 throw new InvalidDataException("Statistics archive is corrupt or unsupported; repair/restore it before continuing.");
             }
 
+            if (create) documents?.Commit();
             return connection;
         }
         catch

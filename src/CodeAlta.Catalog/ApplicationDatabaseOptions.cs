@@ -8,6 +8,9 @@ public sealed record ApplicationDatabaseOptions
     /// <summary>Gets the path of the database file; its folder is created.</summary>
     public required string DatabasePath { get; init; }
 
+    // Only the CLI's disposable projection opts in. It never writes the shared application database.
+    internal bool InMemory { get; init; }
+
     /// <summary>
     /// Gets the path of the file the session list lived in before the application database existed. When it exists
     /// and <see cref="DatabasePath"/> does not, it is moved there with its log files.

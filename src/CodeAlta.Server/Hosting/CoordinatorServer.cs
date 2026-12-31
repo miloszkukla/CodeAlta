@@ -253,7 +253,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
         X509Certificate2? certificate = null;
         try
         {
-            profileStorage = ProfileStorage.Open(paths.DataRoot);
+            profileStorage = ProfileStorage.Open(paths.DataRoot, options.EnvironmentVariable);
             var sealer = ServerSecretSealer.Create(paths.KeysRoot);
             store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions
             {

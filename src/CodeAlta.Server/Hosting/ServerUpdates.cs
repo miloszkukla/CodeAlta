@@ -2,6 +2,7 @@ using System.Globalization;
 using CodeAlta.Core.IO;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Update;
+using CodeAlta.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Server.Hosting;
@@ -254,11 +255,19 @@ internal sealed class ServerUpdates : IAsyncDisposable
     /// <returns>The path of the new backup.</returns>
     internal static string BackupPath(ServerPaths paths, UpdateVersion target, DateTimeOffset now)
     {
-        Directory.CreateDirectory(paths.BackupsRoot);
+        var documents = DocumentDatabase.For(paths.DatabasePath);
+        if (documents is null) Directory.CreateDirectory(paths.BackupsRoot);
         const int Kept = 5;
-        foreach (var old in Directory.EnumerateFiles(paths.BackupsRoot, "before-*.sqlite3").OrderByDescending(File.GetLastWriteTimeUtc).Skip(Kept - 1))
+        var backups = documents is null
+            ? Directory.EnumerateFiles(paths.BackupsRoot, "before-*.sqlite3").OrderByDescending(File.GetLastWriteTimeUtc)
+            : documents.Copies(paths.BackupsRoot).Where(file => Path.GetFileName(file).StartsWith("before-", StringComparison.Ordinal));
+        foreach (var old in backups.Skip(Kept - 1))
         {
-            try { File.Delete(old); }
+            try
+            {
+                if (documents is null) File.Delete(old);
+                else documents.DeleteCopy(old);
+            }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
 
@@ -275,6 +284,21 @@ internal sealed class ServerUpdates : IAsyncDisposable
     /// <exception cref="UpdateException">The database could not be copied.</exception>
     internal static string? BackupStopped(ServerPaths paths, UpdateVersion target)
     {
+        if (DocumentDatabase.For(paths.DatabasePath) is { } documents)
+        {
+            try
+            {
+                if (!documents.Exists) return null;
+                var copy = BackupPath(paths, target, DateTimeOffset.UtcNow);
+                documents.CopyTo(copy);
+                return copy;
+            }
+            catch (Exception exception) when (exception is IOException or SqliteException or InvalidDataException)
+            {
+                throw new UpdateException(UpdateErrorCodes.BackupFailed, "Could not back up the coordinator documents.", exception);
+            }
+        }
+
         if (!File.Exists(paths.DatabasePath)) return null;
         var backup = BackupPath(paths, target, DateTimeOffset.UtcNow);
         try
@@ -305,6 +329,12 @@ internal sealed class ServerUpdates : IAsyncDisposable
     /// <exception cref="IOException">The backup is missing, or the database cannot be replaced.</exception>
     internal static void RestoreBackup(ServerPaths paths, string backup)
     {
+        if (DocumentDatabase.For(paths.DatabasePath) is { } documents)
+        {
+            documents.RestoreFrom(backup);
+            return;
+        }
+
         if (!File.Exists(backup)) throw new IOException($"The backup {backup} is missing.");
         var staging = paths.DatabasePath + ".restore.tmp";
         File.Copy(backup, staging, overwrite: true);

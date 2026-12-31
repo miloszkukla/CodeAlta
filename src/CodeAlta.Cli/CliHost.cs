@@ -2,6 +2,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
 using CodeAlta.LiveTool.Scripts;
@@ -157,7 +158,8 @@ internal sealed class CliHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(environment);
         var storage = request.Storage;
-        var database = PrivateApplicationDatabase.Create(Path.Combine(environment.TempRoot, PrivateApplicationDatabase.DefaultFolderName));
+        var database = PrivateApplicationDatabase.Create(Path.Combine(environment.TempRoot, PrivateApplicationDatabase.DefaultFolderName),
+            inMemory: ProfileDocuments.For(storage.GlobalRoot) is not null);
         var toolEndpoints = new LoopbackHarnessToolEndpoints(LogManager.GetLogger("CodeAlta.Cli.ToolEndpoints"));
         var modelsDev = new ModelsDevCatalogService(new ModelsDevCatalogServiceOptions
         {
