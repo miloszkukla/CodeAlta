@@ -5,6 +5,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Storage;
+using CodeAlta.NativeEngines;
 
 namespace CodeAlta.Hosting.Tests;
 
@@ -200,6 +201,43 @@ public sealed class RavenDbStorageTests
         Assert.IsFalse(ProfileFile.IsRemote(browsers));
         Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Left));
         Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Right));
+    }
+
+    [TestMethod]
+    public async Task VerifiedPackage_IsAnAttachmentAndRestoresOnASecondMachineWithoutNetwork()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        var package = RandomNumberGenerator.GetBytes(65_536);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(package));
+        var file = new PinnedFile("runtime.zip", package.Length, digest);
+        var source = new Uri("https://example.invalid/runtime.zip");
+        using var downloader = new PinnedDownloader(new Offline(), null);
+        // Resume an already complete download so that neither install needs an external origin.
+        File.WriteAllBytes(Path.Combine(profile.Left, file.Name + ".part"), package);
+        await downloader.DownloadAsync(source, file, profile.Left, new Progress(), default);
+        await downloader.DownloadAsync(source, file, profile.Right, new Progress(), default);
+        CollectionAssert.AreEqual(package, File.ReadAllBytes(Path.Combine(profile.Right, file.Name)));
+        Assert.IsFalse(Directory.Exists(Path.Combine(profile.Right, "tool-packages")));
+        using var http = new HttpClient();
+        var url = profile.DocumentUrl($"tool-packages/v1/{digest}/00000000.bin");
+        using var response = JsonDocument.Parse(await http.GetByteArrayAsync(url));
+        var metadata = response.RootElement.GetProperty("Results")[0].GetProperty("@metadata");
+        Assert.AreEqual("CodeAltaPackages", metadata.GetProperty("@collection").GetString());
+        Assert.AreEqual("content", metadata.GetProperty("@attachments")[0].GetProperty("Name").GetString());
+    }
+
+    private sealed class Offline : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => throw new AssertFailedException("A verified package should be available without contacting its origin.");
+    }
+
+    private sealed class Progress : IPinnedDownloadProgress
+    {
+        public void Received(long bytes) { }
+        public void Checking(PinnedFile file) { }
     }
 
     [TestMethod]
