@@ -228,6 +228,8 @@ CodeAlta reads older providers with `type = "codex-app-server"` in native mode a
 
 Before upgrading, back up the session state and journal together. If the old provider inherited `CODEX_HOME`, set **Codex home** to that same folder before changing the environment. CodeAlta can reopen old sessions with attachments when the saved thread binding, profile and conversation still match. A transcript alone cannot restore a missing thread binding.
 
+Native sessions and model checks inherit `OPENAI_API_KEY`, `CODEX_API_KEY` and `CODEX_SQLITE_HOME` from the process that starts CodeAlta. If your Codex profile uses an API key, requests can be billed to that key. Check these variables before switching accounts. If you keep the Codex database in a separate directory, keep the same `CODEX_SQLITE_HOME` when you upgrade. Managed mode keeps its own database and clears inherited API keys.
+
 An older provider with no command keeps looking for `codex` on `PATH`. On Windows, supply a native `.exe` if only a command script is installed. To use the version CodeAlta downloads, clear **Command** when saving the provider as **Codex CLI**.
 
 To limit the models Codex offers, set **Single selectable model** (`single_model_id`) to a model ID or use **Model filter (regular expression)** (`models_include_regex`) to match IDs. If you set both, the model must match the filter. Saving a switch back to managed mode in Desktop clears these filters.
@@ -237,6 +239,10 @@ To add another account, choose **Duplicate**. The copy gets a separate Codex hom
 CodeAlta leaves this profile's `config.toml` alone. Only use a profile you trust. Its Codex tools, MCP servers and hooks can run with the permissions you configured there. Keep managed and native providers in separate folders. If you turn native mode off, clear **Codex home** to return to the managed folder. CodeAlta refuses to replace a user-written configuration or use its managed settings in native mode.
 
 Select the new provider for a new session. Codex can call CodeAlta tools, ask questions and run its own subagents and background terminals. Open a child session to follow its work or stop its current turn. Send instructions to the parent session. Codex manages its sandbox and approval policy. CodeAlta's permission mode applies to CodeAlta tools. When Codex requests an additional permission, CodeAlta asks you or declines unsupported requests.
+
+In **Settings → Providers → Sessions**, use **Code Mode** to choose how CodeAlta tools are offered. If a native session inherits a CodeAlta sandbox, you can explicitly choose **Not sandboxed** for that provider or model when you trust the workspace. Clear the override to restore inheritance. These changes apply immediately.
+
+In the terminal, open **Providers** to edit a native account's key, display name, model, reasoning effort and availability, or to delete the entry. **Test Provider** and the model picker can check a disabled account before you save. A successful test enables the account in the draft. Keep the same key if you need to reopen sessions linked to it. Choose **Advanced TOML** for other settings.
 
 Native mode needs a regular writable session. For sandboxed, confidential or read-only CodeAlta sessions, leave native mode off. The headless CLI cannot attach native children, so it disables subagent creation. Native sessions support standard compaction. The pinned app-server cannot apply custom compaction instructions.
 
