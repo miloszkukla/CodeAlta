@@ -28,6 +28,12 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
         var session = new Session();
         try
         {
+            var keyFile = getVariable("CODEALTA_RAVENDB_KEY_FILE");
+            var protection = string.IsNullOrEmpty(keyFile) ? null : new RavenDbProtection(keyFile);
+            if (protection is not null) session.Own(protection);
+            var nativeRoot = getVariable("CODEALTA_RAVENDB_NATIVE_ROOT");
+            if (nativeRoot is not null && !Path.IsPathFullyQualified(nativeRoot))
+                throw new IOException("CODEALTA_RAVENDB_NATIVE_ROOT must be an absolute directory path.");
             var passwordFile = getVariable("CODEALTA_RAVENDB_CERTIFICATE_PASSWORD_FILE");
             var password = certificate is null || passwordFile is null ? null : File.ReadAllText(passwordFile).TrimEnd('\r', '\n');
             Add(root, (server ? "server/" : "profile/") + profile.ToLowerInvariant(), server ? ServerItem : ProfileItem);
@@ -49,11 +55,20 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
 
             void Add(string path, string name, Func<string, bool> includes)
             {
-                var documents = new RavenDbDocuments(endpoint, name, path, certificate, password, includes);
+                bool Managed(string relative)
+                {
+                    if (relative == RavenDbProtection.Marker) return true;
+                    if (relative == ".locks" || relative.StartsWith(".locks/", StringComparison.Ordinal)) return true;
+                    if (Local(relative)) return false;
+                    if (RavenDbProtection.Required(relative, server)) return protection is not null;
+                    return includes(relative);
+                }
+                var documents = new RavenDbDocuments(endpoint, name, path, certificate, password, Managed,
+                    protection, server, nativeRoot, new[] { keyFile, certificate, passwordFile }.OfType<string>().Where(f => f.Length > 0));
                 if (path == root) session.Documents = documents;
                 session.Own(documents);
                 documents.CheckDatabase();
-                session.Own(ProfileDocuments.Register(path, documents, includes));
+                session.Own(ProfileDocuments.Register(path, documents, Managed));
             }
         }
         catch (Exception exception)
@@ -68,17 +83,15 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
         => name is { Length: > 0 and <= 128 } and not ("." or "..")
            && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
-    // Operating-system locks, native tools, browser profiles, secrets, log files and worktrees
-    // stay local. The predicates select logical namespaces without scanning a directory.
+    // Lock handles used by native programs remain physical. Cross-client ownership is independent.
     private static bool Local(string path)
-        => path.Equals("artifacts/origin.key", StringComparison.OrdinalIgnoreCase)
-           || (!path.Contains(".attachments/", StringComparison.Ordinal)
+        => (!path.Contains(".attachments/", StringComparison.Ordinal)
                && !path.StartsWith("artifacts/", StringComparison.Ordinal)
                && !path.StartsWith("skills/", StringComparison.Ordinal)
                && (path.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".lease", StringComparison.OrdinalIgnoreCase)));
 
     private static bool ServerItem(string path)
-        => !Local(path) && path.Split('/')[0] is "altaserver.sqlite3" or "coordinator" or "backups"
+        => !Local(path) && path.Split('/')[0] is "logs" or "altaserver.sqlite3" or "coordinator" or "backups"
             or "devtunnel.json" or "instance-id" or ".codealta-folder";
 
     private static bool ProjectItem(string path)
@@ -122,8 +135,9 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
         return parts switch
         {
             [] => true,
+            [".locks", ..] => true,
             ["plugin-data", ..] => PluginState(parts),
-            ["desktop"] or ["desktop", "preferences.json" or "appearance.json" or "windows.json" or ".codealta-folder"] => true,
+            ["desktop"] or ["desktop", "logs", ..] or ["desktop", "preferences.json" or "appearance.json" or "windows.json" or ".codealta-folder"] => true,
             ["ui-state.yaml" or "automations.json" or "work_items.json" or "work_tag_proposals.json"
                 or "saved_statistics_after_deleted_sessions.initialized" or ".codealta-folder"] => true,
             ["data"] or ["data", "alta.sqlite3" or "search.sqlite3" or "backups" or ".codealta-folder", ..] => true,
@@ -131,8 +145,8 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
                 or ["scratchpad", "scripts" or "codemode" or "sandbox", ..] => false,
             ["sessions" or "saved_statistics_after_deleted_sessions" or "saved_prompts" or "scratchpad"
                 or "reviews" or "browser-tabs" or "codemode", ..] => true,
-            ["threads", "internal", ..] => true,
-            ["fleet"] or ["fleet", ".codealta-folder" or "moves" or "agents" or "assigned-automations.json" or "assigned-automations.toml"
+            ["threads", "internal", ..] or ["logs" or "tool-packages", ..] or ["browser", "managed-profiles", ..] => true,
+            ["fleet"] or ["fleet", ".codealta-folder" or "moves" or "agents" or "budgets.json" or "desktop-moves.json" or "assigned-automations.json" or "assigned-automations.toml"
                 or "placed-automations.json" or "automation-version-numbers.json" or "pending-automation-removals.json" or "pooled-automations.json"
                 or "automation-claims.json" or "automation-policy.json" or "session-defaults.json" or "session-worktrees.json"
                 or "session-principals.json" or "fleet-work-sessions.json" or "retry-receipts.json" or "held-sends.json"

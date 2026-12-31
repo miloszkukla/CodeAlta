@@ -9,7 +9,7 @@ namespace CodeAlta.Storage;
 
 // One document per logical item. ID lookups and prefix scans read the database directly, without an
 // eventually consistent index. Metadata-only scans let journal readers locate a session without opening it.
-internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
+internal sealed class RavenDbDocuments : IProfileDocuments, INativeProfileStorage, IDisposable
 {
     // Carry the attachment flag in the opaque token so a conditional text replacement can
     // remove obsolete binary content in the same transaction, without another read.
@@ -19,13 +19,23 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
     private readonly string _scope;
     private readonly Func<string, bool> _includes;
     private readonly HttpClient _client;
+    private readonly RavenDbProtection? _protection;
+    private readonly bool _server;
+    private readonly string? _nativeRoot;
     private readonly X509Certificate2? _certificate;
 
-    internal RavenDbDocuments(Uri endpoint, string name, string root, string? certificate, string? password, Func<string, bool> includes)
+    internal RavenDbDocuments(Uri endpoint, string name, string root, string? certificate, string? password, Func<string, bool> includes,
+        RavenDbProtection? protection, bool server, string? nativeRoot, IEnumerable<string> privateFiles)
     {
         _root = root;
         _scope = "codealta/" + name + "/";
         _includes = includes;
+        _server = server;
+        _protection = protection;
+        _nativeRoot = nativeRoot is null ? null : Path.Combine(Path.GetFullPath(nativeRoot),
+            Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(_scope))));
+        var files = privateFiles.Select(Path.GetFullPath);
+        PrivatePaths = _nativeRoot is null ? files.ToArray() : files.Append(_nativeRoot).ToArray();
         var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
         if (certificate is not null)
         {
@@ -34,6 +44,22 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
         }
         _client = new HttpClient(handler) { BaseAddress = endpoint, Timeout = TimeSpan.FromMinutes(2) };
     }
+
+    public IReadOnlyList<string> PrivatePaths { get; }
+
+    public string WorktreesRoot(string globalRoot) => Path.Combine(_nativeRoot ?? globalRoot, "worktrees");
+
+    public string BrowserProfilesRoot(string stateRoot)
+    {
+        if (_nativeRoot is null) return Path.Combine(stateRoot, "browser", "profiles");
+        var relative = Path.GetRelativePath(_root, stateRoot);
+        if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || Path.IsPathRooted(relative)) throw new IOException("Invalid browser profile root.");
+        return Path.GetFullPath(Path.Combine(_nativeRoot, relative, "browser", "profiles"));
+    }
+
+    public string? PackageRoot => _scope.StartsWith("codealta/profile/", StringComparison.Ordinal)
+        ? Path.Combine(_root, "tool-packages") : null;
 
     public void Dispose()
     {
@@ -46,6 +72,22 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
         // Fail before starting a host, including when a missing database would return a 404 for every load.
         using var request = new HttpRequestMessage(HttpMethod.Get, "docs?startsWith=" + Escape(_scope) + "&pageSize=1&metadataOnly=true");
         using var response = Send(request);
+
+        // A deployment that lost the key must fail before it creates a new local identity.
+        var marker = Path.Combine(_root, RavenDbProtection.Marker);
+        var existing = Stat(marker);
+        if (_protection is null)
+        {
+            if (existing is not null) throw new IOException("This profile requires CODEALTA_RAVENDB_KEY_FILE.");
+            return;
+        }
+        if (existing is null)
+        {
+            try { Commit([new(marker, "CodeAlta"u8.ToArray(), "")]); }
+            catch (ProfileConflictException) { /* Another opener created the marker. */ }
+        }
+        if (Get(marker) is not { } keyCheck || !keyCheck.Content.AsSpan().SequenceEqual("CodeAlta"u8))
+            throw new IOException("Invalid protected profile marker.");
     }
 
     public ProfileDocument? Get(string path) => Load(path, metadataOnly: false) is { } doc ? Materialize(doc) : null;
@@ -243,7 +285,13 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
     {
         var info = Describe(document);
         byte[] content;
-        if (document.TryGetProperty("Data", out var data))
+        var path = Relative(info.Path);
+        if (RavenDbProtection.Required(path, _server))
+        {
+            if (_protection is null) throw new IOException("This item requires CODEALTA_RAVENDB_KEY_FILE.");
+            content = _protection.Read(document, Id(path), info.Length);
+        }
+        else if (document.TryGetProperty("Data", out var data))
         {
             // Structured records are queryable in Studio.
             using var buffer = new MemoryStream();
@@ -389,12 +437,18 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
             => (char)ushort.Parse(value, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static bool WriteDocument(Utf8JsonWriter writer, string path, ProfileChange change)
+    private bool WriteDocument(Utf8JsonWriter writer, string path, ProfileChange change)
     {
         var bytes = change.Content!;
         var binary = false;
         writer.WriteStartObject("Document");
-        if (change.Json || IsCompactJson(path, bytes))
+        var protect = RavenDbProtection.Required(path, _server);
+        if (protect)
+        {
+            if (_protection is null) throw new IOException("This item requires CODEALTA_RAVENDB_KEY_FILE.");
+            _protection.Write(writer, Id(path), bytes);
+        }
+        else if (change.Json || IsCompactJson(path, bytes))
         {
             writer.WritePropertyName("Data");
             writer.WriteRawValue(bytes);
@@ -406,7 +460,7 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
             writer.WriteString("Sha256", Convert.ToHexString(SHA256.HashData(bytes)));
         }
         writer.WriteStartObject("@metadata");
-        writer.WriteString("@collection", Collection(path));
+        writer.WriteString("@collection", protect ? "CodeAltaProtected" : Collection(path));
         writer.WriteString("CodeAlta-Path", path);
         writer.WriteNumber("CodeAlta-Length", bytes.LongLength);
         writer.WriteNumber("CodeAlta-Modified", (change.ModifiedUtc ?? DateTime.UtcNow).Ticks);
@@ -443,6 +497,12 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
 
     private static string Collection(string path)
     {
+        if (path.StartsWith("tool-packages/", StringComparison.Ordinal)) return "CodeAltaPackages";
+        if (path.Contains("/.locks/", StringComparison.Ordinal) || path.StartsWith(".locks/", StringComparison.Ordinal)) return "CodeAltaLocks";
+        if (path.StartsWith("logs/", StringComparison.Ordinal) || path.StartsWith("dev/logs/", StringComparison.Ordinal)
+            || path.StartsWith("cli/logs/", StringComparison.Ordinal) || path.StartsWith("dev/cli/logs/", StringComparison.Ordinal)
+            || path.StartsWith("desktop/logs/", StringComparison.Ordinal) || path.StartsWith("dev/desktop/logs/", StringComparison.Ordinal))
+            return "CodeAltaLogs";
         if (path.StartsWith("coordinator/", StringComparison.Ordinal)) return "CodeAltaCoordinator";
         if (path.Contains("/search.sqlite3/", StringComparison.Ordinal)) return "CodeAltaSearch";
         if (path.Contains("/alta.sqlite3/", StringComparison.Ordinal)) return "CodeAltaRecords";

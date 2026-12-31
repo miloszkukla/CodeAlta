@@ -19,12 +19,16 @@ public sealed class RavenDbCoordinatorTests
         var uri = new Uri(url, UriKind.Absolute);
         Assert.IsTrue(uri.IsLoopback && uri.Scheme is "http" or "https");
         var profile = Guid.NewGuid().ToString("N");
+        using var external = new TempDirectory();
+        var keyFile = Path.Combine(external.Path, "profile.key");
+        File.WriteAllBytes(keyFile, System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         string? Variable(string key) => key switch
         {
             "CODEALTA_SERVER_STORAGE" => "RavenDB",
             "CODEALTA_RAVENDB_URL" => url,
             "CODEALTA_RAVENDB_DATABASE" => database,
             "CODEALTA_RAVENDB_PROFILE" => profile,
+            "CODEALTA_RAVENDB_KEY_FILE" => keyFile,
             _ => null,
         };
 
@@ -33,6 +37,14 @@ public sealed class RavenDbCoordinatorTests
         using var first = ProfileStorage.Open(left.Path, Variable);
         using var second = ProfileStorage.Open(right.Path, Variable);
         var paths = new ServerPaths(left.Path);
+        var codes = new SetupCodeStore(paths.SetupCodePath, TimeProvider.System);
+        var peerCodes = new SetupCodeStore(new ServerPaths(right.Path).SetupCodePath, TimeProvider.System);
+        var code = codes.GetOrCreate(TimeSpan.FromMinutes(5));
+        Assert.AreEqual(code, peerCodes.GetOrCreate(TimeSpan.FromMinutes(5)));
+        peerCodes.Consume();
+        Assert.IsNull(codes.GetCurrent());
+        var token = ServerSecretSealer.Create(paths.KeysRoot).Seal("example", "purpose", "org");
+        Assert.AreEqual("example", ServerSecretSealer.Create(new ServerPaths(right.Path).KeysRoot).Unseal(token, "purpose", "org"));
         await using var writer = IServerStore.Open(new CoordinatorStoreOptions { DatabasePath = paths.DatabasePath });
         await using var reader = IServerStore.Open(new CoordinatorStoreOptions { DatabasePath = new ServerPaths(right.Path).DatabasePath, ReadOnly = true });
         await writer.InitializeAsync();

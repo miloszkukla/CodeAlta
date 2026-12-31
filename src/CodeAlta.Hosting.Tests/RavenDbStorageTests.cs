@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Storage;
 
@@ -87,6 +89,117 @@ public sealed class RavenDbStorageTests
         Assert.AreEqual("abc", ProfileFile.ReadAllText(path));
         Assert.IsFalse(File.Exists(path));
         Assert.IsTrue(ProfileFile.IsRemote(Path.Combine(profile.Left, "dev", "cli", "data", "alta.sqlite3")));
+    }
+
+    [TestMethod]
+    public async Task ProtectedDocuments_RequireTheSameKeyAcrossRootsAndNeverSendPlaintext()
+    {
+        using var profile = new TestProfile();
+        var keyFile = Path.Combine(profile.Project, "key");
+        File.WriteAllBytes(keyFile, RandomNumberGenerator.GetBytes(32));
+        const string relative = "auth/copilot/credential.json";
+        var credentials = """{"secret":"never-persist-clear"}"""u8.ToArray();
+        var key = RandomNumberGenerator.GetBytes(32);
+        using (var first = profile.Open(profile.Left, keyFile: keyFile))
+        using (var second = profile.Open(profile.Right, keyFile: keyFile))
+        {
+            foreach (var name in new[] { "secrets/master.key", "artifacts/origin.key", "auth/mcp/example.json",
+                "auth/openai-codex-subscription/test.credential", "fleet/device-key.json", "fleet/environment-admissions.json",
+                "plugin-data/builtin_mobile/mobile-access.json", "dev/plugin-data/builtin_pseudonymizer/sessions/test.json" })
+                Assert.IsTrue(ProfileFile.IsRemote(Path.Combine(profile.Left, name)), name);
+            Assert.Contains(keyFile, ProfileDocuments.NativeFor(profile.Left)!.PrivatePaths);
+            var path = Path.Combine(profile.Left, relative);
+            var secret = Path.Combine(profile.Left, "secrets", "master.key");
+            var remote = Path.Combine(profile.Right, relative);
+            var version = first.Documents!.Commit([new(path, credentials, "", Json: true), new(secret, key, "")])[0];
+            var peer = second.Documents!.GetMany([remote, Path.Combine(profile.Right, "secrets", "master.key")]);
+            CollectionAssert.AreEqual(credentials, peer[0]!.Content);
+            CollectionAssert.AreEqual(key, peer[1]!.Content);
+            CollectionAssert.AreEqual(key, second.Documents.List(Path.Combine(profile.Right, "secrets") + Path.DirectorySeparatorChar).Single().Content);
+            new LocalSecretStore(profile.Left).SetSecret("TOKEN", "synthetic-token", "test");
+            Assert.IsTrue(new LocalSecretStore(profile.Right).TryGetSecret("TOKEN", out var value));
+            Assert.AreEqual("synthetic-token", value);
+            using var http = new HttpClient();
+            async Task<string> Ciphertext()
+            {
+                var response = await http.GetStringAsync(profile.DocumentUrl(relative));
+                Assert.IsFalse(response.Contains("never-persist-clear", StringComparison.Ordinal));
+                using var result = JsonDocument.Parse(response);
+                var document = result.RootElement.GetProperty("Results")[0];
+                Assert.IsFalse(document.TryGetProperty("Data", out _));
+                Assert.IsFalse(document.TryGetProperty("Text", out _));
+                return document.GetProperty("ProtectedV1").GetString()!;
+            }
+            var before = await Ciphertext();
+            first.Documents.Commit([new(path, credentials, version, Json: true)]);
+            Assert.AreNotEqual(before, await Ciphertext());
+            Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Left));
+            Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Right));
+        }
+
+        Assert.ThrowsExactly<IOException>(() => profile.Open(profile.Left));
+        File.WriteAllBytes(keyFile, RandomNumberGenerator.GetBytes(32));
+        Assert.ThrowsExactly<IOException>(() => profile.Open(profile.Left, keyFile: keyFile));
+        File.WriteAllBytes(keyFile, [1]);
+        Assert.ThrowsExactly<IOException>(() => profile.Open(profile.Left, keyFile: keyFile));
+    }
+
+    [TestMethod]
+    public void ProfileWriterAndSessionOwnership_AreSharedBetweenPhysicalRoots()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        using (var owner = ProfileLock.AcquireInstance(profile.Left))
+        {
+            Assert.IsNotNull(owner);
+            Assert.ThrowsExactly<ProfileInUseException>(() => ProfileLock.AcquireInstance(profile.Right));
+        }
+        using var next = ProfileLock.AcquireInstance(profile.Right);
+        Assert.IsNotNull(next);
+        using (ProfileLock.Acquire(Path.Combine(profile.Left, "config.toml.lock"), TimeSpan.Zero))
+            Assert.ThrowsExactly<TimeoutException>(() => ProfileLock.Acquire(Path.Combine(profile.Right, "config.toml.lock"), TimeSpan.Zero));
+        var left = new SessionLeaseStore(new CatalogOptions { GlobalRoot = profile.Left });
+        var right = new SessionLeaseStore(new CatalogOptions { GlobalRoot = profile.Right });
+        using (var held = left.TryAcquire("example", new("desktop", "one")))
+        {
+            Assert.IsNotNull(held);
+            Assert.AreEqual("one", right.TryReadHolder("example")?.InstanceId);
+            Assert.IsNull(right.TryAcquire("example", new("node", "two")));
+        }
+        using var lease = right.TryAcquire("example", new("node", "two"));
+        Assert.IsNotNull(lease);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Left));
+        Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Right));
+    }
+
+    [TestMethod]
+    public void LogsAndManagedNames_AreSharedAndNativeDirectoriesAreSeparate()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left, nativeRoot: profile.Project);
+        using var second = profile.Open(profile.Right, nativeRoot: profile.Project);
+        foreach (var name in new[] { "logs/altanode.log", "desktop/logs/alta.log", "dev/cli/logs/altacli.log" })
+        {
+            var left = ProfileLog.For(Path.Combine(profile.Left, name))!;
+            var right = ProfileLog.For(Path.Combine(profile.Right, name))!;
+            left.Append("first\n");
+            right.Append("second\n");
+            left.Append("third\n");
+            Assert.AreEqual("second\nthird\n", right.ReadTail(2, out _));
+        }
+        var storage = ProfileDocuments.NativeFor(profile.Left)!;
+        Assert.IsTrue(ProfileFile.IsRemote(Path.Combine(storage.PackageRoot!, "v1", "part.bin")));
+        Assert.IsTrue(ProfileFile.IsRemote(Path.Combine(profile.Left, "browser", "managed-profiles", "test.json")));
+        var worktrees = new CatalogOptions { GlobalRoot = profile.Left }.WorktreesRoot;
+        Assert.AreEqual(worktrees, new CatalogOptions { GlobalRoot = profile.Right }.WorktreesRoot);
+        StringAssert.StartsWith(worktrees, profile.Project + Path.DirectorySeparatorChar);
+        var browsers = storage.BrowserProfilesRoot(Path.Combine(profile.Left, "dev"));
+        StringAssert.StartsWith(browsers, profile.Project + Path.DirectorySeparatorChar);
+        StringAssert.EndsWith(browsers, Path.Combine("dev", "browser", "profiles"));
+        Assert.IsFalse(ProfileFile.IsRemote(browsers));
+        Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Left));
+        Assert.IsEmpty(Directory.GetFileSystemEntries(profile.Right));
     }
 
     [TestMethod]
@@ -295,8 +408,14 @@ public sealed class RavenDbStorageTests
             => _environment["CODEALTA_RAVENDB_URL"]!.TrimEnd('/') + "/databases/" + _environment["CODEALTA_RAVENDB_DATABASE"]
                 + "/docs?id=codealta/profile/" + _environment["CODEALTA_RAVENDB_PROFILE"] + "/" + path;
 
-        public IProfileStorageSession Open(string root, bool includeProject = false) => ProfileStorage.Open(root, key =>
-            key == "CODEALTA_RAVENDB_PROJECTS" && includeProject ? Project : _environment.GetValueOrDefault(key));
+        public IProfileStorageSession Open(string root, bool includeProject = false, string? keyFile = null, string? nativeRoot = null)
+            => ProfileStorage.Open(root, key => key switch
+            {
+                "CODEALTA_RAVENDB_PROJECTS" when includeProject => Project,
+                "CODEALTA_RAVENDB_KEY_FILE" => keyFile,
+                "CODEALTA_RAVENDB_NATIVE_ROOT" => nativeRoot,
+                _ => _environment.GetValueOrDefault(key),
+            });
         public void Dispose() => _directory.Delete(recursive: true);
     }
 }
