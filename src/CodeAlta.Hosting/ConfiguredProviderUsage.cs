@@ -70,7 +70,8 @@ public static class ConfiguredProviderUsage
             ProviderType = provider.ProviderType,
             Enabled = provider.Values.TryGetValue("enabled", out var enabled) && enabled is bool flag ? flag : null,
             Command = Value("command"),
-            CodexHome = Value("codex_home"),
+            CodexHome = Value("codex_home") ?? (provider.Values.TryGetValue("native_mode", out var native) && native is true
+                ? CodexAppServerHome.NativeDefault : null),
         };
     }
 

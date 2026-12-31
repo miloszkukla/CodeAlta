@@ -1,0 +1,144 @@
+using CodeAlta.Agent;
+using CodeAlta.Agent.Codex;
+using CodeAlta.Agent.Harness;
+using CodeAlta.Agent.Runtime;
+using CodeAlta.CodexAppServer;
+using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugins.Abstractions;
+
+namespace CodeAlta.Tests;
+
+[TestClass]
+public sealed class CodexCliNativeModeTests
+{
+    [TestMethod]
+    public async Task NativeMode_IsExplicitAndKeepsTheRegisteredProviderKey()
+    {
+        using var root = new TestProfile();
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
+        var contribution = plugin.GetModelProviders().Single();
+        Assert.IsTrue(contribution.Settings.Any(field => field.Key == "native_mode" && field.Kind == PluginProviderSettingKind.Boolean));
+        await using var endpoints = new LoopbackHarnessToolEndpoints();
+        var descriptor = new ModelProviderDescriptor(new("work"), "Work", "codex-cli");
+        foreach (var native in new[] { false, true })
+        {
+            var values = new Dictionary<string, object?>();
+            if (native) values.Add("native_mode", true);
+            var settings = new PluginProviderSettings("work", "codex-cli", values);
+            Assert.AreEqual(native ? "codex-app-server" : null, contribution.NativeSessionProtocol?.Invoke(settings));
+            var options = plugin.CreateOptions(settings, endpoints, null, null);
+            var expectedHome = native ? Path.GetFullPath(CodexAppServerHome.NativeDefault) : CodexAppServerHome.GetDefault(root.Path, "work");
+            Assert.AreEqual(expectedHome, options.Home);
+            await using var runtime = contribution.CreateRuntime(new(settings, descriptor, root.Path, endpoints));
+            Assert.AreSame(descriptor, runtime.Descriptor);
+            Assert.AreEqual("work", runtime.RuntimeDescriptor.ProviderKey);
+            Assert.AreEqual(native ? "codex-app-server" : "codex-cli", runtime.RuntimeDescriptor.ProtocolFamily);
+            Assert.AreEqual(native, runtime is CodexModelProviderRuntime);
+            Assert.AreEqual(native, runtime.CreateTurnExecutor() is IAgentProviderNativeSessions);
+        }
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public void NativeMode_AllowsAnExistingProfileOnlyWhenExplicit()
+    {
+        var values = new Dictionary<string, object?> { ["codex_home"] = "~/.codex" };
+        var settings = new PluginProviderSettings("work", "codex-cli", values);
+        Assert.IsNotEmpty(CodexCliSettings.Validate(settings));
+        values["native_mode"] = "true";
+        Assert.IsNotEmpty(CodexCliSettings.Validate(settings));
+        values["native_mode"] = true;
+        Assert.IsEmpty(CodexCliSettings.Validate(settings));
+        values["env"] = new Dictionary<string, object?> { ["CODEX_HOME"] = "elsewhere" };
+        Assert.IsNotEmpty(CodexCliSettings.Validate(settings));
+    }
+
+    [TestMethod]
+    public async Task NativeAccountInspectionAndSignIn_PreserveUserConfiguration()
+    {
+        using var root = new TestProfile();
+        var home = Path.Combine(root.Path, "profile");
+        Directory.CreateDirectory(home);
+        var config = Path.Combine(home, "config.toml");
+        const string original = "sandbox_mode = \"read-only\"\n";
+        File.WriteAllText(config, original);
+        var server = new CodexAppServerFake { SignedIn = false };
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path, ConnectionFactory = server };
+        var settings = new PluginProviderSettings("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["command"] = "dotnet", ["native_mode"] = true, ["codex_home"] = home,
+        });
+        var options = plugin.CreateOptions(settings, null, null, null);
+        Assert.AreEqual(home, options.Home);
+        var probe = await CodexCliInspector.InspectAsync(options, CancellationToken.None);
+        Assert.IsFalse(probe.SignedIn);
+        await CodexCliAccount.SignInAsync(options, true, (_, _) => ValueTask.CompletedTask, null, CancellationToken.None);
+        Assert.AreEqual(original, File.ReadAllText(config));
+        Assert.IsFalse(Directory.Exists(Path.Combine(home, "skills")));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public void NativeMode_CreatesOnlyTheProfileDirectoryAndRejectsManagedSettings()
+    {
+        using var root = new TestProfile();
+        var home = Path.Combine(root.Path, "profile");
+        CodexCliHomeConfig.Prepare(home, nativeMode: true);
+        Assert.IsTrue(Directory.Exists(home));
+        Assert.IsEmpty(Directory.GetFileSystemEntries(home));
+
+        CodexCliHomeConfig.Prepare(home, nativeMode: false);
+        Assert.ThrowsExactly<IOException>(() => CodexCliHomeConfig.Prepare(home, nativeMode: true));
+        Assert.AreEqual(CodexCliHomeConfig.Content, File.ReadAllText(Path.Combine(home, "config.toml")));
+    }
+
+    [TestMethod]
+    public void ManagedMode_DoesNotOverwriteAnExistingNativeProfile()
+    {
+        using var root = new TestProfile();
+        var config = Path.Combine(root.Path, "config.toml");
+        const string original = "sandbox_mode = \"read-only\"\n";
+        File.WriteAllText(config, original);
+
+        Assert.ThrowsExactly<IOException>(() => CodexCliHomeConfig.Write(root.Path));
+        Assert.AreEqual(original, File.ReadAllText(config));
+        Assert.IsFalse(Directory.Exists(Path.Combine(root.Path, "skills")));
+    }
+
+    [TestMethod]
+    [TestCategory("CodexLive")]
+    public async Task NativeProbe_UsesAnIsolatedProfileWithoutSigningInOrStartingATurn()
+    {
+        if (Environment.GetEnvironmentVariable("CODEALTA_TEST_CODEX_PATH") is not { Length: > 0 } command)
+        {
+            Assert.Inconclusive("Set CODEALTA_TEST_CODEX_PATH to test a real Codex installation.");
+            return;
+        }
+
+        using var root = new TestProfile();
+        var home = Directory.CreateDirectory(Path.Combine(root.Path, "profile")).FullName;
+        var config = Path.Combine(home, "config.toml");
+        const string original = "sandbox_mode = \"read-only\"\n";
+        File.WriteAllText(config, original);
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
+        var settings = new PluginProviderSettings("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["command"] = command, ["native_mode"] = true, ["codex_home"] = home,
+        });
+        var descriptor = new ModelProviderDescriptor(new("work"), "Work", "codex-cli");
+        await using var endpoints = new LoopbackHarnessToolEndpoints();
+        await using var runtime = plugin.GetModelProviders().Single().CreateRuntime(new(settings, descriptor, root.Path, endpoints));
+        var probe = await runtime.ProbeAsync();
+
+        Assert.AreEqual("codex-app-server-signed-out", probe.ErrorCategory, probe.StatusMessage);
+        Assert.IsNotEmpty(probe.Models);
+        Assert.AreEqual(original, File.ReadAllText(config));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    private sealed class TestProfile : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("alta-native-").FullName;
+        public void Dispose() => Directory.Delete(Path, true);
+    }
+}

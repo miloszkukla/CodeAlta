@@ -62,9 +62,14 @@ public sealed class CodexCliPlugin : PluginBase
                     Placeholder = $"Codex {CodexPinnedRelease.Version}",
                     Advanced = true,
                 },
+                new PluginProviderSetting(CodexCliSettings.NativeModeKey, "Native Codex mode", PluginProviderSettingKind.Boolean)
+                {
+                    Description = "Use your Codex profile, sandbox, subagents and background terminals. Uses experimental Codex APIs. Leave Codex home empty to use CODEX_HOME or ~/.codex.",
+                    Advanced = true,
+                },
                 new PluginProviderSetting(CodexCliSettings.HomeKey, "Codex home", PluginProviderSettingKind.Path)
                 {
-                    Description = "The CODEX_HOME of this provider: its sign-in and its threads. Empty for a folder of CodeAlta of its own. Several providers are several accounts.",
+                    Description = "The CODEX_HOME of this provider: its sign-in and its threads. By default CodeAlta manages a separate folder. Native mode preserves the selected profile.",
                     Placeholder = "~/.alta/plugin-data/codex-cli/<provider key>",
                     Advanced = true,
                     OmitOnDuplicate = true,
@@ -78,6 +83,8 @@ public sealed class CodexCliPlugin : PluginBase
             ],
             Validate = CodexCliSettings.Validate,
             Describe = DescribeAsync,
+            NativeSessionProtocol = settings => settings.GetBoolean(CodexCliSettings.NativeModeKey) == true
+                ? Agent.Codex.CodexModelProviderRuntime.ProviderType : null,
             CreateRuntime = CreateRuntime,
             Account = new CodexCliAccount(this),
             Catalog = new CodexCliCatalog(() => Installer),
@@ -112,7 +119,56 @@ public sealed class CodexCliPlugin : PluginBase
     }
 
     private IAgentModelProviderRuntime CreateRuntime(PluginModelProviderContext context)
-        => new CodexCliModelProviderRuntime(context.Descriptor, CreateOptions(context.Settings, context.ToolEndpoints, context.Logger, context.ModelCatalog));
+    {
+        var options = CreateOptions(context.Settings, context.ToolEndpoints, context.Logger, context.ModelCatalog);
+        if (!options.Settings.NativeMode)
+        {
+            return new CodexCliModelProviderRuntime(context.Descriptor, options);
+        }
+
+        return new Agent.Codex.CodexModelProviderRuntime(new Agent.Codex.CodexModelProviderRuntimeOptions
+        {
+            ProviderKey = options.ProviderKey,
+            DisplayName = options.ProviderName,
+            Command = options.Settings.Command,
+            CodexHome = options.Home,
+            HostPermissionMode = context.Settings.PermissionMode,
+            DefaultModelId = context.Settings.DefaultModelId,
+            DefaultReasoningEffort = context.Settings.DefaultReasoningEffort,
+            SingleModelId = context.Settings.GetString("single_model_id"),
+            ModelsIncludeRegex = context.Settings.GetString("models_include_regex"),
+            IsEnabled = context.Settings.IsEnabled,
+            IsDefault = context.Settings.IsDefault,
+            ResolveLaunchAsync = async (directory, session, token) =>
+            {
+                var command = await options.ResolveCommandAsync(null, token).ConfigureAwait(false);
+                CodexCliHomeConfig.Prepare(options.Home, nativeMode: true);
+                if (directory is null)
+                {
+                    directory = Directory.CreateDirectory(options.ProbeDirectory).FullName;
+                }
+
+                var variables = new Dictionary<string, string>(options.Settings.Environment, StringComparer.Ordinal);
+                if (session is { IsEmpty: false })
+                {
+                    foreach (var (key, value) in session.Variables) variables[key] = value;
+                }
+
+                var request = new CodexCliConnectionRequest(command, options.Home, variables,
+                    directory, options.InitializeTimeout);
+                var environment = CodexCliProcessConnectionFactory.BuildEnvironment(request, OperatingSystem.IsWindows(),
+                    Path.PathSeparator, Environment.GetEnvironmentVariable);
+                return new CodeAlta.Codex.CodexProcessOptions
+                {
+                    ExecutablePath = command.FileName,
+                    Arguments = command.StartArguments,
+                    WorkingDirectory = directory,
+                    CodexHome = options.Home,
+                    Environment = environment,
+                };
+            },
+        }, context.Descriptor);
+    }
 
     private Task<PluginProviderDescription?> DescribeAsync(PluginProviderSettings settings, CancellationToken cancellationToken)
     {

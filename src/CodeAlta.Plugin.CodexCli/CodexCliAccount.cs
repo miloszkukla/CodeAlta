@@ -94,7 +94,7 @@ internal sealed class CodexCliAccount(CodexCliPlugin plugin) : IPluginProviderAc
         try
         {
             Directory.CreateDirectory(options.ProbeDirectory);
-            CodexCliHomeConfig.Write(options.Home);
+            CodexCliHomeConfig.Prepare(options.Home, options.Settings.NativeMode);
             client = await options.ConnectionFactory.StartAsync(
                     new CodexCliConnectionRequest(command, options.Home, options.Settings.Environment, options.ProbeDirectory, options.InitializeTimeout),
                     message =>

@@ -17,6 +17,8 @@ internal static class CodexCliHomeConfig
     /// <summary>The name of the file.</summary>
     public const string FileName = "config.toml";
 
+    private const string ManagedHeader = "# Written by CodeAlta before each start of the Codex app-server: changes are replaced.";
+
     /// <summary>
     /// The files and folders of the home that configure what Codex runs later, also outside a sandbox: they stay
     /// read-only, and are not created, in the sandbox of a session.
@@ -32,6 +34,24 @@ internal static class CodexCliHomeConfig
     /// <summary>Gets the content of the file.</summary>
     public static string Content { get; } = CreateContent();
 
+    /// <summary>Prepares a profile before account access or startup. Codex requires an existing home.</summary>
+    public static void Prepare(string home, bool nativeMode)
+    {
+        if (!nativeMode)
+        {
+            Write(home);
+            return;
+        }
+
+        Directory.CreateDirectory(home);
+        var path = Path.Combine(home, FileName);
+        // The managed profile disables Codex's own sandbox and must never be reused as a native profile.
+        if (File.Exists(path) && File.ReadLines(path).FirstOrDefault() == ManagedHeader)
+        {
+            throw new IOException("This Codex home is managed by CodeAlta. Choose a separate profile for native mode.");
+        }
+    }
+
     /// <summary>Writes the file in a home, when its content differs, and creates the home and its protected folders.</summary>
     /// <param name="home">The <c>CODEX_HOME</c> of the provider.</param>
     /// <exception cref="IOException">The file could not be written.</exception>
@@ -39,23 +59,23 @@ internal static class CodexCliHomeConfig
     public static void Write(string home)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(home);
+        var path = Path.Combine(home, FileName);
+        var existing = File.Exists(path) ? File.ReadAllText(path) : null;
+        // Switching a provider back from native mode must never replace a user's profile.
+        if (!string.IsNullOrWhiteSpace(existing) && !existing.StartsWith(ManagedHeader, StringComparison.Ordinal))
+        {
+            throw new IOException("This Codex home contains a user configuration. Use native mode or select a separate empty Codex home.");
+        }
+
         Directory.CreateDirectory(home);
         foreach (var folder in ProtectedFolders)
         {
             Directory.CreateDirectory(Path.Combine(home, folder));
         }
 
-        var path = Path.Combine(home, FileName);
-        try
+        if (string.Equals(existing, Content, StringComparison.Ordinal))
         {
-            if (File.Exists(path) && string.Equals(File.ReadAllText(path), Content, StringComparison.Ordinal))
-            {
-                return;
-            }
-        }
-        catch (IOException)
-        {
-            // Written again below.
+            return;
         }
 
         SafeFile.WriteAllText(path, Content);
@@ -64,7 +84,7 @@ internal static class CodexCliHomeConfig
     private static string CreateContent()
     {
         var builder = new StringBuilder();
-        builder.AppendLine("# Written by CodeAlta before each start of the Codex app-server: changes are replaced.");
+        builder.AppendLine(ManagedHeader);
         builder.AppendLine("# CodeAlta runs its own sandbox, instructions, tools, approvals and sub-agents around Codex.");
         builder.AppendLine();
         // Codex's own sandbox is off: CodeAlta's container holds the process of a sandboxed session.
