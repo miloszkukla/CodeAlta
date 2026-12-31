@@ -76,8 +76,10 @@ public sealed class StatisticsDocumentConcurrencyTests
         await store.ApplyAsync(Request("right", right.Revision, 20));
         await store.ApplyAsync(Request("left", saved.CommittedRevision, 30));
         await Assert.ThrowsExactlyAsync<ProfileConflictException>(() => store.ApplyAsync(Request("left", left.Revision, 10)).AsTask());
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(() => store.MarkDeletedAsync(["left"], saved.CommittedRevision, default).AsTask());
 
         Assert.AreEqual(30L, (await store.GetJournalAsync("left"))!.Offset);
+        Assert.IsFalse((await store.GetJournalAsync("left"))!.Deleted);
         Assert.AreEqual(20L, (await store.GetJournalAsync("right"))!.Offset);
         await store.ResetAsync();
         await Assert.ThrowsExactlyAsync<ProfileConflictException>(() => store.ApplyAsync(Request("left", saved.CommittedRevision, 30)).AsTask());

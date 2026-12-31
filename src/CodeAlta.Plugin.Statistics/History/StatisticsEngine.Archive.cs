@@ -118,14 +118,14 @@ internal sealed partial class StatisticsEngine : ISessionStatisticsRetirementArc
 
     private async ValueTask ReconcileArchivesAsync(CancellationToken token)
     {
+        var (rows, revision) = await _store.ReadCursorsAsync(token).ConfigureAwait(false);
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await foreach (var file in _journals.ListAsync(token).ConfigureAwait(false))
         {
             present.Add(file.SessionId);
         }
 
-        var rows = await _store.ListJournalsAsync(token).ConfigureAwait(false);
-        await _store.MarkDeletedAsync(rows.Keys.Where(id => !present.Contains(id)).ToArray(), token).ConfigureAwait(false);
+        await _store.MarkDeletedAsync(rows.Keys.Where(id => !present.Contains(id)).ToArray(), revision, token).ConfigureAwait(false);
         await _store.RestoreArchivesAsync(token, present).ConfigureAwait(false);
     }
 }

@@ -762,7 +762,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
         {
             if (row is { Deleted: false })
             {
-                await _store.MarkDeletedAsync([sessionId], cancellationToken).ConfigureAwait(false);
+                await _store.MarkDeletedAsync([sessionId], revision, cancellationToken).ConfigureAwait(false);
             }
 
             return;
@@ -982,7 +982,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
 
     private async Task BuildTodoAsync(CancellationToken cancellationToken)
     {
-        var rows = await _store.ListJournalsAsync(cancellationToken).ConfigureAwait(false);
+        var (rows, revision) = await _store.ReadCursorsAsync(cancellationToken).ConfigureAwait(false);
         var floorTime = FloorTime();
         var floorQuarter = _floorQuarter;
         var items = new List<TodoItem>();
@@ -1025,7 +1025,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
         var gone = rows.Values.Where(row => !row.Deleted && !present.Contains(row.SessionId)).Select(static row => row.SessionId).ToArray();
         if (gone.Length > 0)
         {
-            await _store.MarkDeletedAsync(gone, cancellationToken).ConfigureAwait(false);
+            await _store.MarkDeletedAsync(gone, revision, cancellationToken).ConfigureAwait(false);
         }
 
         foreach (var sessionId in _failed.Keys.Where(id => !present.Contains(id)).ToArray())
@@ -1100,7 +1100,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
             var opened = await _journals.OpenAsync(sessionId, cursor?.Offset ?? 0, cancellationToken).ConfigureAwait(false);
             if (opened is null)
             {
-                await _store.MarkDeletedAsync([sessionId], cancellationToken).ConfigureAwait(false);
+                await _store.MarkDeletedAsync([sessionId], revision, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
