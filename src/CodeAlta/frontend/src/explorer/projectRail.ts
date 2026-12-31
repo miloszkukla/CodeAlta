@@ -1,3 +1,4 @@
+import { sessionScopePath } from "../workspace";
 import type { WorkspaceProject, WorkspaceSnapshot } from "#neoastra";
 import { keepOrderById } from "../calmOrder";
 import { labelAncestors, type Label } from "../labels/labels";
@@ -99,7 +100,7 @@ function orderedProjects(snapshot: WorkspaceSnapshot, sort: ProjectSort): { proj
   for (const session of snapshot.sessions) {
     if (session.scopeKind !== "project" || !session.id?.trim() || !session.projectId || !session.workspacePath
       || idCounts.get(session.id) !== 1) continue;
-    const project = snapshot.projects.find(project => project.id === session.projectId && !!project.path && project.path === session.workspacePath);
+    const project = snapshot.projects.find(project => project.id === session.projectId && !!project.path && project.path === sessionScopePath(session));
     if (!project) continue;
     const time = activityTime(session.updatedAt);
     if (time !== null) byProject.set(project.id, Math.max(byProject.get(project.id) ?? -Infinity, time));

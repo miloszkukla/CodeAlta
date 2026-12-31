@@ -60,7 +60,7 @@ import { ArtifactTypesContext, type ArtifactTypeCard, type ArtifactTypesSource }
 import { ArtifactShellContext, type ArtifactCardPreview, type ArtifactShellApi, type OpenArtifactModeRequest, type StartNewArtifactRequest } from "./artifacts/artifactShell";
 import { NewArtifactDialog } from "./artifacts/NewArtifactDialog";
 import { nothingWanted, storedTabSessions, wantedRequest, wantsKey, withWantedSession } from "./workspaceWants";
-import { archivedSessions, loadWorkspace, omittedSessions, sessionListChange, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
+import { archivedSessions, loadWorkspace, omittedSessions, sessionListChange, sessionScopePath, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
 import { History } from "./HistoryPanel";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
 import { backgroundCalls, runningBackgroundTasks, type BackgroundCallState } from "./backgroundTasks";
@@ -1701,7 +1701,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     // A new secondary window has the tabs that are moved into it, none of its own.
     const next = shapeTabs(initial ? restoredTabs ? reconcileSessionTabs(unheldSessionTabs(restoredTabs), snapshot)
       : first && !secondary ? openSessionTab(emptySessionTabs(), { sessionId: first.id,
-        projectId: snapshot.projects.find(project => project.path === first.workspacePath)?.id ?? null, path: first.workspacePath })
+        projectId: snapshot.projects.find(project => project.path === sessionScopePath(first))?.id ?? null, path: sessionScopePath(first) })
         : emptySessionTabs() : tabs);
     const expose = () => {
       if (!initial) return;
@@ -3924,7 +3924,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // Each answer of a status refresh changes the observations; App follows only which sessions run.
   const observedRunning = useSyncExternalStore(runtimeObservations.subscribe, runtimeObservations.getRunning);
   const runningSessionIds = useMemo(() => new Set((snapshot?.sessions ?? []).filter(session => observedRunning.has(tabKey(
-    { projectId: session.scopeKind === "project" ? session.projectId : null, sessionId: session.id, path: session.workspacePath }))).map(session => session.id)), [snapshot, observedRunning]);
+    { projectId: session.scopeKind === "project" ? session.projectId : null, sessionId: session.id, path: sessionScopePath(session) }))).map(session => session.id)), [snapshot, observedRunning]);
   const workByProject = useMemo(() => workCounts(work, runningSessionIds), [work, runningSessionIds]);
   const [workFocus, setWorkFocus] = useState<WorkItemsFocus | null>(null);
   const [workBusy, setWorkBusy] = useState<ReadonlySet<string>>(new Set());
@@ -5642,7 +5642,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     labels: spaceSessionLabels,
     fold: (key, folded) => setProjectTree(current => setLabelFolded(current, key, folded)),
     activity: sessions => <><WaitingBadge count={sessions.reduce((count, session) => count + (waitingSessions.has(session.id) ? 1 : 0), 0)} />
-      {snapshot && <RunningSessionBadge controls={runtimeObservationControls()} tabs={sessions.map(session => ({ projectId: session.projectId, sessionId: session.id, path: session.workspacePath }))} />}</>,
+      {snapshot && <RunningSessionBadge controls={runtimeObservationControls()} tabs={sessions.map(session => ({ projectId: session.projectId, sessionId: session.id, path: sessionScopePath(session) }))} />}</>,
   };
   // The labels of a session in a popover beside its row, from Labels… in its menu: the labels for sessions of the shown space.
   const sessionLabelsPopover = owned && labelsState.available ? (session: WorkspaceSession, close: () => void) => <SessionLabelsPopover sessionId={session.id}
@@ -5660,7 +5660,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       <SessionWaitingBadge waiting={waitingSessions.has(session.id)} below={waitingBelow.get(session.id)?.length ?? 0} />
       <ElsewhereBadge kind={elsewhereSessions.get(session.id)?.kind ?? null} />
       <SessionWindowMark window={windowsState.windows.find(window => window.id === windowsState.sessionWindows.get(session.id))} />
-      {snapshot && <RunningSessionBadge controls={runtimeObservationControls()} tab={{ projectId: scope, sessionId: session.id, path: session.workspacePath }} />}
+      {snapshot && <RunningSessionBadge controls={runtimeObservationControls()} tab={{ projectId: scope, sessionId: session.id, path: sessionScopePath(session) }} />}
       <ReminderBadge count={activeReminders?.get(session.id) ?? 0} />
       <SessionWorkMark items={carriedBy(work, session.id)} onOpen={item => openWorkItems({ projectId: item.projectId, key: workItemKey(item) }, session.id)} />
       <SessionBookmarkMark hub={bookmarkHost.hub} sessionId={session.id} />
@@ -5696,7 +5696,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const cardFlagsOf = useCallback((session: WorkspaceSession, scope: string | null) => {
     const activity = spacesActivityById.get(session.id);
     const obsState = runtimeObservations.getSnapshot();
-    const tab = canObserveCard && !session.archived ? { projectId: scope, sessionId: session.id, path: session.workspacePath } : null;
+    const tab = canObserveCard && !session.archived ? { projectId: scope, sessionId: session.id, path: sessionScopePath(session) } : null;
     const obsRunning = tab ? sessionRunning(obsState, tab) : false;
     const obsBg = tab ? sessionBackground(obsState, tab) : 0;
     return {
@@ -8173,7 +8173,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 ? owners.reference({ expectedEpoch: status.hostEpoch, projectId: tab.projectId, projectPath: tab.path!, sessionId: row.id,
                   lifetime: creationGeneration.current, capturePopup: captureReferencePopup, observe: observeReference }) : null}>
               {!keepMounted ? status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch && !archivedProjectScope(listing, tab.projectId)
-                && !elsewhereSessions.has(row.id) && !inCloud(row) && !demoMode && <OwnedSessionPanel headless composerOwner={owners.composer} onRunActivity={(running, tasks) => reportActivity(running, runningBackgroundTasks(tasks ?? []).length)} active={false} observing={false}
+                && !elsewhereSessions.has(row.id) && !inCloud(row) && !demoMode && <OwnedSessionPanel nativeChild={row.nativeChild === true} headless composerOwner={owners.composer} onRunActivity={(running, tasks) => reportActivity(running, runningBackgroundTasks(tasks ?? []).length)} active={false} observing={false}
                   remote={!!row.machineId} machineId={row.machineId} sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
                   submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue}
                   capability={mutation.capability} runtimeReader={owners.runtimeReader} permissionReviewer={null}
@@ -9492,7 +9492,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
       storage={ownedSession && !demoMode ? createSessionStorageHost(workspaceApi.sessionStorage, workspaceApi.revealSessionStorage, status?.hostEpoch, session.id, session.createdAt) : null}
       lifetime={infoLifetime} canRead={() => !!mutation?.capability.canMutate()}
       spaceResources={sessionSpaces && !demoMode ? { spaces: sessionSpaces.spaces, read: () => sessionSpaces.read(session.id) } : null}
-      target={ownedSession && !demoMode && mutation?.capability.canMutate() ? runtimeTarget(snapshot, { sessionId: session.id, projectId: selectedProjectId, path: session.workspacePath }, status?.hostEpoch ?? undefined) : null} />}
+      target={ownedSession && !demoMode && mutation?.capability.canMutate() ? runtimeTarget(snapshot, { sessionId: session.id, projectId: selectedProjectId, path: sessionScopePath(session) }, status?.hostEpoch ?? undefined) : null} />}
     {branchRequest && branchDialogHost && <SessionBranchDialog key={`${branchRequest.mode}:${branchRequest.promptOffset ?? ""}:${branchRequest.initialPrompt ?? ""}`} title={plainTitle(session.title)} request={branchRequest} host={branchDialogHost}
       facts={{ canMutate: !!mutation?.capability.canMutate(), running: running === true, question: askMode !== "none", background: backgroundRunning, draft: branchDraft }}
       keepRemovedTurns={readKeepRemovedTurns(key => localStorage.getItem(key))} onKeepRemovedTurns={keep => saveKeepRemovedTurns((key, value) => localStorage.setItem(key, value), keep)}
@@ -9566,7 +9566,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
         <div className="ask-form-slot" ref={setAskFormSlot} hidden={askMode === "none"} />
         <SessionComposerGate snapshot={snapshot} projectId={selectedProjectId} session={session} chrome={sessionChrome}
           epoch={ownedHost && !heldElsewhere ? status!.hostEpoch! : null}
-          owned={status?.hostEpoch && mutation ? <OwnedSessionPanel composerOwner={composerOwner} canAdmit={canAdmit} observing={observing} active={active} onRunActivity={(value, background) => {
+          owned={status?.hostEpoch && mutation ? <OwnedSessionPanel nativeChild={session.nativeChild === true} composerOwner={composerOwner} canAdmit={canAdmit} observing={observing} active={active} onRunActivity={(value, background) => {
             setRunning(value);
             const calls = backgroundCalls(background ?? []);
             setBackgroundCallStates(current => current.size === calls.size && [...calls].every(([call, state]) => current.get(call) === state) ? current : calls);
@@ -9577,7 +9577,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
               waitingSubSessions={waitingSubSessions} createSubSessionReviewer={status.commandReviewEnabled ? createSubSessionReviewer : null} configuration={configurationSnapshot} draftIndicators={draftIndicators} selections={selections}
               persistedUsage={persistedUsage} usageTarget={ownedSession && verifiedReminderCountTarget(snapshot, session, selectedProjectId) ? {
                 epoch: status.hostEpoch, sessionId: session.id, createdAt: session.createdAt, scope: selectedProjectId === null ? "global" : "project",
-                projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : session.workspacePath } : null}
+                projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : sessionScopePath(session) } : null}
               onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenAttachments={onOpenAttachments} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
               onSideQuestion={ownedSession && !session.machineId ? question => { shellCommands.close(session.id); if (question) sideQuestions.ask(session.id, question); else sideQuestions.list(session.id); } : undefined}
               onFork={branchDialogHost ? prompt => { shellCommands.close(session.id); branch?.requests.open(session.id, "fork", null, prompt || undefined); } : undefined}

@@ -37,9 +37,9 @@ function validTarget(target: BranchTarget): boolean {
  * The scope a session is changed in, as the host checks it: the chats, or the project the pane shows the
  * session in, when the catalog still has that project and the session works in its folder.
  */
-export function branchTarget(snapshot: WorkspaceSnapshot | undefined, session: Pick<WorkspaceSession, "scopeKind" | "projectId" | "workspacePath">,
+export function branchTarget(snapshot: WorkspaceSnapshot | undefined, session: Pick<WorkspaceSession, "scopeKind" | "projectId" | "workspacePath" | "nativeChild">,
   projectId: string | null): BranchTarget | null {
-  if (!snapshot || !session.workspacePath) return null;
+  if (!snapshot || session.nativeChild || !session.workspacePath) return null;
   if (projectId === null) return session.scopeKind === "global" && session.projectId === null ? { scope: "global", projectPath: session.workspacePath } : null;
   const project = snapshot.projects.find(value => value.id === projectId);
   return project && !project.archived && session.scopeKind === "project" && session.projectId === projectId && session.workspacePath === project.path

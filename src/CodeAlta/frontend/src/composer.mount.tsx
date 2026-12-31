@@ -204,6 +204,7 @@ const fixture = {
 Object.assign(window, { fixture });
 
 const props = {
+  nativeChild: !!(window as Window & { fixtureNativeChild?: boolean }).fixtureNativeChild,
   epoch, sessionId, submissions, steering, queue, quoteRef,
   onSideQuestion: (question: string) => question ? sideQuestions.ask(sessionId, question) : sideQuestions.list(sessionId),
   onFork: (prompt: string) => { forkCalls.push(prompt); },

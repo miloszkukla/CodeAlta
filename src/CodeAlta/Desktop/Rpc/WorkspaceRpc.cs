@@ -168,7 +168,9 @@ internal sealed partial class WorkspaceService
             if (!known.TryGetValue(path, out var exists)) known[path] = exists = folderExists(path);
             return exists;
         }
-        return (projects.Where(project => Exists(project.ProjectPath)).ToArray(), sessions.Where(session => Exists(session.WorkspacePath)).ToArray());
+        // A native child can run in a temporary checkout. Its history belongs to the root's catalog folder.
+        return (projects.Where(project => Exists(project.ProjectPath)).ToArray(),
+            sessions.Where(session => Exists(session.NativeBinding?.RootWorkingDirectory ?? session.WorkspacePath)).ToArray());
     }
 
     /// <summary>
@@ -214,6 +216,7 @@ internal sealed partial class WorkspaceService
         {
             ValidateIdentity(session.SessionId, 256, required: true);
             ValidateIdentity(session.WorkspacePath, 4096, required: false);
+            ValidateIdentity(session.NativeBinding?.RootWorkingDirectory, 4096, required: false);
             ValidateIdentity(session.ProviderKey, 256, required: false);
             if (!sessionIds.Add(session.SessionId)) throw new InvalidDataException("Duplicate session identity.");
         }
@@ -334,6 +337,7 @@ internal sealed partial class WorkspaceService
             var reasoningEffort = FormatReasoningEffort(session.ReasoningEffort ?? session.ViewState?.ReasoningEffort);
             var cost = 512 + 64 + WireLength(session.SessionId) + WireLength(title) + WireLength(fullTitle) + WireLength(parent)
                 + WireLength(session.ViewState?.SessionKind) + WireLength(session.WorkspacePath) + WireLength(session.ProviderKey) + WireLength(projectId) + WireLength(automationId)
+                + (session.NativeBinding is { } binding ? 48 + WireLength(binding.RootWorkingDirectory) : 0)
                 + WireLength(worktreePath) + WireLength(worktreeRoot) + WireLength(worktreeName)
                 + WireLength(forkedFrom) + WireLength(forkedTitle) + WireLength(spaceId) + 6 * 24
                 + (modelId is null ? 0 : 16 + WireLength(modelId))
@@ -350,6 +354,8 @@ internal sealed partial class WorkspaceService
                 forkedFrom, forkedTitle, forkKind, forkTurns, Math.Max(0, session.RewindCount), spaceId,
                 session.ViewState?.Archived == true, session.ViewState?.Archived == true ? session.ViewState.ArchivedAt : null)
             {
+                NativeChild = session.NativeBinding is null ? null : true,
+                CatalogPath = session.NativeBinding?.RootWorkingDirectory,
                 ProviderConversation = (session.Details as RawApiSessionMetadataDetails)?.ProviderSessionId is { Length: > 0 } ? true : null,
                 Cloud = WorkspaceSessionCloud.Of(session.ViewState?.Cloud),
                 SessionKind = session.ViewState?.SessionKind,
@@ -641,7 +647,7 @@ internal sealed partial class WorkspaceService
                 scopeKind = "global";
             // The project it records, or the project added since for its folder when it records none of the catalog.
             else if (header.Kind == SessionViewKind.ProjectSession
-                && ProjectCatalog.ResolveSessionProject(header.ProjectRef, session.WorkspacePath, projects) is { } project)
+                && ProjectCatalog.ResolveSessionProject(header.ProjectRef, session.NativeBinding?.RootWorkingDirectory ?? session.WorkspacePath, projects) is { } project)
             {
                 scopeKind = "project";
                 projectId = project.Id;
@@ -883,6 +889,13 @@ internal sealed record WorkspaceSession(string Id, string Title, string? Workspa
     // null for one archived before the time was kept.
     bool Archived = false, DateTimeOffset? ArchivedAt = null)
 {
+    // A native child can use a workspace other than the original project's. Its parent owns all input.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NativeChild { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CatalogPath { get; init; }
+
     // True when the provider of the session keeps a conversation of it of its own (a conversation of the Claude Code CLI,
     // which VS Code and a terminal can open); absent otherwise.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

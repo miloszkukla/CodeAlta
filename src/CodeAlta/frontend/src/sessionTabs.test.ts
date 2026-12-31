@@ -301,3 +301,15 @@ test("a pane at the top keeps its tabs in the title row while they have room bes
   assert.deepEqual(titleBarPlace(pane(0, 600), window, 300, null), { top: true, start: true, end: false, crowded: false });
   assert.deepEqual(titleBarPlace(pane(0, 450), window, 300, null).crowded, true, "the brand leaves less than the room of the tabs");
 });
+
+test("native child tabs retain the original catalog scope across a distinct native workspace", () => {
+  const child = { ...catalog.sessions[0], id: "native-child", parentSessionId: "one", nativeChild: true,
+    workspacePath: "/worktrees/child", catalogPath: "/p" };
+  const snapshot = { ...catalog, sessions: [...catalog.sessions, child] };
+  const target = { sessionId: child.id, projectId: "p", path: "/p" };
+  assert.equal(resolveSessionTab(snapshot, target), child);
+  assert.deepEqual(selectedTab(snapshot, "p", child.id), target);
+  assert.equal(resolveSessionTab(snapshot, { ...target, path: child.workspacePath }), undefined);
+  assert.equal(resolveSessionTab(snapshot, { ...target, projectId: null }), undefined);
+  assert.equal(resolveSessionTab({ ...snapshot, sessions: [...snapshot.sessions, child] }, target), undefined);
+});

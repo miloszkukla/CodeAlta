@@ -1,3 +1,4 @@
+import { sessionScopePath } from "./workspace";
 import type { WorkspaceSession, WorkspaceSnapshot, WorkspaceWantedList, WorkspaceWantedSearch } from "#neoastra";
 import { hasLabelWords, splitLabelWords } from "./labels/labels";
 import { sessionTreeRows } from "./sessionBrowserSelection";
@@ -26,7 +27,7 @@ export function browserScopeHas(snapshot: WorkspaceSnapshot, scope: BrowserScope
  */
 export function browserRow(snapshot: WorkspaceSnapshot, row: WorkspaceSession) {
   const projectId = row.scopeKind === "project" ? row.projectId : null;
-  const tab: SessionTab = { sessionId: row.id, projectId, path: row.workspacePath };
+  const tab: SessionTab = { sessionId: row.id, projectId, path: sessionScopePath(row) };
   const readOnly = projectId !== null && !!snapshot.projects.find(project => project.id === projectId)?.archived;
   const remote = !!row.machineId;
   return { row, tab, valid: !!resolveSessionTab(snapshot, tab), readOnly, remote };

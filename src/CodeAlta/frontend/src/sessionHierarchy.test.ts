@@ -115,3 +115,11 @@ test("buildSessionHierarchy holds displayed root and child order when given calm
   const settled = buildSessionHierarchy(updated, updated, "p1", null);
   assert.deepEqual(settled.shownIds, ["old", "c-old", "c-new", "top"]);
 });
+
+test("a native child in a different workspace is still shown under its parent in the original project", () => {
+  const parent = row("root");
+  const child = { ...row("child", "root"), nativeChild: true, catalogPath: "/p1", workspacePath: "/worktree" };
+  const rows = sessionHierarchy([parent, child], [parent, child], "p1");
+  assert.equal(rows[1].depth, 1);
+  assert.equal(rows[1].diagnostic, null);
+});

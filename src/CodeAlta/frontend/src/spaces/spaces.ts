@@ -1,3 +1,4 @@
+import { sessionScopePath } from "../workspace";
 import type { SpaceAssignmentsResponse, SpaceItem, SpaceSessionActivity, WorkspaceProject, WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
 import { isBrandIcon } from "../BrandIcon";
 import { brandColor, type Brand } from "../brands";
@@ -266,7 +267,7 @@ export function scopeSnapshot(snapshot: WorkspaceSnapshot, view: SpaceView): Wor
   const sessions = snapshot.sessions.filter(session => {
     if (session.scopeKind === "global") return sessionSpaces(view.spaces, { spaceId: session.spaceId, projectId: null }).includes(view.space.id);
     if (session.scopeKind === "project") {
-      if (session.projectId !== null && otherIds.get(session.projectId) === session.workspacePath) return false;
+      if (session.projectId !== null && otherIds.get(session.projectId) === sessionScopePath(session)) return false;
       return sessionSpaces(view.spaces, { spaceId: session.spaceId, projectId: session.projectId }).includes(view.space.id);
     }
     // A session without a recorded scope is listed by its folder, and one in no folder of a project as a chat.

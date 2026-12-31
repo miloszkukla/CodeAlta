@@ -33,8 +33,8 @@ export function sessionActionAccess(row: WorkspaceSession, target: SessionMenuTa
   // A session that runs in the cloud has no conversation here yet: what acts on it (a fork, Remote Control, a move of
   // its folder) waits until it is continued here.
   const cloud = inCloud(row);
-  const local = mutate && !cloud;
-  return { open, rename: mutate, fork: local, delete: mutate, archive: mutate, "remote-control": local, "continue-here": mutate && cloud && !row.cloud?.continuing, move: local && scope !== null, space: mutate,
+  const local = mutate && !cloud && !row.nativeChild;
+  return { open, rename: mutate, fork: local, delete: mutate, archive: mutate, "remote-control": local, "continue-here": mutate && cloud && !row.cloud?.continuing, move: local && scope !== null, space: mutate && !row.nativeChild,
     "open-vs-code": mutate, "copy-resume-command": read, "run-in-terminal": mutate };
 }
 
@@ -44,7 +44,7 @@ export function sessionActionAccess(row: WorkspaceSession, target: SessionMenuTa
  */
 export function sessionMoveAccess(row: WorkspaceSession, project: WorkspaceProject | undefined, hostEpoch: string | null,
   owned: boolean, canMutate: boolean, busy: boolean, uncertain: boolean) {
-  return !!project && !project.archived && row.scopeKind === "project" && row.projectId === project.id && row.workspacePath === project.path
+  return !row.nativeChild && !!project && !project.archived && row.scopeKind === "project" && row.projectId === project.id && row.workspacePath === project.path
     && owned && !!hostEpoch && canMutate && !busy && !uncertain && !inCloud(row);
 }
 

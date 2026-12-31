@@ -19,6 +19,7 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
+  { name: "a native child permits targeted stop but rejects every form of composer input", mac: false, permission: false, outside: false, removed: false, options: false, nativeChild: true },
   { name: "quoting a selection inserts a Markdown blockquote into the prompt with the caret below it", mac: false, permission: false, outside: false, removed: false, options: false, quote: true },
   { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
   { name: "composer sends, enqueues and explicitly steers on Windows", mac: false, permission: false, outside: false, removed: false, options: false },
@@ -37,7 +38,7 @@ const scenarios = [
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
   { name: "Monaco prompt handles fast / rollover, position-0 /+space, #+space and configurable trigger delay", mac: false, permission: false, outside: false, removed: false, options: false, popups: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, nativeChild = false, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false, popups = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -124,6 +125,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       window.promptText=()=>(document.querySelector('#session-prompt .view-lines')?.textContent??'').replaceAll('\\u00a0',' ');
       ${side ? "localStorage.setItem('codealta.desktop.timeline.emphasis.v1',JSON.stringify({enabled:true,types:{prompt:{dim:true,opacity:50,hoverOpacity:50},answer:{dim:true,opacity:60,hoverOpacity:60}}}));" : ""}
       ${permission ? "window.fixturePermission={effort:'max',mode:null,status:'ok',calls:[]};" : ""}
+      ${nativeChild ? "window.fixtureNativeChild=true;" : ""}
       ${outside ? "window.fixtureOutsideSpace=true;" : ""}
       ${removed ? "window.fixtureRemoved={replacement:'fixture-provider',switched:[]};" : ""}
       ${options ? "window.fixtureModelOptions={context:'300k',fast:'false',calls:[]};window.fixtureSessionOptions={options:{subSessions:true},calls:[]};" : ""}
@@ -133,6 +135,23 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
     await command("Emulation.setDeviceMetricsOverride", { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false });
     await command("Page.navigate", { url: pathToFileURL(page).href });
+    if (nativeChild) {
+      assert.equal(await wait("!!document.querySelector('.native-session-controls')"), true, exceptions.join("\n"));
+      assert.equal(await evaluate("!!document.querySelector('#session-prompt, .composer-queue-strip, .provider-chooser')"), false);
+      assert.deepEqual(await evaluate(`["draft", "send", "enqueue", "steer", "compact"].map(kind => {
+        const request = { kind, sessionId: "fixture-session", text: "ignored", result: false };
+        window.dispatchEvent(new CustomEvent("codealta:plugin", { detail: request }));
+        return [request.handled, request.result, !!request.completion];
+      })`), Array.from({ length: 5 }, () => [true, false, false]));
+      const run = await evaluate("fixture.startRun()");
+      const stop = "document.querySelector('.native-session-controls [data-composer-command=abort]')";
+      assert.equal(await wait(`${stop}?.disabled === false`), true);
+      await evaluate(`${stop}.click()`);
+      assert.equal(await wait("fixture.abortRunCalls.length === 1"), true);
+      assert.equal(await evaluate("fixture.abortRunCalls[0].expectedRunId"), run);
+      assert.equal(await evaluate("fixture.sendCalls.length + fixture.steerCalls.length + fixture.compactCalls.length"), 0);
+      return;
+    }
     assert.equal(await wait(`!!document.querySelector('#session-prompt') && ${idle}`), true, exceptions.join("\n"));
 
     if (popups) {

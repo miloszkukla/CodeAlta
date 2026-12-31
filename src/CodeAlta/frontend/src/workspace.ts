@@ -24,18 +24,23 @@ export async function loadWorkspace(
   }
 }
 
+/** Catalog affinity stays with the original owner when a native child uses another working directory. */
+export function sessionScopePath(session: { workspacePath: string | null; catalogPath?: string | null }): string | null {
+  return session.catalogPath ?? session.workspacePath;
+}
+
 export function sessionsForProject(snapshot: WorkspaceSnapshot, projectId: string | null) {
   if (projectId !== null) {
     const project = snapshot.projects.find(value => value.id === projectId);
     return project ? snapshot.sessions.filter(value => value.scopeKind === "project"
-      ? value.projectId === projectId && value.workspacePath === project.path
-      : value.scopeKind !== "global" && value.workspacePath === project.path) : [];
+      ? value.projectId === projectId && sessionScopePath(value) === project.path
+      : value.scopeKind !== "global" && sessionScopePath(value) === project.path) : [];
   }
   const knownPaths = new Set(snapshot.projects.map(value => value.path));
   const knownIds = new Set(snapshot.projects.map(value => value.id));
   return snapshot.sessions.filter(value => value.scopeKind === "global" || (value.scopeKind === "project"
     ? !knownIds.has(value.projectId ?? "") || !snapshot.projects.some(project => project.id === value.projectId
-        && project.path === value.workspacePath) : !value.workspacePath || !knownPaths.has(value.workspacePath)));
+        && project.path === sessionScopePath(value)) : !sessionScopePath(value) || !knownPaths.has(sessionScopePath(value) ?? "")));
 }
 
 /**
@@ -49,7 +54,7 @@ export function sessionListStructureSignature(snapshot: WorkspaceSnapshot): stri
     // What "Show more" counts of the sessions the lists leave out, and whether more of them can be asked for.
     snapshot.omittedChatSessions ?? 0, snapshot.wantedTruncated === true,
     snapshot.sessions.map(session => [session.id, session.title, session.parentSessionId, session.scopeKind, session.projectId, session.workspacePath,
-      session.machineId ?? null, session.spaceId ?? null, session.createdAt ?? null, session.providerKey ?? null,
+      session.nativeChild ?? null, session.catalogPath ?? null, session.machineId ?? null, session.spaceId ?? null, session.createdAt ?? null, session.providerKey ?? null,
       session.worktreePath, session.worktreeMissing, session.rewindCount, session.forkedFromSessionId, session.forkKind, session.archived, session.providerConversation === true,
       session.labels?.join(",") ?? "", session.modelId ?? "", session.reasoningEffort ?? "", session.remoteState ?? "", session.remoteQueuedPosition ?? ""])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);

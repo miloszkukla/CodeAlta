@@ -114,7 +114,7 @@ export function sendFailureMessage(status: string, reason?: string): string {
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
 
-export function OwnedSessionPanel({ headless = false, remote = false, machineId = null, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, quoteRef, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ nativeChild = false, headless = false, remote = false, machineId = null, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, quoteRef, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
   remote?: boolean;
   machineId?: string | null;
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
@@ -125,6 +125,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   /** The request of the Actions menu of the session to show its Remote Control, until it is shown. */
   remoteControlRequest?: RemoteControlOpenRequest | null;
   observing?: boolean;
+  /** A provider-owned child accepts input only from its parent. */
+  nativeChild?: boolean;
   /** Handle a queue or plugin command without mounting any UI. */
   headless?: boolean;
   composerOwner?: ReturnType<typeof createSessionComposerOwner>;
@@ -318,7 +320,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // A pane out of sight reads them too while prompts wait above it: a queued prompt goes with the selection it was
   // queued with, which is checked against them before it is sent.
   useEffect(() => {
-    if (!watching) { setLoadingChoices(false); return; }
+    if (nativeChild || !watching) { setLoadingChoices(false); return; }
     const controller = new AbortController();
     const revision = selectionRevision.current;
     setChoicesNotice("Loading session choices…");
@@ -354,7 +356,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
       }).catch(() => { if (!controller.signal.aborted && revision === selectionRevision.current) setChoicesNotice("Session choices could not be loaded. Reopen the Model selector to try again."); })
       .finally(() => { if (!controller.signal.aborted) setLoadingChoices(false); });
     return () => { controller.abort(); firstChoices.current = null; };
-  }, [epoch, sessionId, machineId, capability, selections, choicesRevision, watching]);
+  }, [epoch, sessionId, machineId, capability, selections, choicesRevision, watching, nativeChild]);
   // A session shown in the window shows the turns made outside CodeAlta (in VS Code, in a terminal) on the conversation
   // of its provider: the host adds them to its journal, which the timeline then reads. Nothing is read again when
   // nothing changed, and the next message adds them all the same.
@@ -669,7 +671,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // for the running turn. Only the composer's own text takes its images along. The composer's text is the one the
   // editor holds (`latestText`), not the one drawn last: a key can come before the draft it typed is drawn.
   function stagePrompt(kind: "Queue" | "Steer", value = latestText.current, attached = value === latestText.current ? images : []) {
-    if (pending || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted) return false;
+    if (nativeChild || pending || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted) return false;
     if (!acceptsFiles && attached.some(item => !isLinkAttachment(item))) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return false; }
     if (!queue.add(kind, epoch, sessionId, value, attached.length ? attached : null)) return false;
     if (value === latestText.current) {
@@ -774,7 +776,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   const sendPending = hasPendingSend(epoch, sessionId, page);
   const liveTexts = liveConnected ? currentLive.snapshot?.session?.text : undefined;
   useEffect(() => {
-    if (invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted || runtimeState?.kind !== "ready") return;
+    if (nativeChild || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted || runtimeState?.kind !== "ready") return;
     const target = runtimeState.snapshot;
     if (target.status !== "ok" || target.hostEpoch !== epoch || target.sessionId !== sessionId) return;
     const entry = target.entry;
@@ -892,7 +894,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     requestAnimationFrame(() => { promptInput.current?.focus(); const end = promptInput.current?.value.length ?? 0; promptInput.current?.setSelectionRange(end, end); });
   }
   function submit(queuePrompt = enqueue) {
-    if (!canAdmit()) return;
+    if (nativeChild || !canAdmit()) return;
     autoSend?.consume();
     if (afterDictation(actions => actions.submit(queuePrompt))) return;
     sendPrompt(queuePrompt, true);
@@ -1072,7 +1074,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     if (!active) return;
     const run = (event: Event) => {
       const command = (event as CustomEvent<string>).detail;
-      if (invalidEpoch || !canAdmit()) return;
+      if (nativeChild || invalidEpoch || !canAdmit()) return;
       if (command === "sideQuestion" && onSideQuestion && !pending) startSideQuestion();
       if (command === "shellCommand" && !pending) shell.start();
       if (command === "nextPrompt") {
@@ -1110,7 +1112,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   }
   const quoteGate = useRef({ canAdmit, capability });
   quoteGate.current = { canAdmit, capability };
-  useImperativeHandle(!shell.mode && !pending && !invalidEpoch && !expanded && !headless ? quoteRef : undefined, () => ({
+  useImperativeHandle(!nativeChild && !shell.mode && !pending && !invalidEpoch && !expanded && !headless ? quoteRef : undefined, () => ({
     insertQuote: (quote: string) => quoteGate.current.canAdmit() && quoteGate.current.capability.canMutate()
       && !!scope.current && !scope.current.signal.aborted && !!promptInput.current?.insertQuote(quote),
   }), []);
@@ -1118,7 +1120,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   async function submitPlugin(request: PluginComposerRequest): Promise<boolean | null> {
     const lifetime = mutationSignal();
     const panelSignal = scope.current?.signal;
-    if (!lifetime || lifetime.aborted || request.signal?.aborted || !canAdmit() || !capability.canMutate()) return false;
+    if (nativeChild || !lifetime || lifetime.aborted || request.signal?.aborted || !canAdmit() || !capability.canMutate()) return false;
     const signal = request.signal ? AbortSignal.any([lifetime, request.signal]) : lifetime;
     // A queued prompt is the queue's, not this composer's: it outlives the pane (a closed tab, another space shown), and
     // whichever pane of the session is mounted sends it. Only the one who asked can take it back before it leaves.
@@ -1193,7 +1195,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
       if (request.handled || (request.sessionId ? request.sessionId !== sessionId : !active)) return;
       request.handled = true;
       if (request.kind === "state") { request.state = { sessionId, draftText: latestText.current, busy: composerBusy }; request.result = true; return; }
-      if (invalidEpoch || pending || !canAdmit() || !scope.current || scope.current.signal.aborted || request.signal?.aborted) return;
+      if (nativeChild || invalidEpoch || pending || !canAdmit() || !scope.current || scope.current.signal.aborted || request.signal?.aborted) return;
       const value = request.text ?? "";
       // A prompt that names its agent prompt goes with it or not at all: a plan is carried out by the default one.
       if (request.agentPromptId && (request.kind === "send" || request.kind === "enqueue") && selected?.agentPromptId !== request.agentPromptId) {
@@ -1209,7 +1211,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     return () => window.removeEventListener(pluginComposerEvent, run);
   });
   useEffect(() => {
-    if (!autoSend || !active || !observing || !canAdmit() || !scope.current || scope.current.signal.aborted) return;
+    if (nativeChild || !autoSend || !active || !observing || !canAdmit() || !scope.current || scope.current.signal.aborted) return;
     // Editing or sending manually withdraws the offer, even if undo later restores the exact same text.
     if (latestText.current !== autoSend.text || images.length !== autoSend.images || pending || invalidEpoch) {
       autoSend.consume();
@@ -1254,7 +1256,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // An empty prompt steers with the first prompt of the queue, as the terminal UI does.
   const firstQueued = staged.find(item => item.kind === "Queue" && item.state === "waiting" && !queue.isHeld(item));
   function steerFromComposer() {
-    if (pending || invalidEpoch || !canAdmit() || !capability.canMutate()) return;
+    if (nativeChild || pending || invalidEpoch || !canAdmit() || !capability.canMutate()) return;
     autoSend?.consume();
     if (afterDictation(actions => actions.steerFromComposer())) return;
     if (takeLocalCommand()) return;
@@ -1266,7 +1268,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     stagePrompt(busyKind());
   }
   function steer(fromComposer = false) {
-    if (!canAdmit()) return;
+    if (nativeChild || !canAdmit()) return;
     if (!steering.pending(sessionId) && (images.length || pending?.request.images?.length)) return;
     const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
@@ -1297,7 +1299,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
     });
   }
   function compact() {
-    if (!canAdmit()) return;
+    if (nativeChild || !canAdmit()) return;
     const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
     const retained = compaction.pending(sessionId);
@@ -1556,7 +1558,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   const [review, setReview] = useState<Readonly<{ key: string; own: boolean | null; effective: boolean; setting: boolean }> | null>(null);
   const reviewKey = `${epoch}:${sessionId}`;
   useEffect(() => {
-    if (headless || invalidEpoch) return;
+    if (nativeChild || headless || invalidEpoch) return;
     const controller = new AbortController();
     void sessions.reviewBeforeCommit({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(result => {
       if (!controller.signal.aborted && result.status === "ok") setReview({ key: reviewKey, own: result.own ?? null, effective: result.effective, setting: result.setting });
@@ -1577,7 +1579,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // tools and its instructions follow them from its next prompt.
   const [sessionOptions, setSessionOptions] = useState<Readonly<{ key: string; options: SessionOptionsChoice }> | null>(null);
   useEffect(() => {
-    if (headless || invalidEpoch) return;
+    if (nativeChild || headless || invalidEpoch) return;
     const controller = new AbortController();
     void sessions.options({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(result => {
       if (!controller.signal.aborted && result.status === "ok" && result.options) setSessionOptions({ key: reviewKey, options: result.options });
@@ -1602,7 +1604,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // follows them, and kept once it has a choice of its own.
   const [sandbox, setSandbox] = useState<SessionSandboxState | null>(null);
   useEffect(() => {
-    if (headless || invalidEpoch) return;
+    if (nativeChild || headless || invalidEpoch) return;
     const controller = new AbortController();
     void sandboxSessions.session({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(reply => {
       if (!controller.signal.aborted && reply.status === "ok") setSandbox(current => nextSessionSandbox(current, reviewKey, reply));
@@ -1612,7 +1614,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   const shownSandbox = sandbox?.key === reviewKey ? sandbox : null;
   // The memory mode of the session: read with the session, again after each turn or when sandbox changes,
   // and changed at once from the form of the Agent chip.
-  const sessionMemory = useSessionMemoryMode({ epoch, sessionId, enabled: !headless && !invalidEpoch,
+  const sessionMemory = useSessionMemoryMode({ epoch, sessionId, enabled: !nativeChild && !headless && !invalidEpoch,
     refresh: `${composerBusy}:${shownSandbox?.reply.profile ?? ""}` });
   const openMemorySettings = useContext(OpenMemorySettingsContext);
   const memorySpace = useContext(MemorySpaceContext);
@@ -1783,6 +1785,27 @@ export function OwnedSessionPanel({ headless = false, remote = false, machineId 
   // The cards of the requests to load a skill of an MCP server read its SKILL.md from the host, for the user to read first.
   const showPermissionSkill = permissionSkillReader(sessionPermissions.skillContent, epoch);
   if (headless) return null;
+  if (nativeChild) return <>
+    {permissionReviewer && <CommandPermissionPanel reviewer={permissionReviewer} epoch={epoch} sessionId={sessionId}
+      canReview={() => !invalidEpoch && capability.canMutate() && (inputLifetime?.current() ?? true)}
+      running={composerBusy} visible={active} showSkill={showPermissionSkill} />}
+    <div className="native-session-controls">
+      <span>{t("Native Codex child — input is managed by its parent.")}</span>
+      {infoControl}
+      {stopShown && <span role="alert">{t(stopShown.key, stopShown.parameters)}</span>}
+      {usageTarget && <SessionUsageInspector key={JSON.stringify(usageTarget)} target={usageTarget} capability={capability}
+        persisted={persistedUsage} active={active} provider={observedProvider ?? null} model={null}
+        refreshKey={`${observing}:${composerBusy}:${liveState?.snapshot?.revision ?? ""}`} />}
+      <BackgroundTasksStatus tasks={background} disabled={invalidEpoch} onStop={stopBackgroundTask} onReveal={revealBackground}
+        renderOutput={props => <BackgroundJobDialog key={props.task.id} {...props} outputs={toolOutputs} readJob={readBackgroundJob} />} />
+      <Button intent="danger" icon={<AppIcon name="stop" size={16} fill="currentColor" />} onClick={abortRun}
+        data-composer-command={active ? "abort" : undefined}
+        disabled={invalidEpoch || !!pendingAbortRun?.inFlight || (pendingAbortRun
+          ? !capability.canSubmit(pendingAbortRun.request) : !availableAbortRun || !capability.canSubmit(availableAbortRun))}
+        aria-label={pendingAbortRun ? t("Retry exact cancellation request for observed run {run}", { run: pendingAbortRun.request.expectedRunId }) : t("Cancel observed run")}
+        title={t("Stop the running turn")} />
+    </div>
+  </>;
   return <>
     {permissionReviewer && <CommandPermissionPanel reviewer={permissionReviewer} epoch={epoch} sessionId={sessionId}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} running={composerBusy}

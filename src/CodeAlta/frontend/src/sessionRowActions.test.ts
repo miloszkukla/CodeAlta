@@ -23,6 +23,12 @@ test("the menu authorizes its row independently of selection, with exact project
   assert.equal(access(row, target, "p", project, "next").open, false);
 });
 
+test("native child sessions cannot be forked, moved or given Remote Control even in the same workspace", () => {
+  const child = access({ ...row, nativeChild: true, catalogPath: project.path });
+  assert.equal(child.open, true);
+  assert.deepEqual([child.fork, child.move, child.space, child["remote-control"]], [false, false, false, false]);
+});
+
 test("a session in the cloud is renamed, archived and deleted, but neither forked, moved nor given Remote Control until it is continued here", () => {
   const cloud = { id: "session_01QK5u8xRwDmhdvgs5BDTzPp", url: null, title: null, continued: false, continuing: false };
   const inCloud = access({ ...row, cloud });

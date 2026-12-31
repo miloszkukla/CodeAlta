@@ -109,6 +109,8 @@ function dictionary<T extends Record<string, Row>>(rows: T): Readonly<T> {
   return Object.freeze(Object.fromEntries(Object.entries(rows).map(([key, row]) => [key, Object.freeze(row)]))) as Readonly<T>;
 }
 export const messages = dictionary({
+  "Native Codex child — input is managed by its parent.": ["Subagente nativo de Codex — su agente principal gestiona la entrada.", "Agent enfant natif Codex — son parent gère les entrées.", "Nativer Codex-Unteragent — Eingaben verwaltet der übergeordnete Agent.", "Codex のネイティブ子エージェント — 入力は親が管理します。", "Codex 原生子代理 — 输入由父代理管理。"],
+  "Allow this additional access?": ["¿Permitir este acceso adicional?", "Autoriser cet accès supplémentaire ?", "Diesen zusätzlichen Zugriff erlauben?", "この追加アクセスを許可しますか？", "允许此额外访问权限吗？"],
   "Theme and colors": ["Tema y colores", "Thème et couleurs", "Design und Farben", "テーマと色", "主题与颜色"],
   "Conversation and changes": ["Conversación y cambios", "Conversation et modifications", "Unterhaltung und Änderungen", "会話と変更", "对话与更改"],
   "Startup and closing": ["Inicio y cierre", "Démarrage et fermeture", "Starten und Schließen", "起動と終了", "启动与关闭"],

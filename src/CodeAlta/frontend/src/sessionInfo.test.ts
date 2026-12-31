@@ -195,3 +195,15 @@ test("Escape guards IME, native modal markup labels the close control, and focus
   assert.match(html, /Close session info/);
   assert.match(html, /Demo snapshot/);
 });
+
+test("native child information verifies the original catalog project while displaying its native workspace", () => {
+  const child = { ...session, nativeChild: true, catalogPath: "/exact/p", workspacePath: "/worktrees/child" };
+  const current = { ...snapshot, sessions: [child] };
+  const info = sessionInfoView(current, child, "p");
+  assert.equal(info.scope, "Project: Recorded project");
+  assert.equal(info.scopeWarning, null);
+  assert.equal(info.path, "/worktrees/child");
+  assert.equal(selectedSessionInfoAvailable(current, child, "p"), true);
+  const foreign = { ...child, catalogPath: "/foreign" };
+  assert.equal(sessionInfoView({ ...snapshot, sessions: [foreign] }, foreign, "p").scope, "Unverified / unmatched scope");
+});

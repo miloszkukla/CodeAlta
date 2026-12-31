@@ -1,3 +1,4 @@
+import { sessionScopePath } from "./workspace";
 import type { WorkspaceSession } from "#neoastra";
 import { keepOrderById } from "./calmOrder";
 
@@ -55,12 +56,12 @@ export function buildSessionHierarchy(visibleScope: readonly WorkspaceSession[],
       else if (!session.scopeKind || !parent.scopeKind)
         diagnostic = `Parent session '${parentId}' has unverified persisted scope; shown at root.`;
       else if (session.scopeKind !== parent.scopeKind || session.projectId !== parent.projectId
-        || session.workspacePath !== parent.workspacePath || !known.has(parent.id)
+        || sessionScopePath(session) !== sessionScopePath(parent) || !known.has(parent.id)
         || selectedProjectId !== null && (session.scopeKind !== "project" || session.projectId !== selectedProjectId))
       {
         // A child of a session listed elsewhere, as a session of a project started by a chat: nothing is wrong with it.
         // The same project in another folder is: its headers disagree.
-        if (session.scopeKind === parent.scopeKind && session.projectId === parent.projectId && session.workspacePath !== parent.workspacePath)
+        if (session.scopeKind === parent.scopeKind && session.projectId === parent.projectId && sessionScopePath(session) !== sessionScopePath(parent))
           diagnostic = `Parent session '${parentId}' belongs to another scope; shown at root.`;
         else elsewhere.set(session.id, parent);
       }

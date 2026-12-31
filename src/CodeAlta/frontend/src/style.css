@@ -3990,3 +3990,6 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body > .mcp-session-
 .deep-link-folder-path { display: block; white-space: pre-wrap; unicode-bidi: isolate; direction: ltr; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); word-break: break-all; font-size: 12px; }
 .deep-link-folder-prompt { margin: 0; padding: 8px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); font-size: 12px; }
 .deep-link-folder-hint { margin: 6px 0 0; font-size: 12px; }
+
+.native-session-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; border-top: 1px solid var(--border); }
+.native-session-controls > span:first-child { margin-inline-end: auto; color: var(--muted); }
