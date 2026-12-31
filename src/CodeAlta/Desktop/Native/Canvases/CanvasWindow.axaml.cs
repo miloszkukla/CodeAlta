@@ -52,7 +52,8 @@ internal sealed partial class CanvasWindow : Window
         var response = _service.ListInSpace(new(_epoch), _space);
         foreach (var item in response.Canvases)
         {
-            var label = $"{item.Title} · {(item.Placement == "Settings" ? "Settings" : item.Plugin)}";
+            var label = item.Placement == "Settings" ? $"{item.Title} · Settings" :
+                item.Title == item.Plugin ? item.Title : $"{item.Title} · {item.Plugin}";
             if (!label.Contains(Filter.Text?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)) continue;
             foreach (var open in _canvases.Requests(_space, _project, _session).Where(r => r.PluginKey == item.PluginKey && r.CanvasId == item.Id))
                 choices.Add(new(item, new(_epoch, item.PluginKey, item.Id, _space, open.ProjectId, open.SessionId, open.Key, true),
@@ -191,6 +192,7 @@ internal sealed partial class CanvasWindow : Window
         if (_instance != id) return;
         if (response.Markdown is not { Length: > 0 } markdown) { Status.Text = "No description available."; return; }
         _describing = true;
+        Description.IsVisible = Body.Content is not null;
         Description.Content = "Back to canvas";
         Body.Content = NativeMarkdown.Render(markdown);
     }

@@ -6,60 +6,43 @@ namespace CodeAlta.Desktop.Native;
 
 internal sealed partial class WorkspacePane
 {
+    // Keep the index in step with the actual menu. Only a current menu item can be opened from a hit.
+    private Dictionary<string, MenuItem> WorkspaceCommands() =>
+        ((MenuFlyout)WorkspaceMenu.Flyout!).Items.OfType<MenuItem>()
+            .Where(item => item.Header is string && item.IsVisible && item.IsEnabled)
+            .ToDictionary(item => "native/" + ((string)item.Header!).TrimEnd('…'), StringComparer.Ordinal);
+
+    private void IndexWorkspaceCommands()
+    {
+        if (_window.Services is null) return;
+        var entries = WorkspaceCommands().Select(kv => new LocalSearchCommand(kv.Key,
+            ((string)kv.Value.Header!).TrimEnd('…'), "Workspace", null, null, null));
+        Services.Search.RegisterCommands(new(_epoch, [.. entries]));
+    }
+
     private void SearchClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        var query = new TextBox { Text = _window.MainPane.Search.Text, PlaceholderText = "Search messages, projects, plans, skills and help", MaxLength = 500 };
-        if (!await LibraryWindow.AskAsync(_window, "Search workspace", query, "Search") || string.IsNullOrWhiteSpace(query.Text)) return;
-        var term = query.Text.Trim();
-        var recent = false;
-        var mode = "auto";
-        var dialog = new LibraryWindow($"Search · {term}", "No matches. The index may still be updating.", async token =>
-        {
-            var results = await Services.Search.QueryAsync(new(_epoch, term, null, _window.SpaceId, null, 100, false, mode,
-                recent ? "recent" : null), token);
-            Check(results.Status, results.Status == "disabled" ? "Search is disabled for this profile." : null);
-            return results.Hits.Select(hit =>
-            {
-                List<LibraryAction> actions = [];
-                if (hit.SessionId is { } id)
-                    actions.Add(new("Open session", view => { view.Finish(id); return Task.CompletedTask; }));
-                if (_workspace.Projects.FirstOrDefault(p => p.Id == hit.ProjectId) is { } project)
-                    actions.Add(new("Open project", view =>
-                    {
-                        _window.Active.Open(project, null);
-                        view.Finish();
-                        return Task.CompletedTask;
-                    }));
-                return new LibraryEntry(hit.Title, $"{hit.Kind} · {hit.At.LocalDateTime:g}", _ => Task.FromResult(hit.Snippet), [.. actions]);
-            }).ToList();
-        });
-        dialog.Command("Automatic", _ => { mode = "auto"; return Task.CompletedTask; });
-        dialog.Command("Words", _ => { mode = "words"; return Task.CompletedTask; });
-        dialog.Command("Meaning", async view =>
-        {
-            var status = await Services.Search.StatusAsync(new(_epoch), view.Token);
-            Check(status.Status);
-            if (status.Semantic?.Enabled != true)
-            {
-                await SearchSettingsAsync(view);
-                status = await Services.Search.StatusAsync(new(_epoch), view.Token);
-                if (status.Semantic?.Enabled != true) return;
-            }
-            mode = "meaning";
-        });
-        dialog.Command("Relevance", _ => { recent = false; return Task.CompletedTask; });
-        dialog.Command("Recent first", _ => { recent = true; return Task.CompletedTask; });
-        dialog.Command("New search", async view =>
-        {
-            var next = new TextBox { Text = term, MaxLength = 500 };
-            if (!await LibraryWindow.AskAsync(view, "Search workspace", next, "Search") || string.IsNullOrWhiteSpace(next.Text)) return;
-            term = next.Text.Trim();
-            view.Retitle($"Search · {term}");
-        });
-        await ShowLibraryAsync(dialog);
+        var space = _window.SpaceId;
+        var hit = await SearchAsync(_window, space, _window.MainPane.Search.Text ?? "");
+        await OpenHitAsync(hit, space);
     });
 
-    private async Task SearchSettingsAsync(LibraryWindow owner)
+    private Task<LocalSearchHit?> SearchAsync(Window owner, string? space, string? initialQuery) =>
+        new NativeSearchWindow(Services.Search, _epoch, _workspace, space, SearchSettingsAsync, initialQuery, _window.MainPane.WorkspaceCommands().Keys)
+            .ShowDialog<LocalSearchHit?>(owner);
+
+    private async Task OpenHitAsync(LocalSearchHit? hit, string? space)
+    {
+        if (hit is null) return;
+        if (hit.Kind == "command" && hit.Ref.StartsWith("command:", StringComparison.Ordinal) &&
+            _window.MainPane.WorkspaceCommands().TryGetValue(hit.Ref["command:".Length..], out var command))
+            command.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        else if (hit.SessionId is { } id) await ResumeAsync(id);
+        else if (_workspace.InSpace(space).Projects.FirstOrDefault(p => p.Id == hit.ProjectId) is { } project)
+            _window.Active.Open(project, null, space: space);
+    }
+
+    private async Task SearchSettingsAsync(Window owner)
     {
         var search = Services.Search;
         var dialog = new LibraryWindow("Search index and models", "No search index.", async token =>

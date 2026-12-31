@@ -79,6 +79,7 @@ internal sealed partial class WorkspacePane : UserControl
         }
         _ = RunAsync(async () =>
         {
+            IndexWorkspaceCommands();
             await ReloadAsync();
             _lifetime.Token.ThrowIfCancellationRequested();
             var spaces = (await _host.SpaceCatalog.LoadAsync(_lifetime.Token)).ToDictionary(s => s.Id, s => s.Name);

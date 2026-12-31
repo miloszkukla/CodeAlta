@@ -35,7 +35,7 @@ Use **Window name and color** in the split menu to tell windows apart. Closing t
 
 Open **Workspace** in the sidebar for the following tasks.
 
-- Press **Ctrl+Shift+F** to search the local index for messages, plans, skills and help. Open a matching project or session from the results. **Open in editor or file manager** uses the current checkout.
+- Press **Ctrl+Shift+F** to search messages, plans, skills, commands and help. In **Explore**, narrow the results by project and content kind, or clear the query and choose a kind to browse. Open the matching project, session or workspace command from a result. **Overview** shows index coverage and source health. **Activity** shows search counts and median times for the profile. **Open in editor or file manager** uses the current checkout.
 - Choose **Spaces** to filter projects and chats, create a space or change the current project's membership. **All spaces** clears the filter. **Projects and worktrees** lets you manage projects, restore archives and create worktrees.
 - Find **Archived sessions**, **Bookmarks** and **Reminders**. Use **Session controls and usage** on an open session's **…** menu to adjust the next prompt, compact history or manage queued messages.
 - Open **Work items**, **Issues and pull requests** or **Reviews** in a project. A review can include draft comments on a file, branch or uncommitted changes. **Submit review** sends the verdict to the selected session or starts one.
@@ -43,7 +43,7 @@ Open **Workspace** in the sidebar for the following tasks.
 - Open **Statistics** to choose how much history to index and compare activity, token use and costs across periods or for the current project.
 - Open **Browser** to visit a web address in a temporary profile. Use **Ctrl+L** to edit the address and **Ctrl+T** to add a tab. An installed Chromium-based browser is required. The session agent has no controls for these pages. Close the window to end that browsing session.
 - Open **Plugin canvases** to read plugin views, edit fields and use their action buttons. Choose a project or a session first for a view that needs one. A plugin that draws its interface with JavaScript may provide a text description here.
-- Use **Settings and MCP → Search index and models** to exclude projects, rebuild the index or install a model for search by meaning. Choose **Words**, **Meaning** or **Automatic** in the search results.
+- Use **Settings and MCP → Search index and models** to exclude projects, rebuild the index or install a model for search by meaning. Choose **Words**, **Meaning** or **Automatic** in **Explore**.
 - Manage **Skills, plugins and MCP servers** or search **Documentation**.
 
 ### Machines, automations and artifacts

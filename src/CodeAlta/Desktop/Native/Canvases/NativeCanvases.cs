@@ -10,9 +10,15 @@ internal sealed partial class WorkspacePane
     {
         var tab = _window.Active._current;
         var space = tab?.ScopedSpaceId ?? _window.SpaceId;
+        LocalSearchHit? selection = null;
         await Services.Canvases.ShowAsync(_window, space, tab?.Project?.Id, tab?.Session?.Id, (owner, item) =>
             (item.PluginKey, item.Id) switch
             {
+                ("builtin:search", "search") => async () =>
+                {
+                    selection = await SearchAsync(owner, space, null);
+                    if (selection is not null) owner.Close();
+                },
                 ("builtin:statistics", "statistics") => () => NativeStatistics.ShowAsync(owner, _host, tab?.Project),
                 ("builtin:artifacts", "catalog") => async () =>
                 {
@@ -30,6 +36,7 @@ internal sealed partial class WorkspacePane
                 },
                 _ => null,
             });
+        await OpenHitAsync(selection, space);
     });
 
     private void StatisticsClick(object? sender, RoutedEventArgs e) => _ = RunAsync(() =>
