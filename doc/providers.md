@@ -264,9 +264,10 @@ The default mode uses the harness toolkit. Native mode adds the session adapter 
 
 ##### Native sessions
 
-`native_mode = true` selects `CodexModelProviderRuntime` for the same `codex-cli` provider. Its
-`NativeSessionProtocol` is `codex-app-server`. The hub checks this identity before reopening a journal, so
-changing the provider type or disabling native mode cannot send native history to a different runtime.
+`native_mode = true` selects `CodexModelProviderRuntime` for the same `codex-cli` provider. The catalog
+resolves the legacy `codex-app-server` provider type to this combination in memory, preserving the provider key.
+Its `NativeSessionProtocol` stays `codex-app-server`. When reopening a native child, the hub checks this
+identity before starting a runtime. If the provider has changed, it opens a view of the journal instead.
 The profile comes from `codex_home`, then `CODEX_HOME`, then `~/.codex`. Neither sign-in nor session startup
 writes managed settings into that profile. Codex controls its own sandbox, instructions and approvals.
 Native sessions reject CodeAlta sandbox hosts, confidential providers and read-only tools before launch.
@@ -274,8 +275,10 @@ Native sessions reject CodeAlta sandbox hosts, confidential providers and read-o
 The adapter opts into the experimental protocol at initialization. It exposes CodeAlta tools as dynamic
 tools and journals native thread and turn identities, tool outcomes and background terminals. The runtime
 keeps the owning process while child sessions or background work remain active. Child views share their
-parent's connection. The user can observe a child and interrupt its current turn. Recovery checks the
-thread and parent identities and reads native history before continuing. Approval requests from Codex
+parent's connection. Each child turn binds its own plugin tools, disabled tools and hooks through the same
+policy as a root session. The user can observe a child and interrupt its current turn. Recovery checks the
+profile, thread, parent and conversation before continuing. It accepts a legacy serialization only when
+the entire saved conversation prefix matches its digest. Approval requests from Codex
 require a user decision even when CodeAlta tools would be approved automatically.
 
 #### Provider types of plugins

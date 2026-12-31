@@ -61,7 +61,7 @@ A type your version of CodeAlta does not know, one a newer version added, leaves
 | `copilot` | GitHub sign-in; optional `api_url` | `auth_source`, `github_enterprise_url`, `github_token_env`, `copilot_token_env`, `model_discovery`, `enable_model_policies`, `include_preview_models`, `experimental`, `single_model_id`, `models_include_regex`, `models_dev_provider_id`, `profile`, `compaction`, `model_overrides`, `protocol_trace` |
 | `xai` | xAI sign-in; optional `api_url` | `auth_source`, `model_discovery`, `single_model_id`, `models_include_regex`, `models_dev_provider_id`, `request`, `model_request`, `profile`, `compaction`, `model_overrides`, `protocol_trace` |
 | `claude-code` | none: `api_key`, `api_key_env` and `api_url` are refused | `config_dir`, `command`, `args`, `permission_mode`, `anthropic_api_key`, `disable_claude_mds`, `use_native_memory`, `native_subagents`, `single_model_id`, `models_include_regex` (see [Claude Code settings](setup.md#claude-code-settings)) |
-| `codex-cli` | none: Codex signs in by itself, from the form of the provider | `codex_home`, `command`, `env`, `permission_mode` (see [Codex CLI](setup.md#codex-cli)) |
+| `codex-cli` | Codex signs in from the provider form | `codex_home`, `command`, `env`, `permission_mode`, `native_mode`. [Native Codex mode](setup.md#native-codex-mode-experimental) also supports `single_model_id` and `models_include_regex` |
 | `acp` | none: the agent signs in by itself | `command`, `arguments`, `env`, `permission_mode`, and `agent` and `agent_version` for an agent of the registry (see [Write one by hand](acp-agents.md#write-one-by-hand)) |
 
 `text_verbosity` (`low`, `medium` or `high`) sets how long the answers of the models of an `openai-responses` or `codex` provider are:
