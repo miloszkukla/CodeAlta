@@ -12,6 +12,18 @@ editor access, the byte offsets of journal cursors and SQLite transactions consi
 the existing files directly. Opening it does no I/O, including for a read-only command.
 CodeAlta Server opens a separate storage session for its own data root.
 
+The RavenDB provider materializes a working directory on first access. It stores one `CodeAltaProfiles` document
+per profile, server or explicitly selected project. The manifest maps relative paths to ordered, content-addressed
+binary attachments. Each checkpoint sends new blocks, removes unreferenced blocks and publishes the manifest
+in one REST batch guarded by the document change vector. The host needs neither a dynamic serializer nor an
+index for recovery. A per-directory lock serializes checkpoints across local processes. A local marker records
+both sides of an in-flight commit so an interrupted request can be reconciled on the next open.
+
+An online SQLite backup captures committed WAL changes. Restoring the application database invalidates its
+derived journal paths, which can point to the previous working directory. Machine credentials, OS locks,
+native browser profiles, worktrees, rebuildable caches and installed tools stay on the machine. Only the local
+environment can select a database or authorize project roots. See [RavenDB setup](../site/docs/workspace/settings.md#store-a-profile-in-ravendb).
+
 ## Global root and instance state root
 
 Two roots, because two instances may run on one profile:

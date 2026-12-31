@@ -213,6 +213,31 @@ Cleanup runs at the **next startup**, never at once: scratchpad cleanup on Windo
 
 The switch in its header goes from **CodeAlta profile** to **Disk usage**: your projects, their worktrees and their sessions too, where you can free space. See [Disk usage](../disk-usage.md).
 
+### Store a profile in RavenDB
+
+CodeAlta uses the file system by default. To use RavenDB, create a private database and grant the client read and write access. Only people you trust to run code on your machine should have write access. A profile can include plugins, agent instructions, MCP connections, private prompts and tool output.
+
+Close the apps using the profile. Set these environment variables for every host that opens it. For example, to use a local test database with a separate Desktop profile on Linux or macOS, run
+
+```sh
+export CODEALTA_STORAGE=RavenDB
+export CODEALTA_RAVENDB_URL=http://127.0.0.1:8080
+export CODEALTA_RAVENDB_DATABASE=CodeAlta
+export CODEALTA_RAVENDB_PROFILE=personal
+alta --profile "$HOME/alta-personal"
+```
+
+- **Server connection.** Use HTTPS outside loopback. Set `CODEALTA_RAVENDB_CERTIFICATE` to the client PFX file and, if needed, `CODEALTA_RAVENDB_CERTIFICATE_PASSWORD_FILE` to a file containing its password. Protect both files and keep them outside the profile. The connection uses the system network settings before the profile proxy can load.
+- **Profile name.** Choose a distinct name per profile. Leaving it unset derives the name from the absolute profile path. Desktop, TUI, CLI and Node share the same selection. For CodeAlta Server, use `CODEALTA_SERVER_STORAGE=RavenDB` with its own database. Keep the server's local keys to recover its sealed data.
+- **Projects.** To include project settings, tasks, plans, artifacts and plugin data under a project's `.alta`, set `CODEALTA_RAVENDB_PROJECTS` to the absolute project directories separated by `:` on Linux and macOS or `;` on Windows. Each has a separate document keyed by its absolute path. Source files and worktrees stay local.
+- **Local files.** CodeAlta needs space for a working copy and temporary changes. Machine keys, provider sign-ins, the local secret store, browser profiles, process locks, logs, caches and installed tools stay local. Settings, plugin data and journals can still contain secrets.
+
+On first use an empty RavenDB profile takes the existing local data. To restore an existing RavenDB profile, start with an empty directory and the same profile name. Use one working directory at a time. If two copies diverge, keep both and reconcile changes in a fresh restore. CodeAlta never merges competing copies automatically.
+
+CodeAlta saves changes every 30 seconds and on normal shutdown. If a save fails, keep the working directory including `.codealta-storage` and retry after fixing the connection. A crash can leave recent changes only in the working directory. To switch back, close the apps and set the storage provider to `FileSystem`. The current files stay in place.
+
+For history, enable **Revisions** for the `CodeAltaProfiles` collection in RavenDB Studio. Keep a minimum revision age so a batch that updates several attachments cannot immediately displace the previous complete version. Choose the latest entry for the desired `Revision` value when restoring a version. Retained revisions can keep deleted content and attachments until their retention period expires.
+
 ## Network proxy
 
 **Settings > Advanced > Network** sets how CodeAlta and the programs it starts (agent CLIs such as `claude`, `codex` and `copilot`, git, npm, MCP servers, the shells of sessions, terminals) reach the internet:
