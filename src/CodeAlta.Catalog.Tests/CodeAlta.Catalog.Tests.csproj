@@ -30,5 +30,8 @@
     <None Update="Scenes/shader-precheck-corpus.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\TestSupport\InMemoryProfileDocuments.cs" Link="TestSupport\InMemoryProfileDocuments.cs" />
+  </ItemGroup>
 </Project>
 

@@ -53,4 +53,7 @@
     <None Include="TestData\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\TestSupport\InMemoryProfileDocuments.cs" Link="TestSupport\InMemoryProfileDocuments.cs" />
+  </ItemGroup>
 </Project>

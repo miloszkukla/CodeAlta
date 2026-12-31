@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Core.IO;
 
@@ -93,6 +94,9 @@ public static class LockFile
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         try
         {
+            // A document directory may have no physical counterpart for a process lock.
+            if (Path.GetDirectoryName(path) is { Length: > 0 } parent && ProfileFile.IsRemote(parent))
+                Directory.CreateDirectory(parent);
             held = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1);
             return true;
         }

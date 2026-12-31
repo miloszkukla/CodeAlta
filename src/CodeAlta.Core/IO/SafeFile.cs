@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Core.IO;
 
@@ -42,6 +43,7 @@ public static class SafeFile
 
     private static void Write(string path, ReadOnlySpan<byte> bytes, bool withoutGap)
     {
+        if (ProfileFile.IsRemote(path)) { ProfileFile.WriteAllBytes(path, bytes); return; }
         var staged = StagedFileReplacement.StagedPathOf(path);
         try
         {
@@ -118,6 +120,11 @@ public static class SafeFile
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled before the replacement.</exception>
     public static async ValueTask WriteAllBytesAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
     {
+        if (ProfileFile.IsRemote(path))
+        {
+            await ProfileFile.WriteAllBytesAsync(path, bytes, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         var staged = StagedFileReplacement.StagedPathOf(path);
         try
         {
@@ -164,6 +171,7 @@ public static class SafeFile
     /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     public static byte[]? ReadAllBytes(string path)
     {
+        if (ProfileDocuments.For(path) is { } store) return store.Get(path)?.Content;
         using var stream = StagedFileReplacement.OpenReplacedFile(path);
         if (stream is null) return null;
         var bytes = new byte[checked((int)stream.Length)];
@@ -181,6 +189,8 @@ public static class SafeFile
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async ValueTask<byte[]?> ReadAllBytesAsync(string path, CancellationToken cancellationToken)
     {
+        if (ProfileDocuments.For(path) is { } store)
+            return await Task.Run(() => store.Get(path)?.Content, cancellationToken).ConfigureAwait(false);
         await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(path, cancellationToken).ConfigureAwait(false);
         if (stream is null) return null;
         var bytes = new byte[checked((int)stream.Length)];
@@ -196,6 +206,12 @@ public static class SafeFile
     /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     public static string? ReadAllText(string path)
     {
+        if (ProfileDocuments.For(path) is { } store)
+        {
+            if (store.Get(path) is not { } item) return null;
+            using var text = new StreamReader(new MemoryStream(item.Content, writable: false), Encoding.UTF8, true);
+            return text.ReadToEnd();
+        }
         using var stream = StagedFileReplacement.OpenReplacedFile(path);
         if (stream is null) return null;
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
@@ -212,6 +228,8 @@ public static class SafeFile
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async ValueTask<string?> ReadAllTextAsync(string path, CancellationToken cancellationToken)
     {
+        if (ProfileFile.IsRemote(path))
+            return await Task.Run(() => ReadAllText(path), cancellationToken).ConfigureAwait(false);
         await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(path, cancellationToken).ConfigureAwait(false);
         if (stream is null) return null;
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
@@ -252,6 +270,14 @@ public static class SafeFile
         bool hideOnWindows,
         CancellationToken cancellationToken)
     {
+        if (ProfileFile.IsRemote(path))
+        {
+            ArgumentNullException.ThrowIfNull(writeContent);
+            using var content = new MemoryStream();
+            await writeContent(content, cancellationToken).ConfigureAwait(false);
+            await ProfileFile.WriteAllBytesAsync(path, content.ToArray(), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(writeContent);
 

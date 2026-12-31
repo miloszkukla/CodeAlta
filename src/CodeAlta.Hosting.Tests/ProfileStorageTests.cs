@@ -17,7 +17,7 @@ public sealed class ProfileStorageTests
                 Assert.AreEqual("CODEALTA_STORAGE", key);
                 return name;
             });
-            storage.Flush();
+            Assert.IsNull(storage.Documents);
         }
 
         Assert.IsFalse(Directory.Exists(path));

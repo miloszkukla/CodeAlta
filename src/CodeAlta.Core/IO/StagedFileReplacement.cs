@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Core.IO;
 
@@ -160,6 +161,11 @@ public static class StagedFileReplacement
     public static async ValueTask MoveOverAsync(string stagedPath, string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stagedPath);
+        if (ProfileFile.IsRemote(path))
+        {
+            ProfileFile.Move(stagedPath, path, overwrite: true);
+            return;
+        }
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (OperatingSystem.IsWindows() && TryRenameWithPosixSemantics(stagedPath, path)) return;
         var started = Stopwatch.GetTimestamp();
@@ -219,6 +225,11 @@ public static class StagedFileReplacement
     private static void MoveOver(string stagedPath, string path, bool renameWithPosixSemantics, bool moveHeldFileAside)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stagedPath);
+        if (ProfileFile.IsRemote(path))
+        {
+            ProfileFile.Move(stagedPath, path, overwrite: true);
+            return;
+        }
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (renameWithPosixSemantics && TryRenameWithPosixSemantics(stagedPath, path)) return;
         var started = Stopwatch.GetTimestamp();
