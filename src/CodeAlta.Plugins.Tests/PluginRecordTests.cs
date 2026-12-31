@@ -156,6 +156,24 @@ public sealed class PluginRecordTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task EmptyVersionIsOnlyForCreation(bool documents)
+    {
+        using var temp = new TestTempDirectory();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: documents);
+        var notes = new PluginDatabase(application.Database, Plugin).Collection("notes", Json.PluginTestNote);
+        Assert.ThrowsExactly<ArgumentException>(() => notes.Delete("a", ""));
+        var version = await notes.PutAsync("a", new("First", 1), "");
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await notes.DeleteAsync("a", ""));
+        Assert.AreEqual(version, (await notes.GetAsync("a"))?.Version);
+        await notes.DeleteAsync("a", version);
+        await notes.PutAsync("a", new("Recreated", 2), "");
+        await Assert.ThrowsExactlyAsync<ProfileConflictException>(async () => await notes.DeleteAsync("a", version));
+        Assert.AreEqual(2, (await notes.GetAsync("a"))!.Value.Priority);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task BatchesRejectChangesFromAnyOtherDatabaseInstance(bool documents)
     {
         using var temp = new TestTempDirectory();

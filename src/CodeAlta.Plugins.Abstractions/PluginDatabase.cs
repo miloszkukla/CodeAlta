@@ -42,8 +42,9 @@ public sealed class PluginRecordChange
 }
 
 /// <summary>
-/// A collection of JSON objects with case-sensitive IDs. A null expected version allows replacement,
-/// an empty string requires absence and a version returned by the host requires an exact match.
+/// A collection of JSON objects with case-sensitive IDs. A null expected version allows an
+/// unconditional write or delete. A version returned by the host requires an exact match.
+/// An empty version is valid only for a put and requires an absent record.
 /// </summary>
 public sealed class PluginCollection<T>
 {
@@ -109,9 +110,12 @@ public sealed class PluginCollection<T>
     }
 
     /// <summary>Prepares a deletion for a later atomic batch.</summary>
+    /// <exception cref="ArgumentException">The ID is invalid or the version is empty.</exception>
     public PluginRecordChange Delete(string id, string? expectedVersion = null)
     {
         ValidateId(id);
+        if (expectedVersion is "")
+            throw new ArgumentException("An empty version is only valid when creating a record.", nameof(expectedVersion));
         return new(_database, _name, id, null, expectedVersion);
     }
 
@@ -124,6 +128,7 @@ public sealed class PluginCollection<T>
     }
 
     /// <summary>Deletes an object, optionally checking its version.</summary>
+    /// <exception cref="ArgumentException">The ID is invalid or the version is empty.</exception>
     /// <exception cref="ProfileConflictException">The expected version did not match.</exception>
     public async ValueTask DeleteAsync(string id, string? expectedVersion = null, CancellationToken cancellationToken = default)
         => await _database.CommitAsync([Delete(id, expectedVersion)], cancellationToken).ConfigureAwait(false);
