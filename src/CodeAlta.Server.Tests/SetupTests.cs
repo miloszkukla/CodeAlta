@@ -1,4 +1,5 @@
 using System.Net;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Server.Api;
@@ -26,7 +27,7 @@ public sealed class SetupTests
         Assert.IsTrue((await server.SendAsync(null, HttpMethod.Get, "/api/v1/server/health")).Read<ServerHealthDto>().SetUp);
 
         // The code is gone: it worked once.
-        Assert.IsFalse(File.Exists(server.Server.Paths.SetupCodePath));
+        Assert.IsFalse(ProfileFile.Exists(server.Server.Paths.SetupCodePath));
         using var other = new TestDevice("Other");
         var again = await server.SendAsync(other, HttpMethod.Post, "/api/v1/setup",
             new SetupRequest("ABCD-EFGH-JKMN-PQRS", "Mallory", other.Name, other.PublicKey, other.FirstEntry(server.Clock.Now)));
