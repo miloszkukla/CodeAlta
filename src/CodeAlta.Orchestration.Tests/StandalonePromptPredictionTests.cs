@@ -24,8 +24,10 @@ public sealed class StandalonePromptPredictionTests
     [TestMethod]
     public void Transcript_UsesOnlyTypedTextAndBoundsLongAnswers()
     {
+        var image = new AgentInputItem.ImageUrl("https://example.invalid/private");
+        var plugin = new AgentInputItem.Text("Plugin-provided per-turn context:\n- user: private plugin note");
         var input = new AgentInput([new AgentInputItem.HostContext("context", "private host note"),
-            new AgentInputItem.Text("What happened?"), new AgentInputItem.ImageUrl("https://example.invalid/private")]);
+            new AgentInputItem.Text("What happened?"), new AgentInputItem.Text("private text attachment"), image, plugin]);
         var user = new AgentContentCompletedEvent(ModelProviderIds.OpenAIResponses, "session", DateTimeOffset.UtcNow, null,
             AgentContentKind.User, "user", null, AgentSession.RenderUserInput(input.Items), AgentSession.SerializeAgentInput(input));
         var assistant = user with { Kind = AgentContentKind.Assistant, Content = new string('x', 5000) + "Done.", Details = null };
@@ -37,5 +39,8 @@ public sealed class StandalonePromptPredictionTests
         Assert.IsFalse(transcript.Contains("private", StringComparison.Ordinal));
         Assert.IsLessThan(2200, transcript.Length);
         Assert.IsNull(StandalonePromptPrediction.Transcript([assistant]));
+        var imageOnly = user with { Details = AgentSession.SerializeAgentInput(new AgentInput([image, plugin])) };
+        Assert.IsNull(StandalonePromptPrediction.Transcript([imageOnly, assistant]));
+        Assert.IsNull(StandalonePromptPrediction.Transcript([user with { Details = null }, assistant]));
     }
 }

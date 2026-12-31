@@ -1,6 +1,7 @@
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Orchestration.Tests;
@@ -10,6 +11,33 @@ public sealed class ConfidentialSessionTests
 {
     private const string Name = "Dupont";
     private const string Token = "[PERSON_001]";
+
+    [TestMethod]
+    public async Task SeparatePromptSuggestion_NeverSendsTheRestoredTranscriptOutsideTheBoundary()
+    {
+        await using var root = new HeadlessTestRoot();
+        Pseudonymize(root.ProjectRoot);
+        new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = root.GlobalRoot }).SaveGlobalPromptSuggestionMode(PromptSuggestionMode.Separate);
+        var provider = new ScriptedTurnProvider();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = root.GlobalRoot,
+            CurrentProjectPath = root.ProjectRoot,
+            IsHeadless = true,
+            ShowsPromptSuggestions = true,
+            ConfigureModelProviders = provider.Register,
+        }, CancellationToken.None);
+        var runtime = host.RuntimeService;
+        runtime.ProviderBoundaryOf = _ => new ReplacingBoundary();
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var session = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Confidential");
+        provider.Turns.Enqueue(ScriptedTurnProvider.Reply(Token));
+
+        await runtime.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text(Name) }).WithinAsync(TestDeadlines.Hang);
+        Assert.IsTrue(await runtime.DetachRuntimeSessionAsync(session.SessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.HasCount(1, provider.Requests);
+        StringAssert.Contains(provider.Requests.Single().Conversation.Last().ToJson(), Token);
+    }
 
     [TestMethod]
     public async Task SideFork_UsesTheConfidentialBoundary_StandaloneStillRefuses()

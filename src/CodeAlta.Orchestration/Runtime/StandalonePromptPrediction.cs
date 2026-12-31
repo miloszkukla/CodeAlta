@@ -60,13 +60,22 @@ internal sealed record StandalonePromptPrediction(AgentHub Hub, string ProviderK
         return humanTurn ? transcript.ToString() : null;
     }
 
-    private static string UserText(AgentContentCompletedEvent message)
+    private static string? UserText(AgentContentCompletedEvent message)
     {
-        if (message.Details is not { ValueKind: JsonValueKind.Object } details) return message.Content;
-        if (!details.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return "";
-        return string.Join('\n', items.EnumerateArray()
-            .Where(static item => item.TryGetProperty("$type", out var type) && type.ValueEquals("text"))
-            .Select(static item => item.GetProperty("value").GetString()));
+        // The prompt comes after any leading host notes and before attachments. Text attachments and
+        // plugin context are also text items, so never concatenate them or fall back to rendered content.
+        if (message.Details is not { ValueKind: JsonValueKind.Object } details
+            || !details.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return null;
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("$type", out var type)
+                || type.ValueKind != JsonValueKind.String) return null;
+            if (type.ValueEquals("hostContext")) continue;
+            return type.ValueEquals("text") && item.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : null;
+        }
+
+        return null;
     }
 
     internal static string? Parse(string answer)
