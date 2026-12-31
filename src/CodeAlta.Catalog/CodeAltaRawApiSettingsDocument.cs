@@ -442,9 +442,9 @@ public sealed class CodeAltaProviderDocument
     [JsonPropertyName("codex_home")]
     public string? CodexHome { get; set; }
 
-    /// <summary>Whether the usage projection of a Codex CLI plugin provider reads native account limits.</summary>
+    /// <summary>Whether the Codex CLI usage reader should use native account limits. Null outside a usage projection.</summary>
     [JsonIgnore]
-    public bool NativeCodex { get; set; }
+    public bool? NativeCodex { get; set; }
 
     /// <summary>
     /// Gets or sets the key of a configured <c>codex-cli</c> provider whose Codex CLI sign-in is used to read

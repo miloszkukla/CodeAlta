@@ -25,6 +25,25 @@ public sealed class CodeAltaConfigDocumentCopyTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void CodexUsageMode_IsCopiedButNeverWrittenToSettings(bool native)
+    {
+        var provider = new CodeAltaProviderDocument { ProviderKey = "work", ProviderType = "codex-cli" };
+        Assert.IsNull(provider.NativeCodex);
+        var toml = TomlSerializer.Serialize(provider);
+        var json = System.Text.Json.JsonSerializer.Serialize(provider);
+
+        provider.NativeCodex = native;
+        foreach (var copy in new[] { CodeAltaConfigDocumentCopy.Copy(provider), CodeAltaConfigStore.CloneProviderDefinition(provider) })
+        {
+            Assert.AreEqual(native, copy.NativeCodex);
+            Assert.AreEqual(toml, TomlSerializer.Serialize(copy));
+            Assert.AreEqual(json, System.Text.Json.JsonSerializer.Serialize(copy));
+        }
+    }
+
+    [TestMethod]
     public void Copy_OfAParsedConfiguration_WritesTheSameToml()
     {
         var root = Path.Combine(Path.GetTempPath(), "codealta-config-copy-" + Guid.NewGuid().ToString("N"));

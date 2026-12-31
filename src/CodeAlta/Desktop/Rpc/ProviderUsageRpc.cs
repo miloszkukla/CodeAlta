@@ -306,7 +306,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public ProviderUsageResponse? Response { get; set; }
         public DateTimeOffset At { get; set; }
-        public (string? ProviderType, string? CodexCliProvider, string? CodexHome, bool NativeCodex, string? Command) ConfigKey { get; set; }
+        public (string? ProviderType, string? CodexCliProvider, string? CodexHome, bool? NativeCodex, string? Command) ConfigKey { get; set; }
     }
 }
 

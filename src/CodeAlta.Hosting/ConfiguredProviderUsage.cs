@@ -185,7 +185,7 @@ public static class ConfiguredProviderUsage
                 var command = ResolveCodexCliCommand(definition, stateRootPath, codexInstaller);
                 if (command is null) return new(AgentSubscriptionUsageReading.NoTool);
                 var home = CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey);
-                if (definition.NativeCodex)
+                if (definition.NativeCodex == true)
                 {
                     // A native profile owns its account. Keep every bucket and fractional credit balance.
                     return new(await CodexNativeAccountUsage.ReadAsync(new()
@@ -274,7 +274,7 @@ public static class ConfiguredProviderUsage
             cliProviders.FirstOrDefault(item => string.Equals(item.ProviderKey, linkedKey, StringComparison.OrdinalIgnoreCase)) is { } linked)
         {
             var linkedCommand = Text(linked.Command) is { } named
-                ? CodexAppServerCommand.FromUserCommand(named, linked.NativeCodex)?.FileName
+                ? CodexAppServerCommand.FromUserCommand(named, linked.NativeCodex == true)?.FileName
                 : await ResolveDirectCodexCommandAsync(
                     stateRootPath,
                     codexInstaller,
@@ -320,7 +320,7 @@ public static class ConfiguredProviderUsage
         foreach (var cli in ordered)
         {
             var cliCommand = Text(cli.Command) is { } named
-                ? CodexAppServerCommand.FromUserCommand(named, cli.NativeCodex)?.FileName
+                ? CodexAppServerCommand.FromUserCommand(named, cli.NativeCodex == true)?.FileName
                 : sharedCommand;
             if (cliCommand is null)
             {
@@ -503,7 +503,7 @@ public static class ConfiguredProviderUsage
     {
         if (Text(definition.Command) is { } named)
         {
-            return CodexAppServerCommand.FromUserCommand(named, definition.NativeCodex)?.FileName;
+            return CodexAppServerCommand.FromUserCommand(named, definition.NativeCodex == true)?.FileName;
         }
 
         if (codexInstaller is not null)

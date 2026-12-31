@@ -4830,6 +4830,7 @@ public sealed partial class CodeAltaConfigStore
             ConfigDir = definition.ConfigDir,
             Env = definition.Env is null ? null : new Dictionary<string, string>(definition.Env, StringComparer.Ordinal),
             CodexHome = definition.CodexHome,
+            NativeCodex = definition.NativeCodex,
             CodexCliProvider = definition.CodexCliProvider,
             GitHubEnterpriseUrl = definition.GitHubEnterpriseUrl,
             GitHubTokenEnv = definition.GitHubTokenEnv,
