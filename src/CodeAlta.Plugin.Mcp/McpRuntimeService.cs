@@ -14,6 +14,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -1527,7 +1528,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
         var configured = definition.OAuth is { Enabled: true } ? definition.OAuth : null;
         var tokenPath = McpOAuthTokenCache.GetTokenPath(request.Home, rawDefinition, workspaceDirectory);
-        if (!request.ForceOAuth && configured is null && !File.Exists(tokenPath))
+        if (!request.ForceOAuth && configured is null && !ProfileFile.Exists(tokenPath))
         {
             return null;
         }
