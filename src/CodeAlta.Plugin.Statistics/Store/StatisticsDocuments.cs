@@ -78,17 +78,32 @@ internal sealed class StatisticsRow
     }
 }
 
-// One session per report or catch-up. Track only touched IDs. The revision is committed with the
-// changes, including deletes, so concurrent catch-ups cannot consume the same journal range twice.
+// One transaction per report or catch-up. Reports validate the whole revision. A catch-up can
+// publish over changes to other sessions, but never over a reset or another change to its session.
 internal sealed class StatisticsDocuments
 {
     private readonly IProfileDocuments _store;
     private readonly string _root;
     private readonly string _revision;
-    private readonly string _version;
+    private readonly RevisionHead _head;
     private readonly CancellationToken _token;
     private readonly Dictionary<string, ProfileDocument?> _loaded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, StatisticsRow?> _pending = new(StringComparer.Ordinal);
+    private string? _session;
+    private bool _global;
+    private bool _cleared;
+    private long _started;
+
+    // Older stores used just an opaque revision. Treat it as the starting point of the sequence.
+    private readonly record struct RevisionHead(string Version, long Sequence, long Global)
+    {
+        internal static RevisionHead Read(ProfileDocument? document)
+        {
+            if (document is null) return new("", 0, 0);
+            var row = StatisticsRow.Decode(document.Content);
+            return new(document.Version, row.Number("Sequence"), row.Number("Global"));
+        }
+    }
 
     internal StatisticsDocuments(PluginDocumentScope scope, CancellationToken token)
     {
@@ -96,10 +111,27 @@ internal sealed class StatisticsDocuments
         _store = scope.Store;
         _root = scope.Root;
         _revision = Path.Combine(_root, "revision", "current");
-        _version = _store.Stat(_revision)?.Version ?? "";
+        _head = RevisionHead.Read(_store.Get(_revision));
+        _started = Revision = _head.Sequence;
     }
 
-    internal bool Current => (_store.Stat(_revision)?.Version ?? "") == _version;
+    internal bool Current => (_store.Stat(_revision)?.Version ?? "") == _head.Version;
+    internal long Revision { get; private set; }
+
+    // The engine reads the journal outside the transaction. Include that interval in its check.
+    internal void FromCursor(string session, long revision)
+    {
+        if (revision > _head.Sequence || revision < _head.Global) throw new ProfileConflictException();
+        _started = revision;
+        Observe("journal", session);
+    }
+
+    private void Observe(string table, object? session)
+    {
+        if (table is "meta" or "project" || session is not string id || id.Length == 0 || (_session is not null && _session != id))
+            _global = true;
+        else _session = id;
+    }
 
     private string Prefix(string table) => Path.Combine(_root, table) + Path.DirectorySeparatorChar;
 
@@ -125,6 +157,7 @@ internal sealed class StatisticsDocuments
     internal StatisticsRow? Get(string table, params object?[] key)
     {
         _token.ThrowIfCancellationRequested();
+        Observe(table, key[0]);
         var id = PathOf(table, key);
         if (_pending.TryGetValue(id, out var item)) return item;
         if (!_loaded.TryGetValue(id, out var doc)) _loaded.Add(id, doc = _store.Get(id));
@@ -134,6 +167,8 @@ internal sealed class StatisticsDocuments
     internal IReadOnlyList<StatisticsRow> Rows(string table, params ProfileFilter[] filters)
     {
         _token.ThrowIfCancellationRequested();
+        // Even an empty scan observes possible inserts. Only an exact session filter bounds it.
+        Observe(table, filters.FirstOrDefault(filter => filter.Field == "session_id" && filter.Comparison == ProfileComparison.Equal)?.Value);
         var prefix = Prefix(table);
         var matches = filters.Length == 0 ? _store.List(prefix) : _store.Query(prefix, filters);
         var result = new List<StatisticsRow>(matches.Count);
@@ -197,9 +232,23 @@ internal sealed class StatisticsDocuments
         for (var index = 0; index < ids.Length; index++) _loaded.Add(ids[index], docs[index]);
     }
 
-    internal void Put(string table, StatisticsRow row) => _pending[PathOf(table, Key(table, row))] = row;
+    internal void Put(string table, StatisticsRow row)
+    {
+        var key = Key(table, row);
+        if (!SharedProgress(table, row)) Observe(table, key[0]);
+        _pending[PathOf(table, key)] = row;
+    }
 
-    internal void Delete(string table, params object?[] key) => _pending[PathOf(table, key)] = null;
+    // These are blind progress updates made by a catch-up. Reading either value, changing other
+    // settings, or writing progress outside a catch-up still requires a whole-store transaction.
+    private static bool SharedProgress(string table, StatisticsRow row)
+        => table == "meta" && row.Text("key") is StatisticsStore.DataUpdatedKey or StatisticsStore.CompleteFromKey;
+
+    internal void Delete(string table, params object?[] key)
+    {
+        Observe(table, key[0]);
+        _pending[PathOf(table, key)] = null;
+    }
 
     internal void RemoveSession(string session, HashSet<int> quarters)
     {
@@ -215,6 +264,8 @@ internal sealed class StatisticsDocuments
 
     internal void Clear()
     {
+        _global = _cleared = true;
+        _pending.Clear();
         foreach (var doc in _store.ListMetadata(_root + Path.DirectorySeparatorChar))
         {
             if (doc.Path == _revision) continue;
@@ -225,19 +276,72 @@ internal sealed class StatisticsDocuments
 
     internal void Commit()
     {
-        if (_pending.Count == 0) return;
-        Load(_pending.Keys);
-        var changes = new List<ProfileChange>(_pending.Count + 1)
-        {
-            new(_revision, new StatisticsRow { ["Revision"] = Guid.NewGuid().ToString("N") }.Encode(), _version, Json: true),
-        };
+        if (_pending.Count == 0 && !_cleared) return;
+        var stamp = !_global && _session is not null ? PathOf("revision", [_session]) : null;
+        if (stamp is null && _started != _head.Sequence) throw new ProfileConflictException();
+        Load(stamp is null ? _pending.Keys : _pending.Keys.Append(stamp));
+        var changes = new List<ProfileChange>(_pending.Count + 2);
+        var progress = new List<string>(2);
+        var metadata = Prefix("meta");
         foreach (var (id, row) in _pending)
         {
+            if (stamp is not null && row is not null && id.StartsWith(metadata, StringComparison.Ordinal))
+            {
+                progress.Add(id);
+                continue;
+            }
             var previous = _loaded[id];
             if (row is null && previous is null) continue;
             changes.Add(new(id, row?.Encode(), previous?.Version ?? "", Json: true));
         }
-        _token.ThrowIfCancellationRequested();
-        _store.Commit(changes);
+
+        var head = _head;
+        var fixedCount = changes.Count;
+        for (var attempt = 0; ; attempt++)
+        {
+            _token.ThrowIfCancellationRequested();
+            var next = checked(head.Sequence + 1);
+            if (stamp is not null)
+            {
+                var previous = _loaded[stamp];
+                if (RevisionHead.Read(previous).Sequence > _started) throw new ProfileConflictException();
+                changes.Add(new(stamp, new StatisticsRow { ["Sequence"] = next }.Encode(), previous?.Version ?? "", Json: true));
+                foreach (var id in progress) changes.Add(Progress(id));
+            }
+            var revision = new StatisticsRow { ["Sequence"] = next, ["Global"] = stamp is null ? next : head.Global };
+            changes.Add(new(_revision, revision.Encode(), head.Version, Json: true));
+            try
+            {
+                _store.Commit(changes);
+                Revision = next;
+                return;
+            }
+            catch (ProfileConflictException) when (stamp is not null && attempt < 15)
+            {
+                // Retry only the commit, never the reducer, archive operations or caller's callback.
+                // The next conditional head write also detects races while refreshing these stamps.
+                var refreshed = _store.GetMany([_revision, stamp, .. progress]);
+                var latest = RevisionHead.Read(refreshed[0]);
+                if (latest.Sequence <= head.Sequence || latest.Global > _started) throw;
+                head = latest;
+                _loaded[stamp] = refreshed[1];
+                for (var i = 0; i < progress.Count; i++) _loaded[progress[i]] = refreshed[i + 2];
+                changes.RemoveRange(fixedCount, changes.Count - fixedCount);
+            }
+        }
+    }
+
+    private ProfileChange Progress(string id)
+    {
+        var row = _pending[id]!;
+        var previous = _loaded[id];
+        // History is read newest first. An earlier boundary (zero for all history) is further
+        // along, whereas the data timestamp moves forward. Only a global write can reset either.
+        if (previous is not null
+            && long.TryParse(StatisticsRow.Decode(previous.Content).Text("value"), CultureInfo.InvariantCulture, out var saved)
+            && long.TryParse(row.Text("value"), CultureInfo.InvariantCulture, out var proposed)
+            && (row.Text("key") == StatisticsStore.DataUpdatedKey ? saved > proposed : saved < proposed))
+            return new(id, previous.Content, previous.Version, Json: true);
+        return new(id, row.Encode(), previous?.Version ?? "", Json: true);
     }
 }

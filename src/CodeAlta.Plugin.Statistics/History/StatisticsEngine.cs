@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using CodeAlta.Agent;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Query;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Journal;
@@ -71,7 +72,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
     private const string StoppedKey = "history.stopped";
     private const string DoneKey = "history.done";
     private const string ReasonKey = "history.reason";
-    private const string CompleteFromKey = "history.complete_from_day";
+    private const string CompleteFromKey = StatisticsStore.CompleteFromKey;
     private const int ProjectNameRefreshSeconds = 30;
     private const int FolderBackfillBatch = 64;
 
@@ -755,8 +756,8 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
 
     private async Task CatchUpFromFlowAsync(string sessionId, CancellationToken cancellationToken)
     {
+        var (row, revision) = await _store.ReadCursorAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var file = await _journals.GetAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        var row = await _store.GetJournalAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (file is null)
         {
             if (row is { Deleted: false })
@@ -777,7 +778,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
             return;
         }
 
-        await CatchUpSessionAsync(file, row, restart: false, history: false, cancellationToken).ConfigureAwait(false);
+        await CatchUpSessionAsync(file, row, revision, restart: false, history: false, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> ProcessNextHistoryAsync(CancellationToken cancellationToken)
@@ -820,9 +821,9 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
         Publish();
         try
         {
-            var row = item.Restart ? null : await _store.GetJournalAsync(item.File.SessionId, token).ConfigureAwait(false);
+            var (row, revision) = await _store.ReadCursorAsync(item.File.SessionId, token, item.Restart).ConfigureAwait(false);
             var file = await _journals.GetAsync(item.File.SessionId, token).ConfigureAwait(false) ?? item.File;
-            await CatchUpSessionAsync(file, row, item.Restart, history: true, token).ConfigureAwait(false);
+            await CatchUpSessionAsync(file, row, revision, item.Restart, history: true, token).ConfigureAwait(false);
             lock (_gate)
             {
                 // The choice may have been changed while the session was read: the list is then another one.
@@ -1061,25 +1062,25 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
         Publish();
     }
 
-    private async Task CatchUpSessionAsync(SessionJournalFile file, JournalRow? row, bool restart, bool history, CancellationToken cancellationToken)
+    private async Task CatchUpSessionAsync(SessionJournalFile file, JournalRow? row, long? revision, bool restart, bool history, CancellationToken cancellationToken)
     {
         try
         {
-            await CatchUpCoreAsync(file, row, restart, history, cancellationToken).ConfigureAwait(false);
+            await CatchUpCoreAsync(file, row, revision, restart, history, cancellationToken).ConfigureAwait(false);
             _failed.Remove(file.SessionId);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not (OperationCanceledException or ProfileConflictException))
         {
             _failed[file.SessionId] = new FailedJournal(file.Length, file.LastWriteUtc.UtcTicks, exception.Message);
             throw;
         }
     }
 
-    private async Task CatchUpCoreAsync(SessionJournalFile file, JournalRow? row, bool restart, bool history, CancellationToken cancellationToken)
+    private async Task CatchUpCoreAsync(SessionJournalFile file, JournalRow? row, long? revision, bool restart, bool history, CancellationToken cancellationToken)
     {
         if (await _store.HasArchivedGenerationAsync(file.SessionId, cancellationToken).ConfigureAwait(false))
         {
-            await ReplaceArchivedProjectionAsync(file.SessionId, cancellationToken).ConfigureAwait(false);
+            await ReplaceArchivedProjectionAsync(file.SessionId, revision, cancellationToken).ConfigureAwait(false);
             return;
         }
         var sessionId = file.SessionId;
@@ -1159,6 +1160,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
             var request = new ApplyRequest
             {
                 SessionId = sessionId,
+                CursorRevision = revision,
                 Batch = accumulated,
                 Cursor = cursor,
                 Replace = replace,
@@ -1168,6 +1170,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
                 Meta = history ? HistoryMeta() : null,
             };
             var applied = await _store.ApplyAsync(request, CancellationToken.None).ConfigureAwait(false);
+            revision = applied.CommittedRevision;
             foreach (var day in applied.ChangedDays)
             {
                 changedDays.Add(day);

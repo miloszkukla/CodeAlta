@@ -126,6 +126,22 @@ public sealed class DocumentPluginDatabaseTests
     }
 
     [TestMethod]
+    public async Task MixedDatabaseLayouts_RefuseToHidePluginData()
+    {
+        using var temp = new TestTempDirectory();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        var database = application.Database;
+        await CreateCounterAsync(database);
+        var documents = database.Documents!;
+        var root = Path.Combine(database.DatabasePath, "plugin-sql");
+        var head = documents.List(root + Path.DirectorySeparatorChar).Single(item => Path.GetFileName(item.Path) == "head.json");
+        documents.Commit([new(Path.Combine(root, "head.json"), head.Content, "", Json: true)]);
+        using var registration = ProfileDocuments.Register(application.Directory, documents);
+        await using var reopened = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = database.DatabasePath });
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await CreateCounterAsync(reopened));
+    }
+
+    [TestMethod]
     public async Task SharedDatabaseFromEarlierBuild_RemainsReadableAndEnforcesMigrationPrefixes()
     {
         using var temp = new TestTempDirectory();
