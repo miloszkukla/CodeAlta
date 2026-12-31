@@ -17,9 +17,8 @@ internal enum CliStorageMode
 }
 
 /// <summary>
-/// The roots of a run. In every mode the run has a private application database and scratchpads of its own, takes no
-/// <c>alta.lock</c>, and writes nothing under the global root but the sessions of its state root, its log, and what
-/// providers and plugins write themselves (<c>auth/</c>, <c>cache/</c>).
+/// The roots of a run. Every run has its own session index and scratchpads and takes no <c>alta.lock</c>.
+/// Visible runs share bookmarks and plugin tables with the selected instance.
 /// </summary>
 /// <param name="Mode">The mode.</param>
 /// <param name="Ephemeral">Whether the state root is a temporary folder deleted at the end (<c>--ephemeral</c>).</param>
@@ -40,11 +39,16 @@ internal sealed record CliStorage(CliStorageMode Mode, bool Ephemeral, string Gl
     public bool IsolatedProfile { get; init; }
 
     /// <summary>
+    /// Gets whether bookmarks and plugin tables belong to the selected profile across runs.
+    /// </summary>
+    public bool UsesProfileDatabase => !Ephemeral && Mode != CliStorageMode.Isolated && !IsolatedProfile;
+
+    /// <summary>
     /// Gets whether the run drops a marker for each new session, so that CodeAlta Desktop and TUI list it: in the visible
     /// mode, and on a separate profile, whose CodeAlta Desktop lists the sessions of its state root the same way. An
     /// ephemeral run, an isolated one and a profile run with <c>--isolated</c> write none.
     /// </summary>
-    public bool WritesMarkers => !Ephemeral && (Mode == CliStorageMode.Visible || (Mode == CliStorageMode.Profile && !IsolatedProfile));
+    public bool WritesMarkers => UsesProfileDatabase;
 
     /// <summary>
     /// Resolves the roots of the options: <c>--profile</c> (or <see cref="CliEnvironment.HomeVariable"/>) first, then

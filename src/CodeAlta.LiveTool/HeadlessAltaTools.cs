@@ -195,7 +195,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
             // The tasks and the plans of the projects.
             .Add(new CodeAlta.Catalog.WorkItems.WorkItemService(configStore, host.CatalogOptions.StateRoot))
             // The bookmarks of the sessions, in the database of the host and the journals.
-            .Add(new CodeAlta.Catalog.Bookmarks.BookmarkService(host.SessionViewCatalog.JournalStore.ApplicationDatabase,
+            .Add(new CodeAlta.Catalog.Bookmarks.BookmarkService(host.ApplicationDatabase,
                 new CodeAlta.Catalog.Bookmarks.SessionJournalBookmarks(host.SessionViewCatalog.JournalStore.CreateSessionStore())))
             .Add<IAltaPluginCatalog>(new RuntimeAltaPluginCatalog(host.PluginRuntime))
             .Add(host.PluginRuntime)

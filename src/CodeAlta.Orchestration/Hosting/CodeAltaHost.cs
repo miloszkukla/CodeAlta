@@ -132,7 +132,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;
         ApplicationDatabase = applicationDatabase;
-        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog) { GlobalArtifactsRoot = Path.Combine(catalogOptions.GlobalRoot, "artifacts") };
+        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(sessionViewCatalog.JournalStore.ApplicationDatabase), projectCatalog) { GlobalArtifactsRoot = Path.Combine(catalogOptions.GlobalRoot, "artifacts") };
         CurrentProject = currentProject;
         Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput,
             runsQueuesOfDetachedSessions)
@@ -606,8 +606,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
     public ArtifactCatalogIndex ArtifactCatalog { get; }
 
     /// <summary>
-    /// Gets the SQLite database of this instance, shared by the list of sessions and the plugins. It is a borrowed view:
-    /// the host disposes it when it opened it.
+    /// Gets the database of this instance for bookmarks and plugins. The session index can use a separate
+    /// database. The host disposes the application database when it opened it.
     /// </summary>
     public ApplicationDatabase ApplicationDatabase { get; }
 
@@ -749,13 +749,14 @@ public sealed class CodeAltaHost : IAsyncDisposable
             }
             cancellationToken.ThrowIfCancellationRequested();
             options.StartupStep?.Invoke("Opening the database…");
-            // One database for the instance: the list of sessions and the plugins use the same file and the same queue of writers.
+            // An ordinary CLI run shares bookmarks and plugin data with its profile and owns its session index.
             applicationDatabase = options.ApplicationDatabase ?? options.PrestartedPluginRuntime?.ApplicationDatabase;
             if (applicationDatabase is null)
             {
                 applicationDatabase = ownedApplicationDatabase = ApplicationDatabase.Create(catalogOptions);
             }
 
+            var sessionDatabase = options.SessionDatabase ?? applicationDatabase;
             // A host that leaves the shared state as it is makes no copy of a database it may share or throw away.
             if (!readOnlyGlobalState) applicationDatabase.StartMaintenance();
             // The owner of the global root keeps the coordinator instructions current; a second instance on a
@@ -817,7 +818,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
             options.StartupStep?.Invoke("Preparing the sessions, skills and providers…");
             var sessionJournalFile = new AgentSessionJournalFile();
-            var sessionViewCatalog = new SessionViewCatalog(catalogOptions, sessionJournalFile, serializer: null, applicationDatabase);
+            var sessionViewCatalog = new SessionViewCatalog(catalogOptions, sessionJournalFile, serializer: null, sessionDatabase);
             var pluginOperationOptions = CreatePluginOperationOptions(options, catalogOptions, currentProject);
             var skillCatalog = new SkillCatalog([
                 new ProjectCodeAltaSkillRootProvider(),
@@ -857,7 +858,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             // database, so that a start reads only the files that changed.
             modelProviderRegistry = new ModelProviderRegistry
             {
-                ExternalConversationHeaders = new ExternalConversationHeaderStore(applicationDatabase),
+                ExternalConversationHeaders = new ExternalConversationHeaderStore(sessionDatabase),
                 // The providers say which CodeAlta calls them where a service asks (the categories of OpenRouter).
                 Application = options.PluginFrontend switch
                 {
@@ -1067,7 +1068,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             runtimeService.VaultCommands = new CodeAlta.Credentials.VaultCommandGuard(credentials);
             // The resumes after a limit that sessions waited for when the host last closed are armed again.
             host.Commands.Fallback.Time = options.TimeProvider ?? TimeProvider.System;
-            host.Commands.Fallback.ResumeStore = new SessionResumeStore(applicationDatabase);
+            host.Commands.Fallback.ResumeStore = new SessionResumeStore(sessionDatabase);
             _ = host.Commands.Fallback.RestoreResumesAsync();
             host.MemoryBackground = new Runtime.Memory.MemoryBackgroundService(
                 runtimeService,

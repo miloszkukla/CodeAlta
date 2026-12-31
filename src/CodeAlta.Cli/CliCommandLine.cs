@@ -495,9 +495,9 @@ internal static class CliCommandLine
         command.Add("  (sessions/markers) that makes them list it, and a lease while it runs");
         command.Add("  (sessions/leases/<id>.lease): Desktop shows it \"Running in altacli\",");
         command.Add("  read-only. A session leased elsewhere is exit 5.");
-        command.Add("  Every mode: a private database, no alta.lock, no project registered.");
-        command.Add("  Written: sessions/ and logs/altacli.log of the state root; auth/ and");
-        command.Add("  cache/ of the profile, by providers. config.toml is never written.");
+        command.Add("  Private session index, no alta.lock, no project registered.");
+        command.Add("  Bookmarks and plugin tables persist unless --isolated or --ephemeral.");
+        command.Add("  Providers may write auth/ and cache/. config.toml is never written.");
         command.Add("  --profile: its own config.toml, auth/, skills, sessions; exit 2 if absent.");
         command.Add("isolated", "State root ~/.alta/cli, apart from the apps", v => options.Isolated = v is not null);
         command.Add("profile=", "A separate profile {FOLDER} (or CODEALTA_HOME)", v => options.Profile = v);

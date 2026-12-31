@@ -415,14 +415,17 @@ and of the sessions they started, and reports how each run ended from the journa
   observer how many were dropped before it (`HeadlessSessionEvent.DroppedBefore`), so a face repairs from completed
   content.
 - **A host without a user.** `FullTrust` grants every request, `HeadlessInstructions` ends every system prompt with one
-  fixed paragraph and turns review before commit off, and `ReadOnlyGlobalState` lets the process run beside Desktop:
-  it writes nothing shared under the global root (a folder outside the catalog gets a transient project, and the
-  database is a private, throwaway one), only the journals of its sessions.
+  fixed paragraph and turns review before commit off. With `ReadOnlyGlobalState`, the CLI leaves settings and the
+  project catalog untouched. It represents a folder outside the catalog as a transient project.
+- **CLI storage.** Each run supplies a private `SessionDatabase` for session and artifact indexes, conversation
+  headers and pending resumes. The CLI disposes it with the scratchpads after the host stops. The host opens the
+  selected profile's `ApplicationDatabase` for bookmarks and plugin tables. With `--isolated` or `--ephemeral`
+  both services use the private database for the duration of the run.
 
 ## Sessions shared with other processes
 
 Desktop or TUI and the command line (`altacli`) write journals into one sessions folder at the same time, each with
-its own database. Two rules keep one writer per session across processes:
+its own session index. Two rules keep one writer per session across processes:
 
 - **Leases.** A host with `SessionLeaseOwner` holds the lease of a session (`SessionLeaseStore`, an OS-held handle,
   released when the process ends) from the moment it attaches it (`SessionLeaseRegistry`: the attachment, the holds of

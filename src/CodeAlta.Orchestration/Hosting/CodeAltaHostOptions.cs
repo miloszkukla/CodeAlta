@@ -77,9 +77,8 @@ public sealed class CodeAltaHostOptions
     /// refuses to change the spaces and the global prompts (<see cref="CatalogOptions.ReadOnlyGlobalState"/>), and starts no upkeep of the application database (no copy). It does not create the global root. What it still
     /// writes is the state of its sessions under <see cref="StateRoot"/> (their journals), its scratchpads
     /// (<see cref="ScratchpadRoot"/>), its application database, and what providers and plugins write themselves
-    /// (sign-in tokens, caches). Such a host owns no startup scratchpad cleanup, and needs an application database of
-    /// its own (<see cref="ApplicationDatabase"/>, for instance a <see cref="PrivateApplicationDatabase"/>) when its
-    /// state root is shared with another instance.
+    /// (sign-in tokens, caches). Such a host owns no startup scratchpad cleanup. It can supply a private
+    /// <see cref="SessionDatabase"/> to keep its session index and pending resumes separate from the running app.
     /// </remarks>
     public bool ReadOnlyGlobalState { get; init; }
 
@@ -436,6 +435,12 @@ public sealed class CodeAltaHostOptions
     /// disposes the one of its own state root.
     /// </summary>
     public ApplicationDatabase? ApplicationDatabase { get; init; }
+
+    /// <summary>
+    /// Gets an optional caller-owned database for session and artifact indexes, conversation headers and pending
+    /// resumes. By default these share <see cref="ApplicationDatabase"/> with bookmarks and plugin data.
+    /// </summary>
+    public ApplicationDatabase? SessionDatabase { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether the host should start a plugin runtime when one is not supplied.
