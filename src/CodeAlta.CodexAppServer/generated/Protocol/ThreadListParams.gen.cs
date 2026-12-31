@@ -38,6 +38,12 @@ public sealed partial record ThreadListParams
     /// <summary>Optional originator allowlist, matching any supplied value exactly. Supported by hosted backends only; the local app-server rejects a nonempty list. Omitted or empty lists leave originators unrestricted.</summary>
     [JsonPropertyName("originators")]
     public List<string>? Originators { get; set; }
+    /// <summary>Optional direct parent thread filter. Mutually exclusive with `ancestorThreadId`.</summary>
+    [JsonPropertyName("parentThreadId")]
+    public string? ParentThreadId { get; set; }
+    /// <summary>Omit to include every project, set to null for unassigned threads, or provide a project ID to return only threads in that project.</summary>
+    [JsonPropertyName("projectId")]
+    public string? ProjectId { get; set; }
     /// <summary>Optional substring filter for the extracted thread title.</summary>
     [JsonPropertyName("searchTerm")]
     public string? SearchTerm { get; set; }

@@ -24,14 +24,23 @@ public sealed partial record ThreadStartResponse
     public SandboxPolicy Sandbox { get; set; } = default!;
     [JsonPropertyName("thread")]
     public Thread Thread { get; set; } = default!;
+    /// <summary>Named or implicit built-in profile that produced the active permissions, when known.</summary>
+    [JsonPropertyName("activePermissionProfile")]
+    public ActivePermissionProfile? ActivePermissionProfile { get; set; }
     /// <summary>Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.</summary>
     [JsonPropertyName("disabledPluginIds")]
     public List<string>? DisabledPluginIds { get; set; }
     /// <summary>Environment-native paths to instruction source files currently loaded for this thread.</summary>
     [JsonPropertyName("instructionSources")]
     public List<LegacyAppPathString>? InstructionSources { get; set; }
+    /// <summary>@deprecated Always `explicitRequestOnly`. Use `reasoningEffort` for Ultra behavior.</summary>
+    [JsonPropertyName("multiAgentMode")]
+    public MultiAgentMode MultiAgentMode { get; set; } = default!;
     [JsonPropertyName("reasoningEffort")]
     public ReasoningEffort? ReasoningEffort { get; set; }
+    /// <summary>Thread-scoped runtime workspace roots used to materialize `:workspace_roots`.</summary>
+    [JsonPropertyName("runtimeWorkspaceRoots")]
+    public List<AbsolutePathBuf>? RuntimeWorkspaceRoots { get; set; }
     [JsonPropertyName("serviceTier")]
     public string? ServiceTier { get; set; }
 }

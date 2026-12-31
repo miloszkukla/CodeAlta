@@ -15,4 +15,6 @@ public sealed partial record GetAccountResponse
     /// <summary>ChatGPT user ID belonging to this account response, when available.</summary>
     [JsonPropertyName("userId")]
     public string? UserId { get; set; }
+    [JsonPropertyName("workspaceRouting")]
+    public WorkspaceRouting? WorkspaceRouting { get; set; }
 }

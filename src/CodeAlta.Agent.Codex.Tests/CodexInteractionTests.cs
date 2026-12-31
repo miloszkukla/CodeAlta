@@ -397,6 +397,7 @@ public sealed class CodexInteractionTests
     [TestMethod]
     [DataRow("url")]
     [DataRow("openai/form")]
+    [DataRow("openai/userVerification")]
     [DataRow("unsupported-schema")]
     [DataRow("bad-answer")]
     [DataRow("canceled")]
@@ -419,12 +420,13 @@ public sealed class CodexInteractionTests
         {
             if (mode == "url") return new() { ["threadId"] = thread, ["turnId"] = turn, ["serverName"] = "test", ["mode"] = "url", ["elicitationId"] = "link", ["message"] = "Visit link", ["url"] = "https://example.invalid" };
             if (mode == "openai/form") return new() { ["threadId"] = thread, ["turnId"] = turn, ["serverName"] = "test", ["mode"] = "openai/form", ["message"] = "Specialized", ["requestedSchema"] = new JsonObject { ["type"] = "object" } };
+            if (mode == "openai/userVerification") return new() { ["threadId"] = thread, ["turnId"] = turn, ["serverName"] = "test", ["mode"] = mode, ["challenge"] = "proof", ["title"] = "Verify", ["description"] = "Confirm identity" };
             return Elicitation(thread, turn, mode == "unsupported-schema"
                 ? """{"type":"object","properties":{"nested":{"type":"object","properties":{}}},"required":["nested"]}"""
                 : """{"type":"object","properties":{"count":{"type":"integer","maximum":3}},"required":["count"]}""");
         });
 
-        Assert.AreEqual(mode is "url" or "openai/form" or "unsupported-schema" ? 0 : 1, prompts);
+        Assert.AreEqual(mode is "url" or "openai/form" or "openai/userVerification" or "unsupported-schema" ? 0 : 1, prompts);
         Assert.AreEqual("cancel", reply.GetProperty("result").GetProperty("action").GetString());
     }
 

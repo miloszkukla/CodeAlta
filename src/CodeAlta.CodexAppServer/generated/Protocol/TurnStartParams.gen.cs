@@ -12,6 +12,9 @@ public sealed partial record TurnStartParams
     public List<UserInput> Input { get; set; } = [];
     [JsonPropertyName("threadId")]
     public string ThreadId { get; set; } = string.Empty;
+    /// <summary>Client-provided context fragments keyed by an opaque source identifier. Omit this field or pass `null` to keep the current set. Pass a map to replace the set when the input is delivered, or `{}` to clear it. Clearing the set leaves previously recorded messages in the conversation history.</summary>
+    [JsonPropertyName("additionalContext")]
+    public Dictionary<string, AdditionalContextEntry>? AdditionalContext { get; set; }
     /// <summary>Override the approval policy for this turn and subsequent turns.</summary>
     [JsonPropertyName("approvalPolicy")]
     public AskForApproval? ApprovalPolicy { get; set; }
@@ -20,30 +23,51 @@ public sealed partial record TurnStartParams
     public ApprovalsReviewer? ApprovalsReviewer { get; set; }
     [JsonPropertyName("clientUserMessageId")]
     public string? ClientUserMessageId { get; set; }
+    /// <summary>EXPERIMENTAL - Set a pre-set collaboration mode. Takes precedence over model, reasoning_effort, and developer instructions if set.  For `collaboration_mode.settings.developer_instructions`, `null` means "use the built-in instructions for the selected mode".</summary>
+    [JsonPropertyName("collaborationMode")]
+    public CollaborationMode? CollaborationMode { get; set; }
     /// <summary>Override the working directory for this turn and subsequent turns.</summary>
     [JsonPropertyName("cwd")]
     public string? Cwd { get; set; }
+    /// <summary>EXPERIMENTAL - Request an authorized cyber program for this turn. Omission preserves automatic behavior. This does not grant access.</summary>
+    [JsonPropertyName("cyberAccessProgram")]
+    public CyberAccessProgram? CyberAccessProgram { get; set; }
     /// <summary>Replace this thread's disabled plugin IDs. Omitted/null preserves the list; [] clears it.</summary>
     [JsonPropertyName("disabledPluginIds")]
     public List<string>? DisabledPluginIds { get; set; }
     /// <summary>Override the reasoning effort for this turn and subsequent turns.</summary>
     [JsonPropertyName("effort")]
     public ReasoningEffort? Effort { get; set; }
+    /// <summary>Optional environments for this turn and subsequent turns.  Omitted uses the thread sticky environments. Empty disables environment access for this turn. Only a sole selection is the default.</summary>
+    [JsonPropertyName("environments")]
+    public List<TurnEnvironmentParams>? Environments { get; set; }
     /// <summary>Override the model for this turn and subsequent turns.</summary>
     [JsonPropertyName("model")]
     public string? Model { get; set; }
+    /// <summary>@deprecated Ignored. Use `effort: "ultra"` for proactive multi-agent behavior.</summary>
+    [JsonPropertyName("multiAgentMode")]
+    public MultiAgentMode? MultiAgentMode { get; set; }
     /// <summary>Optional JSON Schema used to constrain the final assistant message for this turn.</summary>
     [JsonPropertyName("outputSchema")]
     public JsonElement? OutputSchema { get; set; }
     /// <summary>ID of the turn that caused this new turn to start.  Set this when starting work on behalf of another turn, such as delegated work in a different thread. Leave unset for work started directly by the user. Ignored when this request adds input to an active turn.</summary>
     [JsonPropertyName("parentTurnId")]
     public string? ParentTurnId { get; set; }
+    /// <summary>Select a named permissions profile id for this turn and subsequent turns. Cannot be combined with `sandboxPolicy`.</summary>
+    [JsonPropertyName("permissions")]
+    public string? Permissions { get; set; }
     /// <summary>@deprecated `friendly` and `pragmatic` no longer select a style. Changing this does not rewrite the thread's existing instructions.</summary>
     [JsonPropertyName("personality")]
     public Personality? Personality { get; set; }
+    /// <summary>Optional metadata to enrich Codex's ResponsesAPI turn metadata. Replaces unprotected client-provided entries when supplied; an empty map clears them.  Ordinary entries are flattened into the JSON string sent as `client_metadata["x-codex-turn-metadata"]` on Responses API HTTP and WebSocket requests. Reserved keys such as `session_id`, `thread_id`, `turn_id`, and `window_id` cannot be overridden.  `ws_request_header_oai_client_session` supplies client-session attribution when this request starts a turn. Core forwards it as a top-level `client_metadata` entry on eligible Responses API WebSocket requests. If both metadata maps supply the key, the patch value wins.</summary>
+    [JsonPropertyName("responsesapiClientMetadata")]
+    public Dictionary<string, string>? ResponsesapiClientMetadata { get; set; }
     /// <summary>ID of the first turn in the chain of work that led to this new turn.  When setting `parentTurnId`, set this to the parent turn's `rootTurnId` when known. This keeps descendant work attributed to the original turn. If omitted, the new turn becomes its own root. Ignored when this request adds input to an active turn.</summary>
     [JsonPropertyName("rootTurnId")]
     public string? RootTurnId { get; set; }
+    /// <summary>Replace the thread's runtime workspace roots for this turn and subsequent turns. Paths must be absolute.</summary>
+    [JsonPropertyName("runtimeWorkspaceRoots")]
+    public List<AbsolutePathBuf>? RuntimeWorkspaceRoots { get; set; }
     /// <summary>Override the sandbox policy for this turn and subsequent turns.</summary>
     [JsonPropertyName("sandboxPolicy")]
     public SandboxPolicy? SandboxPolicy { get; set; }

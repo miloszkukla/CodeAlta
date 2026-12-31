@@ -277,7 +277,7 @@ public class CSharpEmitter
             {
                 sb.AppendLine($"    /// <summary>");
                 foreach (var descLine in EscapeXml(desc).Split('\n'))
-                    sb.AppendLine($"    /// {descLine.TrimEnd()}");
+                    sb.AppendLine($"    /// {descLine}".TrimEnd());
                 sb.AppendLine($"    /// </summary>");
             }
 
@@ -1447,7 +1447,7 @@ public class CSharpEmitter
         if (string.IsNullOrEmpty(description)) return;
         sb.AppendLine("/// <summary>");
         foreach (var line in description.Split('\n'))
-            sb.AppendLine($"/// {EscapeXml(line.TrimEnd())}");
+            sb.AppendLine($"/// {EscapeXml(line)}".TrimEnd());
         sb.AppendLine("/// </summary>");
     }
 

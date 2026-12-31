@@ -8,11 +8,11 @@ namespace CodeAlta.CodexAppServer.Protocol;
 
 /// <summary>
 /// There are three ways to resume a thread: 1. By thread_id: load the thread from disk by thread_id and resume it. 2. By history: instantiate the thread from memory and resume it. 3. By path: load the thread from disk by path and resume it.
-/// 
+///
 /// For non-running threads, the precedence is: history &gt; non-empty path &gt; thread_id. If using history or a non-empty path for a non-running thread, the thread_id param will be ignored.
-/// 
+///
 /// If thread_id identifies a running thread, app-server rejoins that thread and treats a non-empty path as a consistency check against the active rollout path. Empty string path values are treated as absent.
-/// 
+///
 /// Prefer using thread_id whenever possible.
 /// </summary>
 public sealed partial record ThreadResumeParams
@@ -35,14 +35,29 @@ public sealed partial record ThreadResumeParams
     /// <summary>When true, return only thread metadata and live-resume state without populating `thread.turns`. This is useful when the client plans to call `thread/turns/list` immediately after resuming. Full-history hydration is deprecated for paginated threads; use this with `thread/turns/list` and `thread/items/list` instead.</summary>
     [JsonPropertyName("excludeTurns")]
     public bool? ExcludeTurns { get; set; }
+    /// <summary>[UNSTABLE] FOR CODEX CLOUD - DO NOT USE. If specified, the thread will be resumed with the provided history instead of loaded from disk.</summary>
+    [JsonPropertyName("history")]
+    public List<ResponseItem>? History { get; set; }
+    /// <summary>When present, include a `thread/turns/list` page in the resume response so clients can bootstrap recent turns without a second request.</summary>
+    [JsonPropertyName("initialTurnsPage")]
+    public ThreadResumeInitialTurnsPageParams? InitialTurnsPage { get; set; }
     /// <summary>Configuration overrides for the resumed thread, if any.</summary>
     [JsonPropertyName("model")]
     public string? Model { get; set; }
     [JsonPropertyName("modelProvider")]
     public string? ModelProvider { get; set; }
+    /// <summary>[UNSTABLE] Specify the rollout path to resume from. If specified for a non-running thread, the thread_id param will be ignored. If thread_id identifies a running thread, the path must match the active rollout path.</summary>
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
+    /// <summary>Named profile id for the resumed thread. Cannot be combined with `sandbox`.</summary>
+    [JsonPropertyName("permissions")]
+    public string? Permissions { get; set; }
     /// <summary>@deprecated `friendly` and `pragmatic` no longer select a style. Changing this does not rewrite the thread's existing instructions.</summary>
     [JsonPropertyName("personality")]
     public Personality? Personality { get; set; }
+    /// <summary>Replace the thread's runtime workspace roots. Paths must be absolute.</summary>
+    [JsonPropertyName("runtimeWorkspaceRoots")]
+    public List<AbsolutePathBuf>? RuntimeWorkspaceRoots { get; set; }
     [JsonPropertyName("sandbox")]
     public SandboxMode? Sandbox { get; set; }
     [JsonPropertyName("serviceTier")]

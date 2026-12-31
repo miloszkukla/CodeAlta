@@ -8,7 +8,7 @@ namespace CodeAlta.CodexAppServer.Protocol;
 
 /// <summary>
 /// Typed form schema for MCP `elicitation/create` requests.
-/// 
+///
 /// This matches the `requestedSchema` shape from the MCP 2025-11-25 `ElicitRequestFormParams` schema.
 /// </summary>
 public sealed partial record McpElicitationSchema

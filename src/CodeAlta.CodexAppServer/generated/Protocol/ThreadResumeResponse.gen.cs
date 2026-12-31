@@ -24,12 +24,18 @@ public sealed partial record ThreadResumeResponse
     public SandboxPolicy Sandbox { get; set; } = default!;
     [JsonPropertyName("thread")]
     public Thread Thread { get; set; } = default!;
+    /// <summary>Named or implicit built-in profile that produced the active permissions, when known.</summary>
+    [JsonPropertyName("activePermissionProfile")]
+    public ActivePermissionProfile? ActivePermissionProfile { get; set; }
     /// <summary>Effective collaboration mode. Absent when resuming from an older server.</summary>
     [JsonPropertyName("collaborationMode")]
     public CollaborationMode? CollaborationMode { get; set; }
     /// <summary>Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.</summary>
     [JsonPropertyName("disabledPluginIds")]
     public List<string>? DisabledPluginIds { get; set; }
+    /// <summary>`thread/turns/list` page returned when requested by `initialTurnsPage`.</summary>
+    [JsonPropertyName("initialTurnsPage")]
+    public TurnsPage? InitialTurnsPage { get; set; }
     /// <summary>Environment-native paths to instruction source files currently loaded for this thread.</summary>
     [JsonPropertyName("instructionSources")]
     public List<LegacyAppPathString>? InstructionSources { get; set; }
@@ -39,8 +45,14 @@ public sealed partial record ThreadResumeResponse
     /// <summary>Opaque revision of the thread's persisted items.  See `thread/turns/list` for when you can reuse item pages across resume.</summary>
     [JsonPropertyName("itemsRevision")]
     public string? ItemsRevision { get; set; }
+    /// <summary>@deprecated Always `explicitRequestOnly`. Use `reasoningEffort` for Ultra behavior.</summary>
+    [JsonPropertyName("multiAgentMode")]
+    public MultiAgentMode MultiAgentMode { get; set; } = default!;
     [JsonPropertyName("reasoningEffort")]
     public ReasoningEffort? ReasoningEffort { get; set; }
+    /// <summary>Thread-scoped runtime workspace roots used to materialize `:workspace_roots`.</summary>
+    [JsonPropertyName("runtimeWorkspaceRoots")]
+    public List<AbsolutePathBuf>? RuntimeWorkspaceRoots { get; set; }
     [JsonPropertyName("serviceTier")]
     public string? ServiceTier { get; set; }
     /// <summary>Opaque cursor for hydrating paginated turns backwards.  Pass this as `cursor` to `thread/turns/list` with `sortDirection: "desc"`. The first page includes the turn identified by the cursor.</summary>

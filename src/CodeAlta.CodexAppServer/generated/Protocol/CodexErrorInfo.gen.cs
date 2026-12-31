@@ -8,7 +8,7 @@ namespace CodeAlta.CodexAppServer.Protocol;
 
 /// <summary>
 /// This translation layer make sure that we expose codex error code in camel case.
-/// 
+///
 /// When an upstream HTTP status is available (for example, from the Responses API or a provider), it is forwarded in `httpStatusCode` on the relevant `codexErrorInfo` variant.
 /// </summary>
 internal sealed class CodexErrorInfoJsonConverter : JsonConverter<CodexErrorInfo>

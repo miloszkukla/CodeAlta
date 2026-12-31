@@ -8,7 +8,7 @@ namespace CodeAlta.CodexAppServer.Protocol;
 
 /// <summary>
 /// Deprecated legacy notification for `apply_patch` textual output.
-/// 
+///
 /// The server no longer emits this notification.
 /// </summary>
 public sealed partial record FileChangeOutputDeltaNotification

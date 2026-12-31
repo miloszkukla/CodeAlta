@@ -15,6 +15,12 @@ public sealed partial record TurnSteerParams
     public List<UserInput> Input { get; set; } = [];
     [JsonPropertyName("threadId")]
     public string ThreadId { get; set; } = string.Empty;
+    /// <summary>Client-provided context fragments keyed by an opaque source identifier. Omit this field or pass `null` to keep the current set. Pass a map to replace the set when the input is delivered, or `{}` to clear it. Clearing the set leaves previously recorded messages in the conversation history.</summary>
+    [JsonPropertyName("additionalContext")]
+    public Dictionary<string, AdditionalContextEntry>? AdditionalContext { get; set; }
     [JsonPropertyName("clientUserMessageId")]
     public string? ClientUserMessageId { get; set; }
+    /// <summary>Optional metadata to enrich Codex's ResponsesAPI turn metadata. Replaces unprotected client-provided entries when supplied; an empty map clears them.  Entries are flattened into the JSON string sent as `client_metadata["x-codex-turn-metadata"]` on ResponsesAPI HTTP and websocket requests.  They are not sent as top-level ResponsesAPI `client_metadata` keys, and reserved keys such as `session_id`, `thread_id`, `turn_id`, and `window_id` cannot be overridden.</summary>
+    [JsonPropertyName("responsesapiClientMetadata")]
+    public Dictionary<string, string>? ResponsesapiClientMetadata { get; set; }
 }

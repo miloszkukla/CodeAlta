@@ -303,7 +303,7 @@ public partial record ThreadItem
 
     /// <summary>
     /// Either inline generated-image data or its durable attachment-store identity.
-    /// 
+    ///
     /// `File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.
     /// </summary>
     public sealed partial record ImageGenerationThreadItem : ThreadItem

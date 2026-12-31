@@ -57,6 +57,12 @@ public sealed partial record Thread
     /// <summary>Whether the app server accepts direct turn input for this loaded thread. `None` means the capability is unavailable, such as for an unloaded stored thread.</summary>
     [JsonPropertyName("canAcceptDirectInput")]
     public bool? CanAcceptDirectInput { get; set; }
+    /// <summary>Saved Daybreak choice, independent of turn execution. Null if unset.</summary>
+    [JsonPropertyName("daybreakEnabled")]
+    public bool? DaybreakEnabled { get; set; }
+    /// <summary>Current environments for a loaded thread. Only a sole selection is the default. `null` means the thread is not loaded or the server does not expose its selection. An empty list means no environments are selected. This does not report connection status.</summary>
+    [JsonPropertyName("environments")]
+    public List<ThreadEnvironment>? Environments { get; set; }
     /// <summary>Optional implementation-specific thread data.</summary>
     [JsonPropertyName("extra")]
     public ThreadExtra? Extra { get; set; }

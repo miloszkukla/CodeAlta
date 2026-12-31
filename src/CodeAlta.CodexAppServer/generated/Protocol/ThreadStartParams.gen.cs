@@ -8,6 +8,9 @@ namespace CodeAlta.CodexAppServer.Protocol;
 
 public sealed partial record ThreadStartParams
 {
+    /// <summary>Allow a provider with an authoritative static model catalog to replace an unavailable requested model with its default.</summary>
+    [JsonPropertyName("allowProviderModelFallback")]
+    public bool? AllowProviderModelFallback { get; set; }
     [JsonPropertyName("approvalPolicy")]
     public AskForApproval? ApprovalPolicy { get; set; }
     /// <summary>Override where approval requests are routed for review on this thread and subsequent turns.</summary>
@@ -19,21 +22,51 @@ public sealed partial record ThreadStartParams
     public Dictionary<string, JsonElement>? Config { get; set; }
     [JsonPropertyName("cwd")]
     public string? Cwd { get; set; }
+    /// <summary>Initial Daybreak choice for this persistent thread. Omitted or null leaves it unset. This does not select a turn's `cyberAccessProgram` or grant access. Not supported for ephemeral threads.</summary>
+    [JsonPropertyName("daybreakEnabled")]
+    public bool? DaybreakEnabled { get; set; }
     [JsonPropertyName("developerInstructions")]
     public string? DeveloperInstructions { get; set; }
     [JsonPropertyName("dynamicTools")]
     public List<DynamicToolSpec>? DynamicTools { get; set; }
+    /// <summary>Optional sticky environments for this thread.  Omitted selects the default environment when environment access is enabled. Empty disables environment access for turns that do not provide a turn override. Only a sole selection is the default.</summary>
+    [JsonPropertyName("environments")]
+    public List<TurnEnvironmentParams>? Environments { get; set; }
     [JsonPropertyName("ephemeral")]
     public bool? Ephemeral { get; set; }
+    /// <summary>If true, opt into emitting raw Responses API items on the event stream. This is for internal use only (e.g. Codex Cloud).</summary>
+    [JsonPropertyName("experimentalRawEvents")]
+    public bool? ExperimentalRawEvents { get; set; }
+    /// <summary>Persisted thread history contract to use for this new thread.</summary>
+    [JsonPropertyName("historyMode")]
+    public ThreadHistoryMode? HistoryMode { get; set; }
+    /// <summary>Test-only experimental field used to validate experimental gating and schema filtering behavior in a stable way.</summary>
+    [JsonPropertyName("mockExperimentalField")]
+    public string? MockExperimentalField { get; set; }
     [JsonPropertyName("model")]
     public string? Model { get; set; }
     [JsonPropertyName("modelProvider")]
     public string? ModelProvider { get; set; }
+    /// <summary>@deprecated Ignored. Use Ultra reasoning effort for proactive multi-agent behavior.</summary>
+    [JsonPropertyName("multiAgentMode")]
+    public MultiAgentMode? MultiAgentMode { get; set; }
+    /// <summary>Named profile id for this thread. Cannot be combined with `sandbox`.</summary>
+    [JsonPropertyName("permissions")]
+    public string? Permissions { get; set; }
     /// <summary>@deprecated `friendly` and `pragmatic` no longer select a style.</summary>
     [JsonPropertyName("personality")]
     public Personality? Personality { get; set; }
+    /// <summary>Optional project identity for this new thread. Durable threads persist the assignment; ephemeral threads expose it only in live responses.</summary>
+    [JsonPropertyName("projectId")]
+    public string? ProjectId { get; set; }
+    /// <summary>Replace the thread's runtime workspace roots. Paths must be absolute.</summary>
+    [JsonPropertyName("runtimeWorkspaceRoots")]
+    public List<AbsolutePathBuf>? RuntimeWorkspaceRoots { get; set; }
     [JsonPropertyName("sandbox")]
     public SandboxMode? Sandbox { get; set; }
+    /// <summary>Capability roots selected for this thread by the hosting platform.</summary>
+    [JsonPropertyName("selectedCapabilityRoots")]
+    public List<SelectedCapabilityRoot>? SelectedCapabilityRoots { get; set; }
     [JsonPropertyName("serviceName")]
     public string? ServiceName { get; set; }
     [JsonPropertyName("serviceTier")]
