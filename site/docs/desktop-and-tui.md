@@ -25,9 +25,13 @@ In a build with Avalonia support, run `alta --avalonia .` to open the current fo
 - Select a session to resume it. Press **Ctrl+F** to search the loaded messages. The **…** menu lets you rename the session, see its notes or archive it.
 - In a project, use **Files** to browse, search and edit text, **Git** to inspect changes and commit selected files, or **Terminal** to start a shell. **Escape** returns to the conversation when focus is outside the terminal.
 
+Choose the microphone beside the attachment button to dictate. Enable dictation, choose a speech model and download it if needed. **Start recording** uses the default input device. Review your transcript, then choose **Insert into draft**. Transcription runs locally. You still press **Send** yourself.
+
 ### Organize your workspace
 
 Use the split icon beside the tabs to move the current tab right or below, merge panes, reorder tabs, or move a tab to another window. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through tabs. **Ctrl+Shift+N** opens a window. Finish a turn and answer pending requests before moving a session. Save file edits and close terminals before merging panes.
+
+Use **Window name and color** in the split menu to tell windows apart. Closing the main window saves the arrangement, including detached windows, split proportions and open sessions. The next launch restores up to 16 windows and 64 tabs per pane. An unsent draft reopens as an empty tab. Save any text or file edits you want to keep before closing.
 
 Open **Workspace** in the sidebar for the following tasks.
 
@@ -36,13 +40,19 @@ Open **Workspace** in the sidebar for the following tasks.
 - Find **Archived sessions**, **Bookmarks** and **Reminders**. Use **Session controls and usage** on an open session's **…** menu to adjust the next prompt, compact history or manage queued messages.
 - Open **Work items**, **Issues and pull requests** or **Reviews** in a project. A review can include draft comments on a file, branch or uncommitted changes. **Submit review** sends the verdict to the selected session or starts one.
 - Use **Workflows** to inspect and run scripts or resume a previous run. **Background jobs** shows command output and lets you stop a job.
+- Open **Statistics** to choose how much history to index and compare activity, token use and costs across periods or for the current project.
+- Open **Browser** to visit a web address in a temporary profile. Use **Ctrl+L** to edit the address and **Ctrl+T** to add a tab. An installed Chromium-based browser is required. The session agent has no controls for these pages. Close the window to end that browsing session.
+- Open **Plugin canvases** to read plugin views, edit fields and use their action buttons. Choose a project or a session first for a view that needs one. A plugin that draws its interface with JavaScript may provide a text description here.
+- Use **Settings and MCP → Search index and models** to exclude projects, rebuild the index or install a model for search by meaning. Choose **Words**, **Meaning** or **Automatic** in the search results.
 - Manage **Skills, plugins and MCP servers** or search **Documentation**.
 
 ### Machines, automations and artifacts
 
-**Machines** opens a separate window. Pair a machine or join a server, browse its projects, and attach to or start a remote session. **Automations** lets you edit triggers and schedules, review a project automation, try it with an event and inspect activity. The developer instance starts with scheduling paused on a fresh profile.
+**Machines** opens a separate window. Pair a machine or join a server, browse its projects, and attach to or start a remote session. In **Machines → Servers**, you can set up or recover a server, sign in, approve a computer and manage access, policies, budgets and activity. Available actions depend on your permissions.
 
-In a local project, choose **Artifacts** to create or open an artifact, edit source files, manage slides or work with SVG shapes and design tokens. Native previews of web content are static approximations. Use the browser preview for interactive pages. Folders outside the project are read-only.
+**Automations** lets you edit triggers and schedules, review a project automation, try it with an event and inspect activity. The developer instance starts with scheduling paused on a fresh profile.
+
+In a local project, choose **Artifacts** to create or open an artifact, edit source files, manage slides or work with SVG shapes and design tokens. Drag or resize supported SVG shapes in the preview. In a deck, reorder slides, edit speaker notes and choose **Present** for an audience view without notes. The native preview simplifies web content. Save changes and use **Open here** for interactive web pages or **Open in browser** for your system browser. Folders outside the project are read-only.
 
 ### Desktop MCP server
 
@@ -52,7 +62,7 @@ The native window leaves its MCP server off by default. Choose **Workspace → S
 
 The two desktop implementations share the profile lock. Close one before opening the other, or start a separate profile with `alta --avalonia --profile <folder>`. Save edits and any draft text you want to keep before closing. A link passed to `alta --avalonia` can prepare a draft. Review it before sending.
 
-Start `alta` without the flag for the standard desktop, including its embedded browser, plugin canvases, dictation, advanced artifact editors, server administration and saved window layouts. The comparison below describes that desktop.
+Start `alta` without the flag for the standard desktop, including JavaScript plugin interfaces, agent-operated browser sessions and the full web artifact editors. The comparison below describes that desktop.
 
 ## Compare the two apps
 

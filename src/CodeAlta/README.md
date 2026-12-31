@@ -86,6 +86,11 @@ MCP server on an available loopback port. The native control tools work from fre
 the active workspace. They exclude password inputs and approval actions. See [the user guide](../../site/docs/desktop-and-tui.md#native-avalonia-window)
 for the supported workflows and how to switch back.
 
+The browser and **Open here** in Artifacts need an installed Chromium-based browser. Only these
+views start a browser process. They use a temporary profile. The rest of the window works without it.
+Dictation uses the system input device and the existing local speech worker. On Linux, provide
+a default ALSA input. On macOS, use the app bundle with the microphone usage description.
+
 The native tests use the desktop styles and Skia through Avalonia.Headless. After the solution build,
 run them from `src` with `dotnet test CodeAlta.Desktop.Tests -c Release --no-build --filter FullyQualifiedName~Native`.
 

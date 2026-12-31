@@ -17,7 +17,8 @@ Its agent harness holds its own against the vendors' own agents: on hard tasks o
 Run `dotnet run --project src/CodeAlta -c Release -- --avalonia .` with the .NET 11 SDK and Node.js 24.
 The [native window](site/docs/desktop-and-tui.md#native-avalonia-window) shares CodeAlta’s providers, projects and sessions.
 Use **Machines** for remote sessions, **Automations** for scheduled work and **Artifacts** inside a project.
-The tab menu opens split panes and secondary windows. **Workspace** includes reviews, workflows, extensions and the optional MCP server.
+Name and color split workspaces, dictate drafts and reopen session tabs on the next launch.
+**Workspace** includes the private browser, statistics, plugin canvases, reviews, workflows and the optional MCP server.
 Omit `--avalonia` for the standard desktop. See [build instructions](src/CodeAlta/README.md#native-avalonia-desktop)
 for a native-only build without Node.js.
 

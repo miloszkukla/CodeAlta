@@ -42,6 +42,23 @@ and workflows through `DesktopWorkServices` and resolve external links with
 the current snapshot of the active window and expire on the next snapshot. A modal dialog
 blocks workspace input. The original shell retains its own web tools and startup preferences.
 
+The main window snapshots pane orientation, split ratio, normal window bounds, maximization,
+captions, colors, active tabs and catalog references in `avalonia-layout.json` in the instance state
+root. `NativeLayout` bounds the restore to 16 windows and 64 tabs per pane. A stale reference
+cannot reopen an archived session. A draft restores its project and space, without the prompt,
+model override or attachments. Terminals and browser pages never restart from this file.
+
+The user-operated browser owns a short-lived Chromium connection per window. It displays the
+browser viewport in an Avalonia control and forwards input. The request gate checks navigations,
+frames and loopback requests against the desktop and debugging ports. This profile has no
+session tools. Plugin HTML takes a separate path. `NativeCanvases` watches the shared canvas
+broker, and `CanvasFragment` maps bounded markup and named fields to native controls.
+Only declared actions go back through `CanvasesService`. Plugin scripts do not run in this viewer.
+
+`NativeSpeech` shares a runtime with local search by meaning. The speech window owns the
+recording, and only its explicit insert action changes a draft. The statistics dashboard reads
+the active plugin's query service and uses its history choices and indexing progress.
+
 ## The host process
 
 `alta` is a windowed .NET executable on NeoAstra (sources in `../NeoAstra/` beside the repository), which gives it the native application
