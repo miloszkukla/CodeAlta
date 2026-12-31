@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.Storage;
@@ -22,12 +24,48 @@ internal sealed class PluginPageFile
     private long _windowStart;
     private IReadOnlyList<ProfileDocument?> _window = [];
 
-    internal static string HeadPath(string databasePath) => Path.Combine(databasePath, "plugin-sql", "head.json");
+    // Source plugin keys can contain path separators, punctuation and case-sensitive type names.
+    // Hash the full owner, independently of the shorter prefix used in SQL identifiers.
+    internal static string Root(string databasePath, string owner)
+        => Path.Combine(databasePath, "plugin-sql", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(owner))));
 
-    internal PluginPageFile(IProfileDocuments store, string databasePath)
+    internal static string HeadPath(string root) => Path.Combine(root, "head.json");
+
+    internal static bool HasSharedDatabase(IProfileDocuments store, string databasePath)
+    {
+        var root = Path.Combine(databasePath, "plugin-sql");
+        if (store.Stat(HeadPath(root)) is not null) return true;
+        if (store.Stat(Path.Combine(root, "pages", "0000000000.json")) is not null)
+            throw new InvalidDataException("A shared plugin SQL page exists without its header.");
+        return false;
+    }
+
+    // ListTablesAsync receives only the table prefix. Publish its owner alongside the migration.
+    private static string OwnerPath(string databasePath, string prefix)
+    {
+        if (prefix.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) throw new ArgumentException("Invalid plugin prefix.", nameof(prefix));
+        return Path.Combine(databasePath, "plugin-sql", "owners", prefix.ToLowerInvariant() + ".json");
+    }
+
+    internal static string? FindOwner(IProfileDocuments store, string databasePath, string prefix, List<ProfileChange>? deletes = null)
+    {
+        var item = store.Get(OwnerPath(databasePath, prefix));
+        if (item is null) return null;
+        var entry = JsonSerializer.Deserialize(item.Content, PluginSqlJson.Default.PluginSqlOwner);
+        if (entry?.Owner?.StartsWith("plugin:", StringComparison.Ordinal) != true)
+            throw new InvalidDataException("Invalid plugin SQL owner.");
+        deletes?.Add(new(item.Path, null, item.Version));
+        return entry.Owner;
+    }
+
+    internal static ProfileChange RegisterOwner(string databasePath, string prefix, string owner)
+        => new(OwnerPath(databasePath, prefix),
+            JsonSerializer.SerializeToUtf8Bytes(new PluginSqlOwner(owner), PluginSqlJson.Default.PluginSqlOwner), "", Json: true);
+
+    internal PluginPageFile(IProfileDocuments store, string root)
     {
         _store = store;
-        _root = databasePath;
+        _root = root;
         var item = store.Get(HeadPath(_root));
         if (item is null && store.Stat(PagePath(0)) is not null)
         {
@@ -50,7 +88,7 @@ internal sealed class PluginPageFile
     internal void ThrowIfFailed() => _failure?.Throw();
 
     private string PagePath(long index)
-        => Path.Combine(_root, "plugin-sql", "pages", index.ToString("D10", CultureInfo.InvariantCulture) + ".json");
+        => Path.Combine(_root, "pages", index.ToString("D10", CultureInfo.InvariantCulture) + ".json");
 
     // SQLite probes page zero several times when opening a connection. After two contiguous
     // data reads, fetch at most 128 KiB per round trip. Validate each page only when consumed.
@@ -129,10 +167,10 @@ internal sealed class PluginPageFile
         Length = length;
     }
 
-    internal void Commit(IReadOnlyList<ProfileChange>? pluginDeletes = null)
+    internal void Commit(IReadOnlyList<ProfileChange>? pluginChanges = null)
     {
         ThrowIfFailed();
-        if (_dirty.Count == 0 && Length == _head.Length && pluginDeletes is not { Count: > 0 }) return;
+        if (_dirty.Count == 0 && Length == _head.Length && pluginChanges is not { Count: > 0 }) return;
         if (Length <= 0 || Length % PageSize != 0) throw new InvalidDataException("Incomplete plugin database write.");
         var next = new PluginSqlHead(checked(_head.Revision + 1), Length);
         var changes = new List<ProfileChange>(_dirty.Count + 1)
@@ -147,14 +185,16 @@ internal sealed class PluginPageFile
         }
         for (var index = Length / PageSize; index < _head.Length / PageSize; index++)
             changes.Add(new(PagePath(index), null));
-        if (pluginDeletes is not null) changes.AddRange(pluginDeletes);
+        if (pluginChanges is not null) changes.AddRange(pluginChanges);
         _store.Commit(changes);
     }
 }
 
+internal sealed record PluginSqlOwner(string Owner);
 internal sealed record PluginSqlHead(long Revision, long Length);
 internal sealed record PluginSqlPage(long Revision, byte[] Bytes);
 
+[JsonSerializable(typeof(PluginSqlOwner))]
 [JsonSerializable(typeof(PluginSqlHead))]
 [JsonSerializable(typeof(PluginSqlPage))]
 internal sealed partial class PluginSqlJson : JsonSerializerContext;

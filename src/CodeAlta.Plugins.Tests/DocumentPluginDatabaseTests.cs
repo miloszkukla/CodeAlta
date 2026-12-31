@@ -55,6 +55,7 @@ public sealed class DocumentPluginDatabaseTests
         });
 
         CollectionAssert.AreEqual(payload, result);
+        CollectionAssert.AreEqual(new[] { table }, (await application.Database.ListTablesAsync(reopened.TablePrefix)).ToArray());
         Assert.IsFalse(File.Exists(application.Database.DatabasePath));
         Assert.IsEmpty(Directory.GetFiles(application.Directory, "*.sqlite3*"));
     }
@@ -93,7 +94,7 @@ public sealed class DocumentPluginDatabaseTests
     }
 
     [TestMethod]
-    public async Task SharedDatabase_EnforcesMigrationPrefixesAndDropsOnlyTheSelectedPlugin()
+    public async Task SeparateDatabases_EnforceMigrationPrefixesAndDropOnlyTheSelectedPlugin()
     {
         using var temp = new TestTempDirectory();
         await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
@@ -106,19 +107,58 @@ public sealed class DocumentPluginDatabaseTests
             CREATE VIEW other_ids AS SELECT id FROM other_rows;
             """, token));
 
-        foreach (var sql in new[] { "DROP TABLE sample_counter;", "CREATE INDEX other_index ON sample_counter(n);", "CREATE TABLE loose (id INTEGER);" })
-        {
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-                await other.MigrateAsync(2, (connection, _, _, token) => ExecuteAsync(connection, sql, token)), sql);
-        }
+        await Assert.ThrowsExactlyAsync<SqliteException>(async () => await ReadCounterAsync(other));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await other.MigrateAsync(2, (connection, _, _, token) => ExecuteAsync(connection, "CREATE TABLE loose (id INTEGER);", token)));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await database.DropTablesAsync("plugin:sample", other.TablePrefix));
 
         Assert.AreEqual(1, await database.GetVersionAsync("plugin:other"));
         CollectionAssert.AreEqual(new[] { "other_rows" }, (await database.ListTablesAsync(other.TablePrefix)).ToArray());
         CollectionAssert.AreEqual(new[] { "other_rows" }, (await database.DropTablesAsync("plugin:other", other.TablePrefix)).ToArray());
         Assert.IsEmpty(await database.ListTablesAsync(other.TablePrefix));
         Assert.AreEqual(0, await database.GetVersionAsync("plugin:other"));
+        Assert.IsNull(database.Documents!.Get(Path.Combine(database.DatabasePath, "plugin-sql", "owners", "other_.json")));
+        await other.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, "CREATE TABLE other_new (id INTEGER);", token));
+        CollectionAssert.AreEqual(new[] { "other_new" }, (await database.ListTablesAsync(other.TablePrefix)).ToArray());
         Assert.AreEqual(1, await database.GetVersionAsync("plugin:sample"));
         Assert.AreEqual(1L, await ReadCounterAsync(sample));
+    }
+
+    [TestMethod]
+    public async Task SharedDatabaseFromEarlierBuild_RemainsReadableAndEnforcesMigrationPrefixes()
+    {
+        using var temp = new TestTempDirectory();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        var database = application.Database;
+        var sample = await CreateCounterAsync(database);
+        await sample.WriteAsync((connection, token) => ExecuteAsync(connection, "UPDATE sample_counter SET n = 23;", token));
+        var documents = database.Documents!;
+        var root = Path.Combine(database.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar;
+        // Recreate the old layout, with head.json and pages/ directly below plugin-sql/.
+        var changes = new List<ProfileChange>();
+        foreach (var item in documents.List(root))
+        {
+            changes.Add(new(item.Path, null, item.Version));
+            var relative = item.Path[root.Length..];
+            if (!relative.StartsWith("owners" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                changes.Add(new(root + relative[(relative.IndexOf(Path.DirectorySeparatorChar) + 1)..], item.Content, "", Json: true));
+        }
+        documents.Commit(changes);
+
+        using var registration = ProfileDocuments.Register(application.Directory, documents);
+        await using var reopened = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = database.DatabasePath });
+        var existing = await CreateCounterAsync(reopened);
+        Assert.AreEqual(23L, await ReadCounterAsync(existing));
+        CollectionAssert.AreEqual(new[] { "sample_counter" }, (await reopened.ListTablesAsync(existing.TablePrefix)).ToArray());
+        var other = new PluginDatabase(reopened, "builtin:other");
+        foreach (var sql in new[] { "DROP TABLE sample_counter;", "CREATE INDEX other_index ON sample_counter(n);" })
+        {
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+                await other.MigrateAsync(1, (connection, _, _, token) => ExecuteAsync(connection, sql, token)), sql);
+        }
+        Assert.AreEqual(23L, await ReadCounterAsync(existing));
+        Assert.AreEqual(0, await reopened.GetVersionAsync(other.Owner));
     }
 
     [TestMethod]
@@ -158,7 +198,8 @@ public sealed class DocumentPluginDatabaseTests
         var database = application.Database;
         var plugin = await CreateCounterAsync(database);
         var documents = database.Documents!;
-        var head = documents.Get(Path.Combine(database.DatabasePath, "plugin-sql", "head.json"))!;
+        var head = documents.List(Path.Combine(database.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar)
+            .Single(doc => Path.GetFileName(doc.Path) == "head.json");
         documents.Commit([new(head.Path, null, head.Version)]);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await CreateCounterAsync(database));
         Assert.IsNull(documents.Get(head.Path));

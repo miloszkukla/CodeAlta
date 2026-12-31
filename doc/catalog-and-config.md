@@ -68,8 +68,17 @@ The installer checks the release digest again before using a restored package.
 ### SQL plugin compatibility
 
 A logical path containing `.sqlite3` can be a namespace for documents. Only local database providers
-use a physical SQLite file. With document storage, plugins that execute SQL share a separate logical
-database under `data/alta.sqlite3/plugin-sql/`. The host registers a private SQLite virtual file system
+use a physical SQLite file. In new document profiles each SQL plugin gets a separate logical
+database under `data/alta.sqlite3/plugin-sql/<owner hash>/`. The ID uses the full plugin owner so a
+write to one plugin never advances another plugin's header. A prefix lookup in `owners/` allows
+the uninstaller to list tables. It is created and removed atomically with the schema. SQL joins and
+transactions across plugins are unavailable in this layout.
+
+Existing document profiles with a shared `plugin-sql/head.json` retain the shared database, including
+its original conflict behavior. There is no automatic conversion. Upgrade all hosts of a profile
+together. An older host cannot read the partitioned layout.
+
+The host registers a private SQLite virtual file system
 (VFS) for this purpose. Each callback uses a fresh unpooled connection. The VFS loads individual
 16 KiB pages by ID on demand. Temporary tables and the rollback journal are volatile. A successful
 write commits its dirty pages, any truncation and the versioned head in one conditional batch.
