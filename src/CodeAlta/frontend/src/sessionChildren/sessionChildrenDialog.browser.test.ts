@@ -114,6 +114,7 @@ test("the child sessions of a session show their tree across projects, chats and
     await evaluate(`${deleteButton}.click()`);
     assert.equal(await wait(`${confirm}?.textContent.includes('Checking which sessions still work in them')`), true);
     assert.equal(await evaluate(`${confirm}.querySelector('input[type=checkbox]').disabled`), true, "Nothing is offered while the host checks.");
+    await evaluate("childrenFixture.finishWorktreeCheck()");
     assert.equal(await wait(`${confirm}.textContent.includes('Other sessions work in this worktree: it stays.')`), true);
     assert.equal(await evaluate(`${confirm}.querySelector('input[type=checkbox]')`), null);
     await evaluate(`[...${confirm}.querySelectorAll('button')].find(button=>button.textContent==='Cancel').click()`);
