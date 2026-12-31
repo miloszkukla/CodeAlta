@@ -61,7 +61,7 @@ internal static class AgentUsageFactory
                 continue;
             }
 
-            if (@event is AgentSessionUpdateEvent { Usage: { } updateUsage })
+            if (@event is AgentSessionUpdateEvent { Usage: { IsStandalonePrediction: false } updateUsage })
             {
                 usage = MergeUsage(usage, updateUsage);
             }

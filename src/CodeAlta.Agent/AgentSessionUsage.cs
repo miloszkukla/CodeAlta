@@ -31,6 +31,10 @@ public sealed record AgentSessionUsage(
     DateTimeOffset? PromptCacheExpiresAt = null,
     DateTimeOffset? SignInExpiresAt = null)
 {
+    /// <summary>Gets whether this usage counts only towards billing, outside the session's active context.</summary>
+    [JsonIgnore]
+    public bool IsStandalonePrediction => LastOperation?.Initiator == AgentPredictionResult.Initiator;
+
     /// <summary>
     /// Gets the current number of tokens in the active input context when known.
     /// </summary>

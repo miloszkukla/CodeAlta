@@ -133,7 +133,7 @@ public sealed record SessionOutcome(
             firstUser?.Timestamp ?? events.FirstOrDefault()?.Timestamp,
             finalAssistant?.Timestamp ?? events.LastOrDefault()?.Timestamp,
             TotalUsage(usageUpdates),
-            usageUpdates.LastOrDefault()?.Usage,
+            usageUpdates.LastOrDefault(static update => update.Usage is { IsStandalonePrediction: false })?.Usage,
             events.Count,
             events.Select(static item => item.RunId?.Value).Where(static runId => !string.IsNullOrWhiteSpace(runId)).Distinct(StringComparer.Ordinal).Count(),
             events.OfType<AgentContentCompletedEvent>().Count(static content => content.Kind == AgentContentKind.User),

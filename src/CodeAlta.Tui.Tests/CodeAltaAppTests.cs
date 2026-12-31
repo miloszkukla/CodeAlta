@@ -2868,6 +2868,8 @@ public sealed class CodeAltaAppTests
         [
             new AgentSessionUpdateEvent(ModelProviderIds.OpenAIResponses, "session-1", timestamp, null, AgentSessionUpdateKind.UsageUpdated, "Compaction summary usage updated.", Usage: Usage(summary, 0)),
             new AgentSessionUpdateEvent(ModelProviderIds.OpenAIResponses, "session-1", timestamp.AddSeconds(1), null, AgentSessionUpdateKind.UsageUpdated, "Usage updated.", Usage: Usage(next, 1)),
+            new AgentSessionUpdateEvent(ModelProviderIds.OpenAIResponses, "session-1", timestamp.AddSeconds(2), null, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: Usage(new AgentOperationUsageSnapshot("other", 100, 8, Initiator: "prompt-prediction"), 2)),
         ];
         Assert.AreEqual(next, CodeAlta.Agent.Runtime.AgentUsageFactory.RecoverUsageFromHistory(history)!.LastOperation);
         Assert.AreEqual(next, SessionHistoryCoordinator.RecoverUsageFromHistory(history)!.LastOperation);

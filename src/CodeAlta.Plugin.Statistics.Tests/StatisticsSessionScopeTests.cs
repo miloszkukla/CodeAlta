@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Plugin.Statistics.Query;
 using CodeAlta.Plugins;
@@ -106,6 +107,40 @@ public sealed class StatisticsSessionScopeTests
 
     // ---- the card of a turn ----
 
+    private static PluginSessionEventProjectionContext CardContext(IReadOnlyList<AgentEvent> events) => new()
+    {
+        Handle = new PluginContributionHandle { PluginRuntimeKey = "builtin:statistics", PluginTypeName = typeof(StatisticsPlugin).FullName!, Point = PluginPoint.SessionEventProjection, RuntimeContributionKey = "statistics", NaturalName = "statistics" },
+        SessionId = "card-session",
+        Events = events,
+        IsReplay = true,
+        IsCompleteBatch = true,
+    };
+
+    [TestMethod]
+    public async Task PromptPrediction_AfterIdleLeavesTheLatestTurnCardUnchanged()
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        var projection = new StatisticsPlugin().GetSessionEventProjections().Single();
+        AgentEvent[] events =
+        [
+            new AgentContentCompletedEvent(new("codex"), "card-session", start, new("run-1"), AgentContentKind.User, "prompt", null, "do it"),
+            // Providers can report ordinary usage without a run id too. That still belongs to this turn.
+            new AgentSessionUpdateEvent(new("codex"), "card-session", start.AddSeconds(1), null, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(OutputTokens: 42, Cost: 1))),
+            new AgentSessionUpdateEvent(new("codex"), "card-session", start.AddSeconds(2), new("run-1"), AgentSessionUpdateKind.Idle, null),
+        ];
+        var prediction = new AgentSessionUpdateEvent(new("codex"), "card-session", start.AddSeconds(3), null, AgentSessionUpdateKind.UsageUpdated, null,
+            Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(OutputTokens: 5, Cost: .25, Initiator: "prompt-prediction")));
+
+        var before = (await projection.ProjectAsync(CardContext(events), CancellationToken.None)).Single();
+        var after = (await projection.ProjectAsync(CardContext([.. events, prediction]), CancellationToken.None)).Single();
+        var payload = JsonSerializer.SerializeToElement(after.Payload);
+        Assert.AreEqual(1, payload.GetProperty("ReportedOperationCount").GetInt32());
+        Assert.AreEqual(42L, payload.GetProperty("ReportedOutputTokens").GetInt64());
+        Assert.AreEqual(1d, payload.GetProperty("ReportedCosts")[0].GetProperty("Amount").GetDouble());
+        Assert.AreSame(before, after, "A background request must not invalidate the foreground card.");
+    }
+
     [TestMethod]
     public void TheDetailsOfACard_KeepTheirMarkdown_AndEndWithTheButtonOfTheSession()
     {
@@ -138,16 +173,7 @@ public sealed class StatisticsSessionScopeTests
         var plugin = new StatisticsPlugin();
         var projection = plugin.GetSessionEventProjections().Single();
 
-        var cards = await projection.ProjectAsync(
-            new PluginSessionEventProjectionContext
-            {
-                Handle = new PluginContributionHandle { PluginRuntimeKey = "builtin:statistics", PluginTypeName = typeof(StatisticsPlugin).FullName!, Point = PluginPoint.SessionEventProjection, RuntimeContributionKey = "statistics", NaturalName = "statistics" },
-                SessionId = "card-session",
-                Events = events,
-                IsReplay = true,
-                IsCompleteBatch = true,
-            },
-            CancellationToken.None);
+        var cards = await projection.ProjectAsync(CardContext(events), CancellationToken.None);
 
         var card = cards.Single();
         Assert.IsNull(card.Html, "the row of the card stays its summary");

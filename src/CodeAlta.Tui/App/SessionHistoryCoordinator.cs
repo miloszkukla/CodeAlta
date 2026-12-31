@@ -150,7 +150,7 @@ internal sealed class SessionHistoryCoordinator
         AgentSessionUsage? usage = null;
         foreach (var @event in history)
         {
-            if (@event is AgentSessionUpdateEvent { Usage: { } updateUsage })
+            if (@event is AgentSessionUpdateEvent { Usage: { IsStandalonePrediction: false } updateUsage })
             {
                 usage = SessionUsageAggregator.Merge(usage, updateUsage);
             }

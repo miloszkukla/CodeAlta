@@ -283,6 +283,12 @@ public sealed partial class StatisticsPlugin : PluginBase
     private static string ToolBucketName(AgentActivityKind kind, string? name)
         => Facts.StatisticsToolBuckets.Bucket(kind, name);
 
+    // Prediction usage belongs to the session totals. It can arrive after another turn, so exclude it
+    // before assigning runless updates to a turn or computing the card's cache key.
+    private static IEnumerable<AgentEvent> ForegroundEvents(IEnumerable<AgentEvent> events)
+        => events.Where(static item => item is not AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.UsageUpdated, Usage.IsStandalonePrediction: true })
+            .OrderBy(static item => item.Timestamp);
+
     private sealed class TurnStatisticsBuilder
     {
         private readonly Dictionary<string, TurnBuilder> _turns = new(StringComparer.Ordinal);
@@ -294,7 +300,7 @@ public sealed partial class StatisticsPlugin : PluginBase
         {
             ArgumentNullException.ThrowIfNull(events);
             var builder = new TurnStatisticsBuilder();
-            foreach (var @event in events.OrderBy(static item => item.Timestamp))
+            foreach (var @event in ForegroundEvents(events))
             {
                 builder.Add(@event);
             }
@@ -312,7 +318,7 @@ public sealed partial class StatisticsPlugin : PluginBase
             ArgumentNullException.ThrowIfNull(events);
 
             var turn = new TurnBuilder(key, sessionId, runId);
-            foreach (var @event in events.OrderBy(static item => item.Timestamp))
+            foreach (var @event in ForegroundEvents(events))
             {
                 turn.Add(@event);
             }
@@ -377,7 +383,7 @@ public sealed partial class StatisticsPlugin : PluginBase
         {
             ArgumentNullException.ThrowIfNull(events);
             var builder = new PendingTurnBuilder();
-            foreach (var @event in events.OrderBy(static item => item.Timestamp))
+            foreach (var @event in ForegroundEvents(events))
             {
                 builder.Add(@event);
             }
