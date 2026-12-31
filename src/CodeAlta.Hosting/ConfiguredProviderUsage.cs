@@ -1,6 +1,7 @@
 using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Claude;
+using CodeAlta.Agent.Codex;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.OpenAI.Codex;
 using CodeAlta.Catalog;
@@ -64,14 +65,19 @@ public static class ConfiguredProviderUsage
             return null;
         }
 
+        if (provider.Values.TryGetValue("native_mode", out var native) && native is not bool) return null;
+        var nativeMode = native is true;
+        var home = Value("codex_home");
+        if (nativeMode && (provider.Values.TryGetValue("codex_home", out var rawHome) && rawHome is not string ||
+            home is not null && !CodexAppServerHome.IsNativeProfilePath(home))) return null;
         return new CodeAltaProviderDocument
         {
             ProviderKey = provider.ProviderKey,
             ProviderType = provider.ProviderType,
             Enabled = provider.Values.TryGetValue("enabled", out var enabled) && enabled is bool flag ? flag : null,
             Command = Value("command"),
-            CodexHome = Value("codex_home") ?? (provider.Values.TryGetValue("native_mode", out var native) && native is true
-                ? CodexAppServerHome.NativeDefault : null),
+            NativeCodex = nativeMode,
+            CodexHome = home ?? (nativeMode ? CodexAppServerHome.NativeDefault : null),
         };
     }
 
@@ -177,10 +183,17 @@ public static class ConfiguredProviderUsage
                 // The app-server of the provider, in its own CODEX_HOME: the pinned one CodeAlta downloaded, else the
                 // command its settings name. Its sign-in is the one of that home, so any account of it is shown.
                 var command = ResolveCodexCliCommand(definition, stateRootPath, codexInstaller);
-                return new(command is null
-                    ? AgentSubscriptionUsageReading.NoTool
-                    : await readCodex(null, CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey), cancellationToken, command)
-                        .ConfigureAwait(false));
+                if (command is null) return new(AgentSubscriptionUsageReading.NoTool);
+                var home = CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey);
+                if (definition.NativeCodex)
+                {
+                    // A native profile owns its account. Keep every bucket and fractional credit balance.
+                    return new(await CodexNativeAccountUsage.ReadAsync(new()
+                    {
+                        ProviderKey = definition.ProviderKey, Command = command, CodexHome = home,
+                    }, cancellationToken).ConfigureAwait(false));
+                }
+                return new(await readCodex(null, home, cancellationToken, command).ConfigureAwait(false));
             case "copilot":
             case "copilot-sdk":
                 var domain = CopilotDirectAuthUtilities.NormalizeGitHubHost(definition.GitHubEnterpriseUrl);
@@ -261,7 +274,7 @@ public static class ConfiguredProviderUsage
             cliProviders.FirstOrDefault(item => string.Equals(item.ProviderKey, linkedKey, StringComparison.OrdinalIgnoreCase)) is { } linked)
         {
             var linkedCommand = Text(linked.Command) is { } named
-                ? CodexAppServerCommand.FromUserCommand(named)?.FileName
+                ? CodexAppServerCommand.FromUserCommand(named, linked.NativeCodex)?.FileName
                 : await ResolveDirectCodexCommandAsync(
                     stateRootPath,
                     codexInstaller,
@@ -307,7 +320,7 @@ public static class ConfiguredProviderUsage
         foreach (var cli in ordered)
         {
             var cliCommand = Text(cli.Command) is { } named
-                ? CodexAppServerCommand.FromUserCommand(named)?.FileName
+                ? CodexAppServerCommand.FromUserCommand(named, cli.NativeCodex)?.FileName
                 : sharedCommand;
             if (cliCommand is null)
             {
@@ -490,7 +503,7 @@ public static class ConfiguredProviderUsage
     {
         if (Text(definition.Command) is { } named)
         {
-            return CodexAppServerCommand.FromUserCommand(named)?.FileName;
+            return CodexAppServerCommand.FromUserCommand(named, definition.NativeCodex)?.FileName;
         }
 
         if (codexInstaller is not null)

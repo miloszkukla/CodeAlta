@@ -54,6 +54,56 @@ public sealed class ProviderUsageRpcTests
     }
 
     [TestMethod]
+    [DataRow("codex-app-server", "codex_home = \"relative/profile\"")]
+    [DataRow("codex-app-server", "permission_mode = \"plan\"")]
+    [DataRow("codex-cli", "native_mode = true\nmodels_include_regex = \"[\"")]
+    [DataRow("codex-cli", "native_mode = \"true\"")]
+    public async Task RejectedCodexSettingsCannotBeProbedDirectlyOrAsACompanion(string type, string invalid)
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-provider-usage-");
+        try
+        {
+            var options = new CatalogOptions { GlobalRoot = root.FullName };
+            File.WriteAllText(options.ConfigPath, $$"""
+                [providers.paired]
+                type = "codex"
+                codex_cli_provider = "codex"
+                [providers.automatic]
+                type = "codex"
+                [providers.codex]
+                type = "{{type}}"
+                command = "missing-test-codex"
+                {{invalid}}
+                [providers.valid]
+                type = "codex-app-server"
+                command = "missing-test-codex"
+                codex_home = "~/work-profile"
+                """);
+            var store = new CodeAltaConfigStore(options);
+            await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+            var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+            var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+            types.Attach(() => plugin.GetModelProviders().ToArray());
+            using var service = new ProviderUsageService(store, root.FullName, Epoch) { PluginProviderTypes = types };
+
+            Assert.AreEqual("config_invalid", (await service.ReadUsageAsync("codex")).Status);
+            Assert.AreEqual("config_invalid", (await service.ReadUsageAsync("paired")).Status);
+            var automatic = ProviderUsageService.LoadDefinitions(store, types, "automatic");
+            var companion = automatic.Single(static provider => provider.ProviderType == "codex-cli");
+            Assert.AreEqual("valid", companion.ProviderKey);
+            Assert.IsTrue(companion.NativeCodex);
+            Assert.AreEqual("tool_missing", (await service.ReadUsageAsync("valid")).Status);
+            types.Attach(static () => []);
+            Assert.AreEqual("config_invalid", (await service.ReadUsageAsync("valid")).Status);
+            await plugin.OnDeactivatingAsync();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task APluginReadDoesNotReuseUsageOfAPreviousProviderType()
     {
         var provider = new CodeAltaProviderDocument { ProviderKey = "work", ProviderType = "codex" };
@@ -165,6 +215,19 @@ public sealed class ProviderUsageRpcTests
         Assert.AreEqual("config_invalid", (await service.ReadAsync(new(Epoch, "codex", false), default)).Status);
         fake.Load = static () => throw new IOException("C:\\secret\\path");
         Assert.AreEqual("read_failed", (await service.ReadAsync(new(Epoch, "codex", false), default)).Status);
+    }
+
+    [TestMethod]
+    public void NativeCodexCreditBuckets_KeepFractionalBalances()
+    {
+        var reading = new AgentSubscriptionUsageReading(AgentSubscriptionUsageReading.Ok, new("pro",
+        [
+            new("coding:credits", "Coding", Unit: "credits", Remaining: 10.75),
+            new("review:credits", "Review", Unit: "credits", Remaining: 20.25),
+        ], Start));
+        var response = ProviderUsageService.Project("work", reading);
+        Assert.AreEqual(10.75m, response.Limits.Single(limit => limit.Id == "coding:credits").Remaining);
+        Assert.AreEqual(20.25m, response.Limits.Single(limit => limit.Id == "review:credits").Remaining);
     }
 
     [TestMethod]
@@ -363,7 +426,7 @@ public sealed class ProviderUsageRpcTests
         var paired = (string?)null;
         var reads = 0;
         var operations = new ProviderUsageOperations(
-            () => [new() { ProviderKey = "codex", ProviderType = "codex", Enabled = true, CodexCliProvider = paired }],
+            _ => [new() { ProviderKey = "codex", ProviderType = "codex", Enabled = true, CodexCliProvider = paired }],
             static (_, _) => Task.FromResult(AgentSubscriptionUsageReading.ToolNotSignedIn))
         {
             Now = static () => Start,
@@ -409,7 +472,7 @@ public sealed class ProviderUsageRpcTests
         public int Reads { get; private set; }
 
         public ProviderUsageService Service() => new(new ProviderUsageOperations(
-            () => Load(),
+            _ => Load(),
             (definition, token) => { Reads++; return Read(definition, token); }) { Now = () => Now, MayInstallTool = MayInstallTool }, Epoch)
         {
             RegisteredProviders = static () => [new(new("codex"), "Codex"), new(new("copilot"), "Copilot"), new(new("local"), "Local")],

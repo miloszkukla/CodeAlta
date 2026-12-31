@@ -11,6 +11,30 @@ namespace CodeAlta.Hosting.Tests;
 public sealed class ConfiguredProviderUsageTests
 {
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void CodexUsage_PreservesTheProviderModeAndProfile(bool native)
+    {
+        var definition = ConfiguredProviderUsage.DescribePluginProvider(new("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["native_mode"] = native, ["codex_home"] = "~/work-profile",
+        }));
+        Assert.IsNotNull(definition);
+        Assert.AreEqual(native, definition.NativeCodex);
+        Assert.AreEqual("~/work-profile", definition.CodexHome);
+    }
+
+    [TestMethod]
+    public void CodexUsage_RejectsWorkingDirectoryRelativeNativeProfilesOnly()
+    {
+        var values = new Dictionary<string, object?> { ["native_mode"] = true, ["codex_home"] = "profiles/work" };
+        var provider = new CodeAltaExternalProvider("work", "codex-cli", values);
+        Assert.IsNull(ConfiguredProviderUsage.DescribePluginProvider(provider));
+        values["native_mode"] = false;
+        Assert.AreEqual("profiles/work", ConfiguredProviderUsage.DescribePluginProvider(provider)?.CodexHome);
+    }
+
+    [TestMethod]
     public void OnlyTheSubscriptionProviders_HaveAUsageToRead()
     {
         foreach (var type in new[] { "codex", "codex-cli", "copilot", "copilot-sdk", "claude-code", "acp" }) Assert.IsTrue(ConfiguredProviderUsage.Supports(type), type);

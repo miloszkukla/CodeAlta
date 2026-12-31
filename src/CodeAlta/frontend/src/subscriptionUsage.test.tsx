@@ -19,6 +19,16 @@ const never = () => assert.fail("rendering must not act");
 const render = (limits: UsageLimit[], locale: typeof locales[number] = "en") => renderToStaticMarkup(
   createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } }, createElement(UsageLimitList, { limits, now })));
 
+test("native Codex credit balances retain their scope and fractions on screen and in Markdown", () => {
+  const balances = ["Coding", "Review"].map((name, i) => limit({ id: name.toLowerCase() + ":credits", name, unit: "credits",
+    remaining: i ? 20.25 : 10.75, windowMinutes: null, usedPercent: null, resetsAt: null }));
+  assert.deepEqual(limitLabel(balances[0]), { key: "Credits", scope: "Coding" });
+  for (const text of [render(balances), limitsMarkdown(balances, "pro", now).join("\n")]) {
+    assert.match(text, /Coding.*10\.75/);
+    assert.match(text, /Review.*20\.25/);
+  }
+});
+
 test("a limit is named after its window, or after what the provider counts", () => {
   assert.deepEqual(limitLabel(limit()), { key: "5-hour limit", scope: null });
   assert.deepEqual(limitLabel(limit({ windowMinutes: 299 })), { key: "5-hour limit", scope: null });

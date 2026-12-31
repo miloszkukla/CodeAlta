@@ -1330,6 +1330,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var usage = new ProviderUsageService(new CodeAltaConfigStore(state.Catalog), options.CatalogRoot, epoch,
             host.ModelProviderRegistry.SecretIssued, host.ModelProviderRegistry.BoundSecrets)
         {
+            PluginProviderTypes = state.PluginProviderTypes,
             RegisteredProviders = () => host.ModelProviderRegistry.ListProviders(),
         };
         Volatile.Write(ref state.ProviderUsage, usage);

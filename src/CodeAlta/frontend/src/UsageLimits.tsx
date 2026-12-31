@@ -79,14 +79,14 @@ export function UsageLimitList({ limits, now = Date.now() }: { limits: readonly 
     const until = timeLeft(limit.resetsAt, now);
     const moment = until ? resetMoment(limit.resetsAt, now, locale) : null;
     const unit = limit.unit && units[limit.unit] ? t(units[limit.unit]) : limit.unit ?? "";
-    const amount = (value: number) => limitAmount(value, limit.currency, locale);
+    const amount = (value: number) => limitAmount(value, limit.currency, locale, limit.id);
     const counted = limit.used !== null && limit.total !== null
       ? t("{used} of {total} {unit}", { used: amount(limit.used), total: amount(limit.total), unit }).replace(/\s+/g, " ").trim() : null;
     // Money spent without a limit to be a share of: the amount is its figure.
     const spent = limit.used !== null && limit.total === null && limit.currency ? t("{amount} spent", { amount: amount(limit.used) }) : null;
     // A balance has no total to be a share of: what is left is its figure.
     const left = limit.remaining !== null
-      ? t("{count} {unit} left", { count: amount(limit.remaining), unit: limit.id === "credits" ? "" : unit }).replace(/\s+/g, " ").trim() : null;
+      ? t("{count} {unit} left", { count: amount(limit.remaining), unit: key === "Credits" ? "" : unit }).replace(/\s+/g, " ").trim() : null;
     const headline = limit.unlimited ? t("Unlimited") : percent !== null ? t("{percent}% used", { percent }) : spent ?? left;
     return <div key={limit.id} className="subscription-limit" data-intent={limit.unlimited ? "none" : limitIntent(percent)}>
       <div className="subscription-limit-head">

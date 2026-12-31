@@ -44,6 +44,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
     private FrozenSet<string>? _favorites;
 
     internal Func<IReadOnlyList<ModelProviderDescriptor>> RegisteredProviders { get; init; } = static () => [];
+    internal PluginModelProviderTypes? PluginProviderTypes { get; init; }
 
     /// <summary>Receives the main window's saved preferences on connection and when the selection changes.</summary>
     [NeoRpcMethod("reportFavorites")]
@@ -111,10 +112,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         var http = _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         var reader = _reader = new ConfiguredProviderUsageReader(stateRoot);
         _operations = new(
-            // Keep the key even when a plugin provider has no meter (for example, an ACP agent other than Antigravity).
-            () => [.. store.LoadGlobalProviderDefinitions(includeDisabled: true),
-                .. store.LoadGlobalExternalProviders().Select(static provider => ConfiguredProviderUsage.DescribePluginProvider(provider)
-                    ?? new CodeAltaProviderDocument { ProviderKey = provider.ProviderKey })],
+            key => LoadDefinitions(store, PluginProviderTypes, key),
             (definition, cancellationToken) => reader.ReadAsync(definition, http, secretIssued, boundSecrets, cancellationToken))
         {
             ReadWithContext = (definition, definitions, cancellationToken) => reader.ReadWithSourceAsync(definition, definitions, http, secretIssued, boundSecrets, cancellationToken),
@@ -122,6 +120,29 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
             MayInstallToolWithContext = reader.MayInstallTool,
         };
         _epoch = epoch;
+    }
+
+    internal static IReadOnlyList<CodeAltaProviderDocument> LoadDefinitions(CodeAltaConfigStore store, PluginModelProviderTypes? types, string key)
+    {
+        var definitions = store.LoadGlobalProviderDefinitions(includeDisabled: true).ToList();
+        var paired = definitions.FirstOrDefault(provider => provider.ProviderType == "codex" && provider.CodexHome is null &&
+            string.Equals(provider.ProviderKey, key, StringComparison.OrdinalIgnoreCase))?.CodexCliProvider;
+        foreach (var provider in store.LoadGlobalExternalProviders())
+        {
+            // A usage read can start a CLI even when registration rejected the section. Never
+            // probe it automatically, or switch accounts when the user explicitly selected it.
+            if (provider.ProviderType == "codex-cli" && types?.HasValidatedSettings(provider) != true)
+            {
+                if (string.Equals(provider.ProviderKey, key, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(provider.ProviderKey, paired, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Invalid Codex CLI provider '{provider.ProviderKey}'.");
+                continue;
+            }
+
+            // Keep the key even when a plugin provider has no meter (for example, an ACP agent other than Antigravity).
+            definitions.Add(ConfiguredProviderUsage.DescribePluginProvider(provider) ?? new CodeAltaProviderDocument { ProviderKey = provider.ProviderKey });
+        }
+        return definitions;
     }
 
     /// <summary>Reads the usage of the subscription of one configured provider.</summary>
@@ -132,7 +153,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         if (definition is null) return Empty(code, key, supported: false);
         if (!ConfiguredProviderUsage.Supports(definition.ProviderType)) return Empty("ok", key, supported: false);
 
-        var configKey = (definition.ProviderType, definition.CodexCliProvider, definition.CodexHome);
+        var configKey = (definition.ProviderType, definition.CodexCliProvider, definition.CodexHome, definition.NativeCodex, definition.Command);
         var entry = _entries.GetOrAdd(key!, static _ => new Entry());
         await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -211,7 +232,8 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
                 return new ProviderUsageLimit(
                     Bound(limit.Id)!, Bound(limit.Name), Number(limit.UsedPercent, 999), limit.ResetsAt,
                     limit.WindowMinutes is > 0 and <= 60L * 24 * 366 and var minutes ? (int)minutes : null,
-                    Amount(limit.Used, currency), Amount(limit.Total, currency), Bound(limit.Unit), limit.Unlimited, Amount(limit.Remaining, currency), currency);
+                    Amount(limit.Used, currency), Amount(limit.Total, currency), Bound(limit.Unit), limit.Unlimited,
+                    Amount(limit.Remaining, currency, limit.Unit == "credits" && limit.Id.EndsWith(":credits", StringComparison.Ordinal)), currency);
             })
             .ToArray();
         return limits.Length == 0
@@ -228,7 +250,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
             return ("invalid", null, null, []);
         try
         {
-            var definitions = _operations.LoadDefinitions();
+            var definitions = _operations.LoadDefinitions(key);
             var definition = definitions.FirstOrDefault(value => string.Equals(value.ProviderKey, key, StringComparison.OrdinalIgnoreCase));
             return definition is null ? ("unknown_provider", key, null, definitions) : ("ok", key, definition, definitions);
         }
@@ -257,13 +279,13 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
     private static string? Bound(string? value)
         => string.IsNullOrWhiteSpace(value) || value.Length > MaximumTextLength || value.Any(char.IsControl) ? null : value.Trim();
 
-    // Whole numbers cross to the page: a percentage and a count of requests or credits need no fraction.
+    // A percentage crosses to the page as a whole number.
     private static int? Number(double? value, int maximum)
         => value is { } number && double.IsFinite(number) && number >= 0 ? (int)Math.Min(Math.Round(number), maximum) : null;
 
-    // An amount of money keeps the fraction of its currency; a count is a whole number.
+    // Native Codex reports a fractional balance for each bucket. Counts stay whole numbers.
     // Parse from invariant text so .NET 11's full-precision double-to-decimal conversion preserves midpoint rounding and clean decimals.
-    private static decimal? Amount(double? value, string? currency)
+    private static decimal? Amount(double? value, string? currency, bool fractionalCredits = false)
     {
         if (value is not { } number || !double.IsFinite(number) || number < 0)
             return null;
@@ -271,6 +293,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         var exact = decimal.TryParse(clamped.ToString(CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
             ? parsed
             : (decimal)clamped;
+        if (fractionalCredits) return exact;
         return currency is null ? Math.Round(exact, 0) : Math.Round(exact, 3) / 1.000m;
     }
 
@@ -283,7 +306,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public ProviderUsageResponse? Response { get; set; }
         public DateTimeOffset At { get; set; }
-        public (string? ProviderType, string? CodexCliProvider, string? CodexHome) ConfigKey { get; set; }
+        public (string? ProviderType, string? CodexCliProvider, string? CodexHome, bool NativeCodex, string? Command) ConfigKey { get; set; }
     }
 }
 
@@ -291,7 +314,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
 /// <param name="LoadDefinitions">Loads the type-completed provider definitions, including disabled ones.</param>
 /// <param name="Read">Asks the provider of a definition for the usage of its subscription.</param>
 internal sealed record ProviderUsageOperations(
-    Func<IReadOnlyList<CodeAltaProviderDocument>> LoadDefinitions,
+    Func<string, IReadOnlyList<CodeAltaProviderDocument>> LoadDefinitions,
     Func<CodeAltaProviderDocument, CancellationToken, Task<AgentSubscriptionUsageReading>> Read)
 {
     /// <summary>Gets the clock that ages the answers that are kept.</summary>

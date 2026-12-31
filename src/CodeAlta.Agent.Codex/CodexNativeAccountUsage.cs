@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using CodeAlta.Codex;
 
 namespace CodeAlta.Agent.Codex;
@@ -19,9 +20,9 @@ public static class CodexNativeAccountUsage
     {
         ArgumentNullException.ThrowIfNull(options);
         CodexConnectionFactory.ValidateProfile(options);
-        try { CodexConnectionFactory.ResolveExecutable(options.Command); }
+        try { if (options.ResolveLaunchAsync is null) CodexConnectionFactory.ResolveExecutable(options.Command); }
         catch (InvalidOperationException) { return AgentSubscriptionUsageReading.NoTool; }
-        await using var client = await CodexConnectionFactory.ConnectAsync(options, null, cancellationToken).ConfigureAwait(false);
+        await using var client = await CodexConnectionFactory.ConnectAsync(options, null, cancellationToken, accountProbe: true).ConfigureAwait(false);
         var drain = DrainAsync(client, cancellationToken);
         try
         {
@@ -29,28 +30,49 @@ public static class CodexNativeAccountUsage
             if (account.Account is null) return AgentSubscriptionUsageReading.ToolNotSignedIn;
             if (account.Account is not Account.ChatgptAccount) return AgentSubscriptionUsageReading.NotAvailable;
             var response = await client.AccountRateLimitsReadAsync(new(), cancellationToken).ConfigureAwait(false);
-            var snapshots = response.RateLimitsByLimitId is { Count: > 0 } buckets ? buckets.Values.ToArray() : [response.RateLimits];
-            var limits = new List<AgentSubscriptionLimit>();
-            foreach (var snapshot in snapshots)
-            {
-                var prefix = snapshot.LimitId ?? "codex";
-                AddWindow(snapshot.Primary, prefix + ":primary", snapshot.LimitName);
-                AddWindow(snapshot.Secondary, prefix + ":secondary", snapshot.LimitName);
-                if (snapshot.Credits is { } credits)
-                    limits.Add(new(prefix + ":credits", snapshot.LimitName, Unit: "credits", Unlimited: credits.Unlimited,
-                        Remaining: double.TryParse(credits.Balance, NumberStyles.Float, CultureInfo.InvariantCulture, out var balance) && double.IsFinite(balance) ? balance : null));
-            }
-            return limits.Count == 0 ? AgentSubscriptionUsageReading.NotAvailable : new(AgentSubscriptionUsageReading.Ok,
-                new(snapshots.Select(snapshot => snapshot.PlanType?.ToString().ToLowerInvariant()).FirstOrDefault(plan => plan is not null), limits, DateTimeOffset.UtcNow));
-            void AddWindow(RateLimitWindow? window, string id, string? name)
-            {
-                if (window is null) return;
-                limits.Add(new(id, name, window.UsedPercent, window.ResetsAt is { } reset && reset is >= -62135596800 and <= 253402300799
-                    ? DateTimeOffset.FromUnixTimeSeconds(reset) : null, window.WindowDurationMins));
-            }
+            return ReadLimits(response);
         }
         finally { await client.DisposeAsync().ConfigureAwait(false); await drain.ConfigureAwait(false); }
     }
+
+    private static AgentSubscriptionUsageReading ReadLimits(GetAccountRateLimitsResponse response)
+    {
+        var limits = new List<AgentSubscriptionLimit>();
+        var plan = response.RateLimits?.PlanType;
+        if (response.RateLimitsByLimitId is { Count: > 0 } buckets)
+        {
+            // Only the map key is required. The server may omit limitId and limitName in each bucket.
+            foreach (var (id, snapshot) in buckets.OrderBy(static bucket => bucket.Key != "codex"))
+                AddBucket(id, snapshot, snapshot.LimitName ?? (id == "codex" ? null : id));
+        }
+        else if (response.RateLimits is { } single)
+            AddBucket(single.LimitId ?? "codex", single, single.LimitName);
+
+        if (limits.Count == 0) return AgentSubscriptionUsageReading.NotAvailable;
+        var planId = plan is { } value && value != PlanType.UnrecognizedValue
+            ? JsonSerializer.SerializeToElement(value, CodexProtocolJsonContext.Default.PlanType).GetString() : null;
+        return new(AgentSubscriptionUsageReading.Ok, new(planId, limits, DateTimeOffset.UtcNow));
+
+        void AddBucket(string id, RateLimitSnapshot snapshot, string? name)
+        {
+            plan ??= snapshot.PlanType;
+            AddWindow(snapshot.Primary, id + ":primary", name);
+            AddWindow(snapshot.Secondary, id + ":secondary", name);
+            if (snapshot.Credits is not { } credits) return;
+            double? remaining = double.TryParse(credits.Balance, NumberStyles.Float, CultureInfo.InvariantCulture, out var balance)
+                && double.IsFinite(balance) && balance >= 0 ? balance : null;
+            if (credits.Unlimited || remaining is not null)
+                limits.Add(new(id + ":credits", name, Unit: "credits", Unlimited: credits.Unlimited, Remaining: remaining));
+        }
+
+        void AddWindow(RateLimitWindow? window, string id, string? name)
+        {
+            if (window is null) return;
+            limits.Add(new(id, name, window.UsedPercent, window.ResetsAt is { } reset && reset is >= -62135596800 and <= 253402300799
+                ? DateTimeOffset.FromUnixTimeSeconds(reset) : null, window.WindowDurationMins));
+        }
+    }
+
     private static async Task DrainAsync(CodexClient client, CancellationToken token)
     {
         try { await foreach (var _ in client.Messages.ReadAllAsync(token).ConfigureAwait(false)) { } }

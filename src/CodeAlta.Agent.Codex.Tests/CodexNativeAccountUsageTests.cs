@@ -79,12 +79,85 @@ public sealed class CodexNativeAccountUsageTests
         var process = factory.ProcessOptions.Single();
         Assert.AreEqual(Path.GetFullPath(Environment.ProcessPath!), process.ExecutablePath);
         Assert.AreEqual(profile, process.CodexHome);
+        Assert.IsNotNull(process.Environment);
+        Assert.IsNull(process.Environment["OPENAI_API_KEY"]);
+        Assert.IsNull(process.Environment["CODEX_API_KEY"]);
+        Assert.IsNull(process.Environment["CODEX_SQLITE_HOME"]);
         Assert.IsNull(process.WorkingDirectory);
         Assert.IsFalse(process.EnableMultiAgentV2, "Account inspection must not enable harness feature overrides.");
         Assert.IsFalse(Directory.Exists(profile));
         var server = factory.Connections.Single();
         CollectionAssert.AreEqual(new[] { "account/read", "account/rateLimits/read" }, Methods(server));
         await Assert.ThrowsAsync<IOException>(() => server.Client.AccountReadAsync(new()));
+    }
+
+    [TestMethod]
+    public async Task NativeUsage_HonorsAnExplicitLauncherWithoutInheritingOtherCredentials()
+    {
+        await using var factory = new ScriptedCodexFactory();
+        var options = new CodexModelProviderRuntimeOptions
+        {
+            ProviderKey = "native",
+            Command = Path.Combine(Path.GetTempPath(), "unused-command-" + Guid.NewGuid().ToString("N")),
+            ResolveLaunchAsync = (_, _, _) => Task.FromResult(new CodexProcessOptions
+            {
+                ExecutablePath = Environment.ProcessPath!,
+                Environment = new Dictionary<string, string?> { ["CODEX_API_KEY"] = "configured", ["LANG"] = "C" },
+            }),
+            Connect = factory.CreateOptions().Connect,
+        };
+
+        await CodexNativeAccountUsage.ReadAsync(options);
+
+        var environment = factory.ProcessOptions.Single().Environment;
+        Assert.IsNotNull(environment);
+        Assert.AreEqual("configured", environment["CODEX_API_KEY"]);
+        Assert.AreEqual("C", environment["LANG"]);
+        Assert.IsNull(environment["OPENAI_API_KEY"]);
+        Assert.IsNull(environment["CODEX_SQLITE_HOME"]);
+    }
+
+    [TestMethod]
+    public async Task NativeUsage_BucketKeysIdentifyUnnamedLimitsAndPreserveFractionalBalances()
+    {
+        await using var factory = new ScriptedCodexFactory { Configure = server => server.OnRequest = async (fake, frame) =>
+        {
+            switch (frame.GetProperty("method").GetString())
+            {
+                case "account/read":
+                    await fake.ReplyAsync(frame, Account("chatgpt"));
+                    return true;
+                case "account/rateLimits/read":
+                    await fake.ReplyAsync(frame, new JsonObject
+                    {
+                        ["rateLimits"] = new JsonObject { ["planType"] = "edu_plus" },
+                        ["rateLimitsByLimitId"] = new JsonObject
+                        {
+                            ["coding"] = Bucket("10.75"),
+                            ["review"] = Bucket("20.25"),
+                            ["unused"] = Bucket(null),
+                        },
+                    });
+                    return true;
+                default: return false;
+            }
+        } };
+
+        var reading = await CodexNativeAccountUsage.ReadAsync(factory.CreateOptions());
+        Assert.IsNotNull(reading.Usage);
+        Assert.AreEqual("edu_plus", reading.Usage.Plan);
+        Assert.AreEqual(2, reading.Usage.Limits.Count);
+        var coding = reading.Usage.Limits.Single(limit => limit.Id == "coding:credits");
+        var review = reading.Usage.Limits.Single(limit => limit.Id == "review:credits");
+        Assert.AreEqual("coding", coding.Name);
+        Assert.AreEqual("review", review.Name);
+        Assert.AreEqual(10.75d, coding.Remaining);
+        Assert.AreEqual(20.25d, review.Remaining);
+
+        static JsonObject Bucket(string? balance) => new()
+        {
+            ["credits"] = new JsonObject { ["balance"] = balance, ["unlimited"] = false, ["hasCredits"] = balance is not null },
+        };
     }
 
     [TestMethod]

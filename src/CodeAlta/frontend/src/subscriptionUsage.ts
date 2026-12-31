@@ -20,6 +20,7 @@ const near = (minutes: number, expected: number) => minutes >= expected * .95 &&
 /** What a limit is called, and what it is narrower for (a model, a feature) when it is. */
 export function limitLabel(limit: Pick<UsageLimit, "id" | "name" | "unit" | "windowMinutes">): { key: MessageKey; scope: string | null } {
   const scope = limit.name?.trim() || null;
+  if (limit.id.endsWith(":credits")) return { key: "Credits", scope };
   switch (limit.id) {
     case "premium_interactions": return { key: limit.unit === "credits" ? "AI credits" : "Premium requests", scope };
     case "chat": return { key: "Chat", scope };
@@ -88,8 +89,9 @@ export function planLabel(plan: string | null | undefined): string | null {
 export const unitCount = (value: number, locale?: string) => Math.round(value).toLocaleString(formatLocale(locale));
 
 /** An amount of a limit: money as the reader's language writes its currency when the limit has one, else a count. */
-export const limitAmount = (value: number, currency: string | null, locale?: string) =>
-  currency ? value.toLocaleString(formatLocale(locale), { style: "currency", currency }) : unitCount(value, locale);
+export const limitAmount = (value: number, currency: string | null, locale?: string, id?: string) =>
+  currency ? value.toLocaleString(formatLocale(locale), { style: "currency", currency })
+    : id?.endsWith(":credits") ? value.toLocaleString(formatLocale(locale), { maximumFractionDigits: 12 }) : unitCount(value, locale);
 
 /** The limits of a provider answer, as the views show them. */
 export const providerLimits = (limits: readonly ProviderUsageLimit[]): UsageLimit[] => limits.map(limit => ({ ...limit }));
@@ -139,7 +141,7 @@ export function limitsMarkdown(limits: readonly UsageLimit[], plan: string | nul
   for (const limit of limits) {
     const { key, scope } = limitLabel(limit);
     const name = `${english[key] ?? key}${scope ? ` (${scope})` : ""}`;
-    const amount = (value: number) => limitAmount(value, limit.currency, "en-US");
+    const amount = (value: number) => limitAmount(value, limit.currency, "en-US", limit.id);
     const parts = [limit.unlimited ? "unlimited" : limit.usedPercent !== null ? `${Math.round(limit.usedPercent)}% used` : null,
       limit.used !== null && limit.total !== null ? `${amount(limit.used)} of ${amount(limit.total)} ${limit.unit ?? ""}`.trim()
         : limit.used !== null && limit.currency ? `${amount(limit.used)} spent` : null,
