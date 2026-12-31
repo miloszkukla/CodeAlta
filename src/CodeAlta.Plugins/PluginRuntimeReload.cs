@@ -373,7 +373,7 @@ public sealed partial class PluginRuntimeManager
                         new DiscoveredPluginType { Type = builtIn.ResolvePluginType(), Descriptor = descriptor },
                         sourcePackage: null,
                         loadContext: null,
-                        new PluginActivationOptions { HostInfo = _hostInfo!, InstanceStateRoot = options.StateRoot, Services = options.Services, Config = options.Config, ProjectContext = options.ProjectContext, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = Interlocked.Increment(ref _activationGeneration), BuiltInFactory = builtIn.Factory, ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
+                        new PluginActivationOptions { HostInfo = _hostInfo!, InstanceStateRoot = options.StateRoot, Services = options.Services, Config = options.Config, ProjectContext = options.ProjectContext, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = Interlocked.Increment(ref _activationGeneration), BuiltInFactory = builtIn.Factory, ConfigureStorage = builtIn.ConfigureStorage, ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
                         CancellationToken.None)
                     .ConfigureAwait(false);
                 diagnostics.AddRange(activation.Diagnostics);
@@ -684,7 +684,7 @@ public sealed partial class PluginRuntimeManager
                     discovered,
                     package,
                     load.LoadContext,
-                    new PluginActivationOptions { HostInfo = hostInfo, InstanceStateRoot = options.StateRoot, Services = options.Services, Config = options.Config, ProjectContext = options.ProjectContext, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = Interlocked.Increment(ref _activationGeneration), ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
+                    new PluginActivationOptions { HostInfo = hostInfo, InstanceStateRoot = options.StateRoot, Services = options.Services, Config = options.Config, ProjectContext = options.ProjectContext, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = Interlocked.Increment(ref _activationGeneration), SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
                     cancellationToken)
                 .ConfigureAwait(false);
             if (activation.ActivePlugin is not null)

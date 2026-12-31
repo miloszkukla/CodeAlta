@@ -72,11 +72,11 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
     private const string StoppedKey = "history.stopped";
     private const string DoneKey = "history.done";
     private const string ReasonKey = "history.reason";
-    private const string CompleteFromKey = StatisticsStore.CompleteFromKey;
+    private const string CompleteFromKey = IStatisticsStore.CompleteFromKey;
     private const int ProjectNameRefreshSeconds = 30;
     private const int FolderBackfillBatch = 64;
 
-    private readonly StatisticsStore _store;
+    private readonly IStatisticsStore _store;
     private readonly ISessionJournalCatalog _journals;
     private readonly StatisticsEngineOptions _options;
     private readonly TimeProvider _time;
@@ -135,7 +135,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
     /// <param name="journals">The catalog of journals of the session store.</param>
     /// <param name="options">The settings; null for the defaults.</param>
     /// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="journals"/> is null.</exception>
-    public StatisticsEngine(StatisticsStore store, ISessionJournalCatalog journals, StatisticsEngineOptions? options = null)
+    public StatisticsEngine(IStatisticsStore store, ISessionJournalCatalog journals, StatisticsEngineOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(journals);
@@ -143,7 +143,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
         _journals = journals;
         _options = options ?? new StatisticsEngineOptions();
         _time = _options.Time;
-        Queries = new StatisticsQueries(store, _options.ProjectDirectory, _time);
+        Queries = store.CreateQueries(_options.ProjectDirectory, _time);
     }
 
     /// <inheritdoc />
@@ -156,7 +156,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
     public event Action<StatisticsDataChange>? DataChanged;
 
     /// <summary>Gets the store the engine writes.</summary>
-    public StatisticsStore Store => _store;
+    public IStatisticsStore Store => _store;
 
     /// <inheritdoc />
     public StatisticsStatus Status => Volatile.Read(ref _status);
@@ -216,7 +216,7 @@ internal sealed partial class StatisticsEngine : IStatisticsService, IAsyncDispo
                 _stopped = meta.GetValueOrDefault(StoppedKey) == "1";
                 // A catch-up writes 0 for "complete from everything": it is no day.
                 _completeFromDay = meta.TryGetValue(CompleteFromKey, out var complete) && int.TryParse(complete, NumberStyles.None, CultureInfo.InvariantCulture, out var from) && from > 0 ? from : null;
-                _folderBackfillAfter = meta.GetValueOrDefault(StatisticsStore.FolderBackfillKey);
+                _folderBackfillAfter = meta.GetValueOrDefault(IStatisticsStore.FolderBackfillKey);
                 // A pause made while a stopped history caught up comes first: the reading it paused ends back in the stop.
                 _phase = _choice is null ? HistoryPhase.NeedsChoice : _paused ? HistoryPhase.Paused : _stopped ? HistoryPhase.Stopped : meta.GetValueOrDefault(DoneKey) == "1" ? HistoryPhase.Done : HistoryPhase.Reading;
                 // A start that failed before is over.

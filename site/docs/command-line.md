@@ -98,7 +98,7 @@ By default, standard output holds the final answer only, so `altacli run "..." >
 
 By default, `altacli` shares sessions with CodeAlta Desktop and TUI. The app marks an active session **Running in altacli** and lets you follow it. You can continue it in the app once the run ends. To see sessions from a folder outside your projects, add that folder as a project.
 
-Bookmarks and plugin records belong to the selected profile. For example, a bookmark added with `altacli alta bookmark add --session <id>` appears in later runs of `altacli alta bookmark list --all`. With `--isolated` or `--ephemeral`, bookmarks and plugin records last only for the current run.
+Bookmarks belong to the selected profile. For example, a bookmark added with `altacli alta bookmark add --session <id>` appears in later runs of `altacli alta bookmark list --all`. With `--isolated` or `--ephemeral`, bookmarks last only for the current run.
 
 If `bookmark add` reports that a session is in use, add the bookmark in the app where the session is open, or close its tab and retry the command after the run ends.
 

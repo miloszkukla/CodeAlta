@@ -14,7 +14,7 @@ code. This limits what the session can invoke, not what an installed plugin can 
 | --- | --- |
 | `src/CodeAlta.Plugins.Abstractions` | The public authoring API: `PluginBase`, contribution records, contexts, `IPluginServices`, `PluginHtml`, `PluginScript`, canvas RPC. No dependency on a frontend, NeoAstra or terminal UI |
 | `src/CodeAlta.Plugins.Tui` | Optional terminal authoring types (`PluginTui`: native visuals, dialogs, prompt-editor hosts, key mapping) |
-| `src/CodeAlta.Plugins` | Inventory, Git acquisition and installation, generated build files, builds, loading, activation, the contribution registry and adapters, diagnostics, reload (`PluginRuntimeManager`), state and database services, `PluginApiReference` |
+| `src/CodeAlta.Plugins` | Inventory, Git acquisition and installation, generated build files, builds, loading, activation, the contribution registry and adapters, diagnostics, reload (`PluginRuntimeManager`), plugin state, `PluginApiReference` |
 | `src/CodeAlta.Orchestration/Runtime/Plugins` | `PluginOrchestrationBridge`: plugin tools, prompt parts and hooks for agent runs, the tool hooks of sessions; `PluginRunEndHooks` |
 | `src/CodeAlta.Hosting` | `PluginModelProviderTypes`: providers of plugin types in the provider registry |
 | `src/CodeAlta/Desktop` | The desktop host: `DesktopPlugins` (built-ins), `DesktopPluginUi`, `DesktopCanvases`, `DesktopCanvasRpc`, `DesktopPluginModules` |
@@ -50,8 +50,8 @@ public sealed class HelloPlugin : PluginBase
   through `DesktopNotices`, the channel of the sessions that are done or wait.
 - **Plugins see services, not frontends.** A command receives `PluginCommandContext` (`Ui`, `Sessions`, `Prompts`,
   `Workspace`), never raw command text, frontend view models or controls. `IPluginServices` gives the `alta` bridge,
-  state, database, tasks, canvases, spaces, identity and asks. A host without a window gives no-op services
-  (`HasInteractiveUi` is false).
+  state, tasks, canvases, spaces, identity and asks. Hosts without a window can provide persistent state
+  even when `HasInteractiveUi` is false.
 - **Asks are answered for the user, never by an agent.** `Services.Asks` (`IPluginAskService`) reads the question or
   review request a session waits on and answers or cancels it as the window does, naming the revision it read, so an
   answer to an ask that changed meanwhile is refused. An agent must not answer what it asks (an approved review lets it
@@ -416,7 +416,6 @@ no native bridge, so plugin calls cannot be services of that contract. Instead:
 | --- | --- | --- |
 | `Services.Settings` (`IPluginSettingsService`) | The settings the plugin declares (`GetSettings()`), which the user changes in Settings and agents with `alta settings` | `config.toml` under `[plugins.<id>]`: the user's file, or the project's for a setting of each project (`PluginSettingsStore`) |
 | `Services.State` (`IPluginStateStore`) | Small documents read and written whole | JSON items in the user, instance, session or project scope of the plugin |
-| `Services.Database` (`IPluginDatabase`) | Records that need queries or related writes | Typed collections scoped to the plugin in [profile storage](catalog-and-config.md#profile-storage) |
 
 Settings are declared, not stored by the plugin: the host validates them (`PluginSettingValidation`), writes one key
 of the table with `ConfigTableSyntax` so the rest of the file stays, and gives each plugin a view of its own keys whose
@@ -428,25 +427,19 @@ For small state use `Services.State.ReadJsonAsync`, `WriteJsonAsync` and `Delete
 the storage provider for each item. A path from `GetDirectory` can be a logical name with no matching
 directory on disk. Using `System.IO.File` directly at that path bypasses the selected provider.
 
-Check `Services.Database.HasDatabase` before using the database. Some hosts only provide the catalog.
-The host scopes collection names to the plugin's runtime key. Cross-plugin queries are unsupported.
-Disabling a plugin leaves its records in place.
+Each plugin has its own user directory and an instance directory under the state root. These coincide
+when the two roots match. The project scope uses the project of a project plugin or the selected project.
+The session scope uses the selected session. Both require the corresponding context. Each write
+replaces a complete JSON item. Separate reads and writes do not form a transaction.
 
-`IPluginDatabase.Collection<T>` binds a name to the plugin's source-generated `JsonTypeInfo<T>`.
-The plugin owns the record shape and stable IDs. The host selects the provider and enforces the
-plugin scope. `GetAsync` retrieves a single ID and `QueryAsync` applies `ProfileFilter` predicates
-to serialized fields. A `PluginRecord<T>` carries the ID, typed value and opaque version.
+During activation, the runtime supplies profile-backed state when it has a user data directory
+and the host has not supplied its own store. A bare host with only `NoopPluginStateStore` returns
+default values and discards writes. Use the JSON methods for [profile storage](catalog-and-config.md#profile-storage).
+`GetDirectory` returns a host path. Direct filesystem access there bypasses the selected storage provider.
 
-`PutAsync` returns the new version. A null expected version allows unconditional writes. An empty
-string requires an absent ID. A version from a read requires that exact revision. `CommitAsync`
-applies `Put` and `Delete` operations atomically across collections of the same plugin database.
-Each collection and ID pair can appear only once in the batch. A failed version check raises
-`ProfileConflictException` and leaves the batch unapplied. The plugin decides how to handle a
-conflict after reading current values.
-
-The collection contract intentionally breaks compatibility with database connection callbacks so
-the host can persist and query each record directly on either provider. Source plugins using those
-callbacks must [port their data operations and rebuild](../site/docs/plugins/developers.md#typed-records).
+Host API 2.0.0 removes the shared plugin database API. Source plugins that used it must
+[port their storage code and rebuild](../site/docs/plugins/developers.md#plugin-state).
+Built-in [Statistics](statistics.md) uses a dedicated internal `IStatisticsStore`.
 
 ## Background work and unload
 

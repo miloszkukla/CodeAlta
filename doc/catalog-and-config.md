@@ -27,11 +27,13 @@ caller without falling back to a local copy. Unregister the provider only after 
   each own document types and IDs. Search stores sources, items, chunks, activity and vectors. Word
   queries select candidates by full text, then check phrases, permissions and ranking in the application.
   The CLI retains a private disposable index for headless work.
-- Plugins use [typed collections](#plugin-records) through `IPluginDatabase`. Built-in Statistics uses
-  dedicated stores for its rollups. Unloading the plugin cancels access to its scoped storage.
-- Statistics updates individual quarter-hour facts, runs, session records and the journal cursor in
-  a conditional batch. Reports aggregate the selected quarters in the requested time zone. The durable
-  archive uses immutable generations and a separate selection document with checksums.
+- Plugins use [`Services.State`](plugins.md#data) for small JSON items. The host resolves the
+  storage provider for each item according to its scope.
+- Built-in [Statistics](statistics.md) uses an internal `IStatisticsStore` backed by SQLite locally
+  or by documents on document profiles. The document store updates quarter-hour facts, runs, session
+  records and the journal cursor in a conditional batch. Reports aggregate the selected quarters in
+  the requested time zone. The durable archive uses immutable generations and a separate selection
+  document with checksums.
 - Server uses `IServerStore`. Its document implementation stores individual coordinator records, with a
   conditional head that orders transactions and audit entries. Backups and restores copy a consistent set
   of documents. The SQLite implementation remains available for local deployments.
@@ -45,7 +47,7 @@ can all be present while the corresponding physical file is absent.
 
 | Data | Intended location |
 | --- | --- |
-| Profile settings, catalogs, journals and managed attachments, plugin records, statistics, search and coordinator state | Selected storage provider |
+| Profile settings, catalogs, journals and managed attachments, plugin state, statistics, search and coordinator state | Selected storage provider |
 | Repository metadata under `.alta` | Project registration where configured, otherwise the checkout |
 | Working trees, Git transport bundles, browser downloads, script and sandbox working copies | Native tool directories |
 | CodeAlta credentials, private keys and device authorizations | Protected document storage when configured, otherwise the machine's secret store |
@@ -64,27 +66,6 @@ chooses where Git and browsers can open real directories and whether to keep ver
 packages. A complete package has an immutable set of chunks and a completion marker published last.
 The installer checks the release digest again before using a restored package.
 
-### Plugin records
-
-The host supplies [typed collections](../site/docs/plugins/developers.md#typed-records) through
-`IPluginDatabase`. A plugin supplies JSON serialization metadata. The host scopes every record
-to the plugin's runtime key and checks that every change in a batch comes from the same database.
-A batch can span collections. Each record has an independent version. A failed version check rejects
-the entire batch, leaving the decision to retry with the caller.
-
-- A document provider stores each record under
-  `data/alta.sqlite3/plugins/<prefix>/records/<owner hash>/<collection>/<id hash>.json`.
-  It keeps the original plugin, collection, ID and structured value in the document. Hashing the
-  full owner and ID preserves case distinctions and prevents IDs from introducing path components.
-  A lookup reads a single document. Queries apply field predicates within the collection and a
-  batch commits the selected records together. The logical name `alta.sqlite3` creates no file.
-- The local provider owns one SQLite table per plugin. It stores record IDs, collection names,
-  JSON values and versions, and serializes conditional writes in an application database transaction.
-
-The public contract gives plugins no SQL connection or profile path. The host can explicitly remove a
-plugin’s records with `DropPluginTablesAsync`. Internal Statistics queries use a separate storage interface for their
-local SQL and document implementations.
-
 ## Global root and instance state root
 
 Two roots, because two instances may run on one profile:
@@ -97,8 +78,8 @@ Two roots, because two instances may run on one profile:
 
 Each instance holds the lock of its state root (`alta.lock`), so one instance of each kind runs at a time.
 The developer instance can still see the user's providers, prompts and plugins. The CLI runs alongside
-an instance without taking that lock. An ordinary run shares the profile database for bookmarks and
-plugin data and uses a private session index. Isolated and ephemeral runs use private databases.
+an instance without taking that lock. An ordinary run uses the profile database for bookmarks and
+a private session index. Isolated and ephemeral runs also keep bookmarks in the private database.
 Session markers and leases keep one writer per journal ([runtime](runtime.md#sessions-shared-with-other-processes)).
 A host with a separate state root only creates the coordinator
 `AGENTS.md` of the global root when it is missing, and on its first run seeds its view state from the normal instance's
@@ -388,17 +369,16 @@ list (`local_labels`).
 
 ## The application database
 
-The local provider uses one SQLite file per instance, `<state root>/data/alta.sqlite3`. The session
-catalog and plugin runtime share the host's `ApplicationDatabase`. It holds session projections,
-bookmarks, cached external conversation headers and plugin records. Keep the file because it contains
-bookmarks and statistics for deleted sessions that cannot be rebuilt.
+The local provider uses one SQLite file per instance, `<state root>/data/alta.sqlite3`. The host's
+`ApplicationDatabase` holds session projections, bookmarks, cached external conversation headers
+and Statistics facts. Keep the file because it contains bookmarks and statistics for deleted
+sessions that cannot be rebuilt.
 
 - **Concurrency.** WAL mode, so readers never wait for the writer. Writes go one at a time through a FIFO queue, each a
   `BEGIN IMMEDIATE` transaction; a write that awaits another write is refused, since it would wait for the queue it
   holds.
 - **Owners and versions.** Stores with custom schemas, including the session index and built-in
   Statistics, record their schema versions in `app_meta`. Migrations validate table prefixes.
-  The host creates the standard plugin records table on first write.
 - **Damage.** Malformed or missing files are never deleted: derived tables are rebuilt first; otherwise the file is moved
   aside and replaced by the newest valid copy, as a new `Generation`, and the affected stores initialize again. Replacement waits for
   the service's connections to close on every platform, because an old connection would remove the new file's WAL/SHM.
@@ -413,9 +393,10 @@ that finds another stamp reprojects. A listing reads named short columns; per-se
 state record) is a separate table read for one session. The journals stay authoritative: every table here is made again
 from them when missing, damaged, replaced or from another layout.
 
-**Statistics archive.** `StatisticsArchiveStore` keeps the statistics of retired sessions in its own file under the
-state root, with an initialized marker. It is irreplaceable, so it never goes through the recovery of the application
-database, and its loss requires explicit repair instead of a silent fresh start.
+**Statistics archive.** `StatisticsArchiveStore` keeps the statistics of retired sessions in a separate archive
+under the state root. Local profiles use a SQLite file and an initialized marker. Document profiles use immutable
+generations and a record of the selected generations. The archive is independent of application database recovery.
+Losing it requires explicit repair.
 
 ## Other stores
 

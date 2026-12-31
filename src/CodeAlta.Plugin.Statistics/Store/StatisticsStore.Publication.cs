@@ -4,7 +4,7 @@ using CodeAlta.Plugin.Statistics.History;
 
 namespace CodeAlta.Plugin.Statistics.Store;
 
-internal sealed partial class StatisticsStore
+internal abstract partial class StatisticsStore
 {
     /// <summary>The families a fleet publishes: what its queries add up (time, runs, tokens, cost, tool calls).</summary>
     internal static IReadOnlyList<FactTable> PublishedFamilies { get; } = [FactTables.Activity, FactTables.Usage, FactTables.Cost, FactTables.Tools];

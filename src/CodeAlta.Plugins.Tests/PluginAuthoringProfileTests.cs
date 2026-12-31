@@ -51,6 +51,17 @@ public sealed class PluginAuthoringProfileTests
     }
 
     [TestMethod]
+    public void SourcePlugins_DoNotInheritTheHostsSqliteProvider()
+    {
+        foreach (var profile in new[] { PluginAuthoringProfile.Neutral, PluginAuthoringProfile.Terminal })
+        {
+            var targets = Render(profile).Single(file => file.FileName == "Directory.Build.targets");
+            Assert.IsFalse(targets.Content.Contains("Microsoft.Data.Sqlite", StringComparison.OrdinalIgnoreCase));
+            Assert.IsFalse(PluginAuthoringPolicy.GetSharedAssemblies(profile).Contains("Microsoft.Data.Sqlite", StringComparer.OrdinalIgnoreCase));
+        }
+    }
+
+    [TestMethod]
     public void InvalidProfile_IsRejectedBeforeRendering()
     {
         var invalid = (PluginAuthoringProfile)42;

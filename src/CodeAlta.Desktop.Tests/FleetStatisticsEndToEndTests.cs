@@ -151,7 +151,7 @@ public sealed class FleetStatisticsEndToEndTests
             [
                 new BuiltInPluginDefinition
                 {
-                    Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin), Frontends = PluginFrontends.All | PluginFrontends.Cli,
+                    Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin), ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach, Frontends = PluginFrontends.All | PluginFrontends.Cli,
                     Factory = () => StatisticsPlugin.CreateForHost(journals),
                 },
             ],

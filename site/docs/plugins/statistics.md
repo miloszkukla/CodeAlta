@@ -88,7 +88,7 @@ Pause the reading of my statistics history, and tell me how far it got.
 
 ## Saved statistics
 
-The facts of deleted sessions are kept in a separate archive, `saved_statistics_after_deleted_sessions`, in the state folder (`~/.alta/`, or `~/.alta/dev/` for a developer instance), beside a `saved_statistics_after_deleted_sessions.initialized` file.
+The profile keeps the facts of deleted sessions in a separate archive. On the local filesystem, the archive is `saved_statistics_after_deleted_sessions` in the state folder (`~/.alta/`, or `~/.alta/dev/` for a developer instance), beside a `saved_statistics_after_deleted_sessions.initialized` file.
 
 - **Reset statistics** keeps this archive: it clears the reading choice and rebuilds the charts from saved facts.
 - **Forget deleted sessions** removes only facts not yet saved in the archive. There is no button to purge the archive.
@@ -227,4 +227,4 @@ Which tools take the most time in the CodeAlta project over the last 30 days?
 enabled = false
 ```
 
-Nothing is read or updated while the plugin is off. The kept numbers stay in the database and are used again when you turn it back on.
+Nothing is read or updated while the plugin is off. CodeAlta keeps the numbers in the profile and uses them again when you turn the plugin back on.

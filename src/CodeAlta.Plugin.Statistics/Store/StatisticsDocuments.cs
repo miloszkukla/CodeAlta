@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Core.Storage;
-using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Statistics.Store;
 
@@ -105,11 +104,11 @@ internal sealed class StatisticsDocuments
         }
     }
 
-    internal StatisticsDocuments(PluginDocumentScope scope, CancellationToken token)
+    internal StatisticsDocuments(IProfileDocuments store, string root, CancellationToken token)
     {
         _token = token;
-        _store = scope.Store;
-        _root = scope.Root;
+        _store = store;
+        _root = root;
         _revision = Path.Combine(_root, "revision", "current");
         _head = RevisionHead.Read(_store.Get(_revision));
         _started = Revision = _head.Sequence;
@@ -162,6 +161,15 @@ internal sealed class StatisticsDocuments
         if (_pending.TryGetValue(id, out var item)) return item;
         if (!_loaded.TryGetValue(id, out var doc)) _loaded.Add(id, doc = _store.Get(id));
         return doc is null ? null : StatisticsRow.Decode(doc.Content);
+    }
+
+    internal int CountSessions()
+    {
+        _token.ThrowIfCancellationRequested();
+        // A status read needs only the journal keys. Avoid fetching and decoding every cursor.
+        if (_pending.Count != 0) return Rows("journal").Count;
+        Observe("journal", null);
+        return _store.ListMetadata(Prefix("journal")).Count;
     }
 
     internal IReadOnlyList<StatisticsRow> Rows(string table, params ProfileFilter[] filters)

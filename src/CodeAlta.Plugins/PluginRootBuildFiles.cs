@@ -157,7 +157,6 @@ public sealed class PluginRootBuildFileGenerator
         "CodeAlta.Plugins.Abstractions",
         "CodeAlta.Agent",
         "CodeAlta.Catalog",
-        "CodeAlta.Core",
         // The types the contracts of artifacts are written with.
         "CodeAlta.Artifacts.Format",
     ];
@@ -165,7 +164,6 @@ public sealed class PluginRootBuildFileGenerator
     /// <summary>Gets the Terminal compatibility catalog of shared external package references.</summary>
     public static IReadOnlyList<string> DefaultSharedPackageNames { get; } =
     [
-        "Microsoft.Data.Sqlite",
         "Microsoft.Extensions.AI.Abstractions",
         "XenoAtom.CommandLine",
         "XenoAtom.Logging",

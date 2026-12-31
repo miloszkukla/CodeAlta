@@ -358,7 +358,7 @@ public sealed class StatisticsCanvasCarriedRpcTests
                 Frontend = PluginFrontends.Desktop,
                 IsHeadless = true,
                 Services = new DesktopPluginServices(new PluginAltaServiceBridge(), ui, broker),
-                BuiltIns = [new BuiltInPluginDefinition { Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin), Factory = () => plugin }],
+                BuiltIns = [new BuiltInPluginDefinition { Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin), ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach, Factory = () => plugin }],
             });
             broker.Attach(runtime, () => "work");
             var fixture = new Fixture(root, broker, runtime, plugin, store, ui);

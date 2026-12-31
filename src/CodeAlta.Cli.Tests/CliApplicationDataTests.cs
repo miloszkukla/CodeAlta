@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Bookmarks;
 using CodeAlta.Core.Storage;
@@ -71,39 +70,38 @@ public sealed class CliApplicationDataTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task PluginDatabase_PersistsBetweenOrdinaryRunsAndStaysPrivateForTemporaryRuns(bool documents)
+    public async Task Bookmarks_PersistBetweenOrdinaryRunsAndStayPrivateForTemporaryRuns(bool documents)
     {
         using var root = new CliTestRoot();
         await using var backing = PrivateApplicationDatabase.Create(root.TempRoot, inMemory: true);
         using var registration = documents ? RegisterDatabase(root, backing) : null;
         var provider = new FakeProvider();
-        var counts = new List<long>();
-        await RunAsync();
-        await RunAsync("--isolated");
-        await RunAsync("--ephemeral");
-        await RunAsync("--profile", root.Profile, "--isolated");
-        await RunAsync("--profile", root.Profile);
-
-        CollectionAssert.AreEqual(new long[] { 1, 1, 1, 1, 2 }, counts);
+        Assert.IsEmpty(await RunAsync("Visible"));
+        Assert.IsEmpty(await RunAsync("Isolated", "--isolated"));
+        Assert.IsEmpty(await RunAsync("Ephemeral", "--ephemeral"));
+        Assert.IsEmpty(await RunAsync("Isolated profile", "--profile", root.Profile, "--isolated"));
+        var shared = await RunAsync("Profile", "--profile", root.Profile);
+        Assert.AreEqual("Visible", shared.Single().Label);
         if (documents) Assert.IsFalse(Directory.Exists(Path.Combine(root.Profile, "data")));
 
-        async Task RunAsync(params string[] options)
+        async Task<IReadOnlyList<Bookmark>> RunAsync(string label, params string[] options)
         {
-            provider.Turns.Enqueue(FakeProvider.DoThenReply(async _ =>
+            IReadOnlyList<Bookmark>? previous = null;
+            provider.Turns.Enqueue(FakeProvider.DoThenReply(async request =>
             {
-                var git = root.LastHost!.PluginRuntime.ActivePlugins.Single(plugin => plugin.Descriptor.RuntimeKey == "builtin:git");
-                var visits = git.RuntimeContext.Services.Database.Collection("visits", CliVisitJsonContext.Default.CliVisitCount);
-                var previous = await visits.GetAsync("runs");
-                var next = new CliVisitCount((previous?.Value.Count ?? 0) + 1);
-                await visits.PutAsync("runs", next, previous?.Version ?? "");
-                var saved = await visits.GetAsync("runs");
-                Assert.IsNotNull(saved);
-                counts.Add(saved.Value.Count);
+                var host = root.LastHost!;
+                var journal = new SessionJournalBookmarks(host.SessionViewCatalog.JournalStore.CreateSessionStore());
+                var bookmarks = new BookmarkService(host.ApplicationDatabase, journal);
+                previous = await bookmarks.ListAsync();
+                var added = await bookmarks.AddSessionAsync(new(request.SessionId, "Hello", host.CurrentProject.Id), label, null);
+                Assert.IsTrue(added.Created);
             }, "Done"));
-            var run = await root.RunAsync(provider, ["run", "--offline", "--no-mcp", .. options, "hello"]);
+            var run = await root.RunAsync(provider, ["run", "--offline", "--no-plugins", .. options, "hello"]);
             Assert.AreEqual(0, run.ExitCode, run.Stdout + run.Stderr);
             await Assert.ThrowsExactlyAsync<ObjectDisposedException>(async () =>
-                await root.LastHost!.ApplicationDatabase.GetVersionAsync("plugin:git"));
+                await root.LastHost!.ApplicationDatabase.GetVersionAsync("bookmarks"));
+            Assert.IsNotNull(previous);
+            return previous;
         }
     }
 
@@ -111,8 +109,3 @@ public sealed class CliApplicationDataTests
         => ProfileDocuments.Register(root.Profile, backing.Database.Documents!,
             path => path.StartsWith("data/", StringComparison.Ordinal));
 }
-
-internal sealed record CliVisitCount(long Count);
-
-[JsonSerializable(typeof(CliVisitCount))]
-internal sealed partial class CliVisitJsonContext : JsonSerializerContext;

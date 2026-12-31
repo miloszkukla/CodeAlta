@@ -69,7 +69,7 @@ internal static class NodeBuiltInPlugins
             {
                 Id = StatisticsId, DisplayName = "Statistics",
                 Description = "Keeps the statistics of the sessions of the node, which it publishes to the servers of its spaces.",
-                PluginType = typeof(CodeAlta.Plugin.Statistics.StatisticsPlugin),
+                PluginType = typeof(CodeAlta.Plugin.Statistics.StatisticsPlugin), ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach,
                 Factory = () => CodeAlta.Plugin.Statistics.StatisticsPlugin.CreateForHost(journals),
                 Frontends = PluginFrontends.All | PluginFrontends.Cli,
             },

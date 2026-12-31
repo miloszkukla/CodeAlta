@@ -17,9 +17,6 @@ public interface IPluginServices
     /// <summary>Gets durable plugin state services.</summary>
     IPluginStateStore State { get; }
 
-    /// <summary>Gets the plugin's typed record store. Check <see cref="IPluginDatabase.HasDatabase"/> before use.</summary>
-    IPluginDatabase Database => NoopPluginDatabase.Instance;
-
     /// <summary>Gets workspace services.</summary>
     IPluginWorkspaceService Workspace { get; }
 

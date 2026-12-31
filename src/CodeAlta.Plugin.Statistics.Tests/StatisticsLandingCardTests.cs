@@ -36,12 +36,12 @@ public sealed class StatisticsLandingCardTests
         Assert.IsTrue(harness.Plugin.GetCanvases().Any(canvas => canvas.Id == open.Canvas), "the action names a canvas the plugin has");
 
         // CodeAlta TUI, and a window whose host has no database: the plugin reads nothing and pins nothing.
-        var store = await StoreHarness.CreateAsync();
-        await using var _ = store;
+        await using var store = await StoreHarness.CreateAsync(TimeZoneInfo.Local);
         var tui = new StatisticsPlugin();
-        tui.AttachRuntimeContext(new WindowServices(store.Database).Context(PluginFrontends.Terminal));
+        tui.AttachStore(store.Store);
+        tui.AttachRuntimeContext(new WindowServices().Context(PluginFrontends.Terminal));
         var noDatabase = StatisticsPlugin.CreateForDesktop(new FakeJournalCatalog());
-        noDatabase.AttachRuntimeContext(new WindowServices(NoopPluginServices.Create().Database).Context(PluginFrontends.Desktop));
+        noDatabase.AttachRuntimeContext(new WindowServices().Context(PluginFrontends.Desktop));
         Assert.AreEqual(0, tui.GetLandingCards().Count());
         Assert.AreEqual(0, noDatabase.GetLandingCards().Count());
     }

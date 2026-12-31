@@ -4,7 +4,7 @@ using CodeAlta.Plugin.Statistics.Facts;
 
 namespace CodeAlta.Plugin.Statistics.Store;
 
-internal sealed partial class StatisticsStore
+internal abstract partial class StatisticsStore
 {
     /// <summary>The number of days whose roll-ups one transaction adds up again during a rebuild.</summary>
     private const int RebuildDaysPerTransaction = 30;
@@ -18,19 +18,8 @@ internal sealed partial class StatisticsStore
     /// </summary>
     /// <param name="cancellationToken">A token to cancel the operation; the roll-ups are then rebuilt at the next start.</param>
     /// <returns>A task representing the rebuild.</returns>
-    public async ValueTask RebuildRollupsAsync(CancellationToken cancellationToken = default)
+    public virtual async ValueTask RebuildRollupsAsync(CancellationToken cancellationToken = default)
     {
-        if (_documentScope is not null)
-        {
-            // Document reports aggregate the selected quarters in the requested time zone.
-            await SetMetaAsync(new Dictionary<string, string?>
-            {
-                [RollupVersionKey] = RollupVersion.ToString(CultureInfo.InvariantCulture),
-                [RollupTimeZoneKey] = Days.TimeZone.Id,
-            }, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
         // The quarters that hold facts, from every family: their days are the days that have roll-ups.
         var quarters = await ReadAsync(
             sql =>
@@ -301,34 +290,5 @@ internal sealed partial class StatisticsStore
         return $"INSERT INTO {target} (p, measure, subject, value, session_id, run_id, at_ms) "
             + $"SELECT @p0, measure, subject, value, session_id, run_id, at_ms FROM (SELECT measure, subject, value, session_id, run_id, at_ms, ROW_NUMBER() OVER (PARTITION BY measure, subject ORDER BY value DESC, at_ms ASC) AS rn FROM {source} WHERE {column} >= @p1 AND {column} < @p2) WHERE rn = 1 "
             + $"ON CONFLICT (p, measure, subject) DO UPDATE SET value = excluded.value, session_id = excluded.session_id, run_id = excluded.run_id, at_ms = excluded.at_ms WHERE {Better}";
-    }
-
-    private string SchemaV1()
-    {
-        var builder = new StringBuilder();
-        builder.Append($"CREATE TABLE {Table("meta")} (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;");
-        builder.Append($"CREATE TABLE {Table("journal")} (session_id TEXT NOT NULL PRIMARY KEY, read_offset INTEGER NOT NULL, file_length INTEGER NOT NULL, file_stamp INTEGER NOT NULL, first_line_length INTEGER, first_line_hash INTEGER, state BLOB NOT NULL, facts_version INTEGER NOT NULL, floor_q INTEGER NOT NULL, updated_ms INTEGER NOT NULL, open_runs INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;");
-        builder.Append($"CREATE TABLE {Table("session")} (session_id TEXT NOT NULL PRIMARY KEY, project_ref TEXT, session_kind TEXT, parent_session_id TEXT, created_by_kind TEXT, created_by_session_id TEXT, automation_id TEXT, title TEXT, provider TEXT, permission_mode TEXT, first_ms INTEGER, last_ms INTEGER, deleted INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;");
-        builder.Append($"CREATE INDEX {Table("session")}_by_last ON {Table("session")} (last_ms);");
-        builder.Append($"CREATE INDEX {Table("session")}_by_project ON {Table("session")} (project_ref);");
-        builder.Append($"CREATE TABLE {Table("project")} (project_ref TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, updated_ms INTEGER NOT NULL) WITHOUT ROWID;");
-        builder.Append($"CREATE TABLE {Table("run")} (session_id TEXT NOT NULL, run_id TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, outcome INTEGER NOT NULL, sender INTEGER NOT NULL, prompt_kind INTEGER NOT NULL, prompt_chars INTEGER NOT NULL, prompt_words INTEGER NOT NULL, requests INTEGER NOT NULL, tool_calls INTEGER NOT NULL, tool_failures INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, compactions INTEGER NOT NULL, answer_chars INTEGER NOT NULL, answer_words INTEGER NOT NULL, cost_usd_micro INTEGER NOT NULL, cost_credits_micro INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, permission_mode TEXT NOT NULL, PRIMARY KEY (session_id, run_id)) WITHOUT ROWID;");
-        builder.Append($"CREATE INDEX {Table("run")}_by_start ON {Table("run")} (start_ms);");
-        foreach (var table in FactTables.All)
-        {
-            foreach (var level in new[] { RollupLevel.Quarter, RollupLevel.Day, RollupLevel.Month, RollupLevel.Year })
-            {
-                builder.Append(table.CreateSql(Prefix, level));
-            }
-        }
-
-        builder.Append($"CREATE TABLE {Table("extreme_q")} (session_id TEXT NOT NULL, q INTEGER NOT NULL, measure INTEGER NOT NULL, subject TEXT NOT NULL, value INTEGER NOT NULL, run_id TEXT, at_ms INTEGER NOT NULL, PRIMARY KEY (session_id, q, measure, subject)) WITHOUT ROWID;");
-        builder.Append($"CREATE INDEX {Table("extreme_q")}_by_q ON {Table("extreme_q")} (q);");
-        foreach (var level in new[] { RollupLevel.Day, RollupLevel.Month, RollupLevel.Year })
-        {
-            builder.Append($"CREATE TABLE {Table("extreme" + level.Suffix())} (p INTEGER NOT NULL, measure INTEGER NOT NULL, subject TEXT NOT NULL, value INTEGER NOT NULL, session_id TEXT NOT NULL, run_id TEXT, at_ms INTEGER NOT NULL, PRIMARY KEY (p, measure, subject)) WITHOUT ROWID;");
-        }
-
-        return builder.ToString();
     }
 }

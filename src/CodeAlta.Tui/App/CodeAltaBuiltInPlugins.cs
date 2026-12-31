@@ -103,7 +103,7 @@ internal static class CodeAltaBuiltInPlugins
             DisplayName = SR.T("Statistics"),
             Description = SR.T("Projects transient per-turn and session statistics from normalized agent events."),
             EnabledByDefault = true,
-            PluginType = typeof(StatisticsPlugin),
+            PluginType = typeof(StatisticsPlugin), ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach,
             Factory = static () => new StatisticsPlugin(StatisticsTerminalContributions.DecorateProjection),
         });
         registry.Add(new BuiltInPluginDefinition

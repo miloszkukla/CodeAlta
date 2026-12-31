@@ -32,7 +32,7 @@ store is an error. It must never trigger initialization of a replacement profile
    cleanup when the inventory or required Statistics archive is unavailable. Preserve
    explicit deletion with a warning about uncounted activity. Archiving remains reversible.
 5. **Verify persistence.** Exercise the same commands against local and document storage.
-   Create a session, draft, attachment, bookmark and plugin record. Restart the service,
+   Save a session, draft, attachment, bookmark and plugin state item. Restart the service,
    reconnect from a second host and compare the stored content. Test unavailable storage,
    stale writers, concurrent plugins and interrupted requests. Check for unexpected local
    profile writes when using document storage.

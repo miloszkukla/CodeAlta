@@ -10,8 +10,8 @@ using Command = XenoAtom.CommandLine.Command;
 
 namespace CodeAlta.Plugin.Statistics.Tests;
 
-/// <summary>The services of a plugin command in the tests: a real database and an <c>alta</c> that answers with the projects and the spaces.</summary>
-internal sealed class TestServices(IPluginDatabase database, IPluginAltaService? alta = null) : IPluginServices
+/// <summary>The services of a plugin command with an <c>alta</c> that answers with the projects and the spaces.</summary>
+internal sealed class TestServices : IPluginServices
 {
     private readonly NoopPluginServices _inner = NoopPluginServices.Create();
 
@@ -20,8 +20,6 @@ internal sealed class TestServices(IPluginDatabase database, IPluginAltaService?
     public IPluginUiService Ui => _inner.Ui;
 
     public IPluginStateStore State => _inner.State;
-
-    public IPluginDatabase Database { get; } = database;
 
     public IPluginWorkspaceService Workspace => _inner.Workspace;
 
@@ -33,9 +31,7 @@ internal sealed class TestServices(IPluginDatabase database, IPluginAltaService?
 
     public IPluginTaskService Tasks => _inner.Tasks;
 
-    public IPluginAltaService Alta { get; } = alta ?? _noAlta;
-
-    private static readonly NoopPluginAltaService _noAlta = new();
+    public IPluginAltaService Alta { get; } = new FakeAlta();
 }
 
 /// <summary>An <c>alta</c> that knows two projects and two spaces.</summary>
@@ -82,6 +78,13 @@ public sealed class StatisticsPluginTests
     /// </summary>
     private static string LocalZone => TimeZoneInfo.Local.Id;
 
+    private static StatisticsPlugin PluginWithStore(QueryHarness harness)
+    {
+        var plugin = new StatisticsPlugin();
+        plugin.AttachStore(harness.Store.Store);
+        return plugin;
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(StatisticsPlugin plugin, IPluginServices services, params string[] args)
     {
         var stdout = new StringWriter();
@@ -114,8 +117,8 @@ public sealed class StatisticsPluginTests
     public async Task TheCommands_ReadTheSameNumbersAsTheQueries()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
 
         var summary = await RunAsync(plugin, services, "summary", "--period", "2026-04-01..2026-09-30", "--by", "month");
         var series = await RunAsync(plugin, services, "series", "tokens", "--period", "2026-04-01..2026-09-30", "--by", "month", "--group", "provider");
@@ -153,8 +156,8 @@ public sealed class StatisticsPluginTests
     public async Task TheCommands_GiveTheNumbersComputedFromTheRunsAndTheSessions()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
         var request = new StatisticsRequest { Period = "2026-04-01..2026-09-30", Frequency = StatisticsFrequency.Month };
 
         var atOnce = await RunAsync(plugin, services, "series", "sessions-at-once", "--period", "2026-04-01..2026-09-30", "--by", "month");
@@ -190,8 +193,8 @@ public sealed class StatisticsPluginTests
     public async Task AProjectFilter_IsResolvedThroughTheProjectsOfTheHost()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone);
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
 
         var byName = await RunAsync(plugin, services, "summary", "--period", "2026-04-01..2026-09-30", "--project", "Alpha");
         var bySpace = await RunAsync(plugin, services, "summary", "--period", "2026-04-01..2026-09-30", "--space", "work");
@@ -210,9 +213,9 @@ public sealed class StatisticsPluginTests
     [TestMethod]
     public async Task TheCommands_RefuseWhatTheyCannotAnswer_WithAStableError()
     {
-        await using var harness = await QueryHarness.CreateAsync();
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        await using var harness = await QueryHarness.CreateAsync(LocalZone);
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
 
         var period = await RunAsync(plugin, services, "summary", "--period", "soon");
         var metric = await RunAsync(plugin, services, "series", "colors");
@@ -220,7 +223,7 @@ public sealed class StatisticsPluginTests
         var kind = await RunAsync(plugin, services, "top", "ghosts");
         var by = await RunAsync(plugin, services, "summary", "--by", "fortnight");
         var session = await RunAsync(plugin, services, "session", "no-such-session");
-        var noDatabase = await RunAsync(plugin, NoopPluginServices.Create(), "summary");
+        var noDatabase = await RunAsync(new StatisticsPlugin(), NoopPluginServices.Create(), "summary");
         var choose = await RunAsync(plugin, services, "history", "read", "--days", "0");
         var notRunning = await RunAsync(plugin, services, "history", "pause");
 
@@ -277,8 +280,8 @@ public sealed class StatisticsPluginTests
     public async Task TheDetails_AreTheNamesOfTheQuery_AndAListIsRequired()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
         var request = new StatisticsRequest { Period = "2026-04-01..2026-09-30", Limit = 2 };
 
         foreach (var list in new[] { "shell-program", "alta-command", "changed-file-extension" })
@@ -307,8 +310,8 @@ public sealed class StatisticsPluginTests
     {
         // The life of a session ends today: the query it is compared with has the clock of the command, which is the one of the machine.
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: DateTimeOffset.UtcNow);
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
 
         // The projects the command learns from the host, for the query it is compared with.
         harness.Directory.Projects.AddRange([new ProjectInfo("project-0", "alpha", "Alpha", ["work"]), new ProjectInfo("project-1", "beta", "Beta", [])]);
@@ -334,8 +337,8 @@ public sealed class StatisticsPluginTests
     public async Task TheSessionOfAQuestion_AndItsSubAgents_ReachTheQuery()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
         string[] period = ["--period", "2026-01-01..2026-10-09", "--by", "month"];
         var request = new StatisticsRequest { Period = "2026-01-01..2026-10-09", Frequency = StatisticsFrequency.Month };
 
@@ -376,8 +379,8 @@ public sealed class StatisticsPluginTests
     public async Task TheComparison_TheOriginAndTheKindOfTool_ReachTheQuery()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
         string[] period = ["--period", "2026-06-01..2026-06-30", "--by", "week", "--week-start", "monday"];
         var request = new StatisticsRequest { Period = "2026-06-01..2026-06-30", Frequency = StatisticsFrequency.Week, WeekStart = DayOfWeek.Monday };
 
@@ -419,8 +422,8 @@ public sealed class StatisticsPluginTests
     public async Task TheWeeksOfACommand_StartOnTheDayAsked_AndOnTheDayOfTheComputerOtherwise()
     {
         await using var harness = await QueryHarness.CreateAsync(LocalZone, now: new DateTimeOffset(2026, 10, 9, 12, 0, 0, TimeSpan.Zero));
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
         // A period that starts on a Wednesday: its second bucket is the first whole week.
         string[] weeks = ["series", "tokens", "--period", "2026-06-03..2026-06-30", "--by", "week"];
         static DayOfWeek FirstWholeWeek(string stdout)
@@ -461,10 +464,10 @@ public sealed class StatisticsPluginTests
     [TestMethod]
     public async Task AnError_IsOneRecordWithItsCodeItsExitCodeAndItsSentence()
     {
-        await using var harness = await QueryHarness.CreateAsync();
-        var plugin = new StatisticsPlugin();
+        await using var harness = await QueryHarness.CreateAsync(LocalZone);
+        var plugin = PluginWithStore(harness);
 
-        var result = await RunAsync(plugin, new TestServices(harness.Store.Database, new FakeAlta()), "summary", "--period", "so\"on");
+        var result = await RunAsync(plugin, new TestServices(), "summary", "--period", "so\"on");
 
         var lines = result.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.AreEqual(1, lines.Length, result.Stderr);
@@ -583,9 +586,9 @@ public sealed class StatisticsPluginTests
     [TestMethod]
     public async Task TheStatusOfAProcessThatReadsNothing_IsReadFromTheStore()
     {
-        await using var harness = await QueryHarness.CreateAsync(chosen: false);
-        var plugin = new StatisticsPlugin();
-        var services = new TestServices(harness.Store.Database, new FakeAlta());
+        await using var harness = await QueryHarness.CreateAsync(LocalZone, chosen: false);
+        var plugin = PluginWithStore(harness);
+        var services = new TestServices();
 
         var before = Single((await RunAsync(plugin, services, "status")).Stdout);
         await harness.Store.Store.SetMetaAsync(new Dictionary<string, string?> { ["history.choice"] = "days:30", ["history.paused"] = "1", ["history.complete_from_day"] = "20260901", ["history.floor_day"] = "20260910" });
@@ -660,6 +663,7 @@ public sealed class StatisticsPluginTests
                     DisplayName = "Statistics",
                     PluginType = typeof(StatisticsPlugin),
                     Factory = () => created = new StatisticsPlugin(journals, TimeSpan.Zero, TimeSpan.Zero),
+                    ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach,
                 },
             ],
         });
@@ -711,6 +715,59 @@ public sealed class StatisticsPluginTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ReenablingStatistics_OpensAFreshStoreOverTheSameDatabaseAndCancelsTheOldStore(bool documents)
+    {
+        using var temp = new TempFolder();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: documents);
+        var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.Path });
+        var journals = new FakeJournalCatalog();
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = temp.Path,
+            ApplicationDatabase = application.Database,
+            Frontend = PluginFrontends.Desktop,
+            BuiltIns =
+            [
+                new BuiltInPluginDefinition
+                {
+                    Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin),
+                    Factory = () => StatisticsPlugin.CreateForDesktop(journals),
+                    ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach,
+                },
+            ],
+        });
+
+        var first = runtime.ActivePlugins.Single().Instance as StatisticsPlugin;
+        Assert.IsNotNull(first);
+        Assert.IsNotNull(first.Statistics);
+        var original = await first.OpenStoreAsync(default);
+        Assert.IsNotNull(original);
+        await original.SetMetaAsync(new Dictionary<string, string?> { ["marker"] = "saved" });
+
+        config.SaveGlobalPluginEnabled("statistics", false);
+        Assert.AreEqual(PluginPackageChange.Stopped, await runtime.ApplyBuiltInAsync("statistics"));
+        Assert.IsNull(first.Statistics);
+        Assert.IsEmpty(runtime.ActivePlugins);
+
+        config.SaveGlobalPluginEnabled("statistics", true);
+        Assert.AreEqual(PluginPackageChange.Started, await runtime.ApplyBuiltInAsync("statistics"));
+        var second = runtime.ActivePlugins.Single().Instance as StatisticsPlugin;
+        Assert.IsNotNull(second);
+        Assert.AreNotSame(first, second);
+        Assert.IsNotNull(second.Statistics);
+        var reopened = await second.OpenStoreAsync(default);
+        Assert.IsNotNull(reopened);
+        Assert.AreNotSame(original, reopened);
+        Assert.AreSame(application.Database, runtime.ApplicationDatabase);
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            original.SetMetaAsync(new Dictionary<string, string?> { ["marker"] = "stale" }).AsTask());
+        Assert.AreEqual("saved", (await reopened.GetAllMetaAsync())["marker"]);
+    }
+
+    [TestMethod]
     public async Task InTheTerminal_OrWithoutAWindow_ThePluginReadsNothing()
     {
         using var temp = new TempFolder();
@@ -726,7 +783,15 @@ public sealed class StatisticsPluginTests
                 StateRoot = temp.Path,
                 ApplicationDatabase = database ? application : null,
                 Frontend = frontend,
-                BuiltIns = [new BuiltInPluginDefinition { Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin), Factory = () => created = new StatisticsPlugin(journals, TimeSpan.Zero, TimeSpan.Zero) }],
+                BuiltIns =
+                [
+                    new BuiltInPluginDefinition
+                    {
+                        Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin),
+                        Factory = () => created = new StatisticsPlugin(journals, TimeSpan.Zero, TimeSpan.Zero),
+                        ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach,
+                    },
+                ],
             });
             try
             {
@@ -772,6 +837,7 @@ public sealed class StatisticsPluginTests
                 {
                     Id = "statistics", DisplayName = "Statistics", PluginType = typeof(StatisticsPlugin), Frontends = PluginFrontends.All | PluginFrontends.Cli,
                     Factory = () => created = new StatisticsPlugin(journals, HistoryChoice.FromToday, TimeSpan.Zero, TimeSpan.Zero),
+                    ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach,
                 },
             ],
         });

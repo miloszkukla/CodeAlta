@@ -28,7 +28,7 @@ In a CodeAlta Desktop session, `alta ui activate` gives the session the tools fo
 ## Shape of a plugin
 
 - Use a public class with a public parameterless constructor, derived from `PluginBase` in `CodeAlta.Plugins.Abstractions`. Give it a unique `[Plugin("<id>")]` key matching its folder. Override only the contributions it needs.
-- The host reads the contribution list at startup. Return a fixed set and compute changing values in callbacks. Keep UI callbacks cheap: read state already in memory, not files or the network. Reload creates a new instance. Save small documents with `Services.State` and [typed records](#typed-records) with `Services.Database`.
+- The host reads the contribution list at startup. Return a fixed set and compute changing values in callbacks. Keep UI callbacks cheap: read state already in memory, not files or the network. Reload creates a new instance. Save small durable items with [`Services.State`](#plugin-state).
 - Use `Frontends` on `[Plugin(...)]` when a plugin is for one host. `PluginFrontends.All` covers Desktop and TUI, not headless hosts; include `PluginFrontends.Cli` (for `altacli` and `altanode`) or `PluginFrontends.Node` (for `altanode` alone) explicitly so a headless host loads it.
 - Add a NuGet package with `#:package Name@Version`, and split larger plugins across multiple C# files with `#:include "helpers/**/*.cs"` (and `#:exclude` when needed). Do not edit the build files CodeAlta generates in the root that holds the plugins. Keep secrets out of source and logs.
 
@@ -42,37 +42,13 @@ In a CodeAlta Desktop session, `alta ui activate` gives the session the tools fo
 - **Settings.** Declare ordinary user preferences with `GetSettings()` and read them through `Services.Settings`, not by opening the config file. Do not grant agents write access to settings that protect data or access. For a custom Settings page, use a canvas with `PluginCanvasPlacement.Settings`.
 - **Logging.** Add `using XenoAtom.Logging;` for extension methods such as `Logger.Info(...)`.
 
-## Typed records
+## Plugin state
 
-The switch to typed collections is a breaking change. Port plugins that used database connection callbacks and rebuild them. Keep collection names lowercase and IDs stable. IDs are case-sensitive. Cross-plugin queries are unsupported.
+Use `Services.State` for small JSON items. Choose `PluginStateScope.User` for shared user data, `Instance` for one instance, `Project` for the plugin's project or the selected project, and `Session` for the selected session. The last two require an available project or session.
 
-Use source-generated JSON for each record type. Put the imports at the top of `plugin.cs` and the types outside the plugin class.
+Pass a single item name to `ReadJsonAsync<T>`, `WriteJsonAsync` and `DeleteAsync`. A read of a missing item returns `default`. A write replaces the whole item. Keep related updates serialized. Avoid direct file access because `GetDirectory` may return a logical path. Verify persistence by reloading the [saved-data](samples/saved-data/) sample and running its command again.
 
-```csharp
-using System.Text.Json.Serialization;
-using CodeAlta.Core.Storage;
-using CodeAlta.Plugins.Abstractions;
-
-internal sealed record Note(string Title);
-[JsonSerializable(typeof(Note))]
-internal sealed partial class NoteJson : JsonSerializerContext;
-```
-
-In an async callback, filter on serialized field names. A batch applies all changes together. For example, to move a draft to an unused ID, check both records in the same commit.
-
-```csharp
-var db = Services.Database;
-if (!db.HasDatabase) return;
-var notes = db.Collection("notes", NoteJson.Default.Note);
-var trips = await notes.QueryAsync(
-    [new ProfileFilter(nameof(Note.Title), "Trip", ProfileComparison.StartsWith)], token);
-var draft = await notes.GetAsync("draft", token);
-if (draft is not null)
-    await db.CommitAsync(
-        [notes.Put("published", draft.Value, ""), notes.Delete(draft.Id, draft.Version)], token);
-```
-
-Pass `""` to create only if the ID is free or the record's `Version` to guard an edit. Omitting the version allows an unconditional write. For a single write, `PutAsync` returns the new version. On `ProfileConflictException`, reload the affected records and reconsider the change. Verify persistence by reloading the plugin and reading the record again.
+Host API 2.0.0 removes the shared plugin database API. Port plugins that used it and rebuild them. Existing tables are not converted to plugin state.
 
 ## Contribution index
 
@@ -111,7 +87,6 @@ Pass the API type to `alta plugin api`, then read `plugin.cs` in the linked samp
 | Startup contribution | `GetStartupContributions()` | `PluginStartupContribution` | — |
 | TUI command-line command | `GetCommandLineContributions()` | `PluginBase` | — |
 | Persistent data | `Services.State` | `IPluginStateStore` | [saved-data](samples/saved-data/) |
-| Typed records | `Services.Database` | `IPluginDatabase` | [Typed records](https://codealta.io/docs/plugins/developers/#typed-records) |
 | Run `alta` commands in-process | `Services.Alta` | `IPluginAltaService` | [Agent tools and alta](https://codealta.io/docs/plugins/developers/#agent-tools-and-alta) |
 | Assigned spaces and other host services | `Services.Spaces`, `Services` | `IPluginServices` | [Lifecycle and data](https://codealta.io/docs/plugins/developers/#lifecycle-and-data) |
 | Plugin-lifetime work | `Tasks.Run` | `IPluginTaskService` | [background-task](samples/background-task/) |

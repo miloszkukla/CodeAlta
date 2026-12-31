@@ -28,6 +28,10 @@ public sealed record BuiltInPluginDefinition
     /// </remarks>
     public required Func<PluginBase> Factory { get; init; }
 
+    // Only the host can register this callback. Bind a domain store to the new instance
+    // before it advertises capabilities, without exposing the database in plugin services.
+    internal Action<PluginBase, CodeAlta.Catalog.IApplicationDatabase, CancellationToken>? ConfigureStorage { get; init; }
+
     /// <summary>Gets the concrete plugin type, when known without invoking the factory.</summary>
     public Type? PluginType { get; init; }
 

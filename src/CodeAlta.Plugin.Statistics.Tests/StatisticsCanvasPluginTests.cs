@@ -67,22 +67,23 @@ public sealed class StatisticsCanvasPluginTests
     [TestMethod]
     public async Task ThePlugin_HasNoCanvasButtonOrCommand_WhereItReadsNothing()
     {
-        var store = await StoreHarness.CreateAsync();
-        await using var _ = store;
+        await using var store = await StoreHarness.CreateAsync(TimeZoneInfo.Local);
+        var services = new WindowServices();
 
         // CodeAlta TUI: the plugin is made without journals.
         var tui = new StatisticsPlugin();
-        var services = new WindowServices(store.Database);
+        tui.AttachStore(store.Store);
         tui.AttachRuntimeContext(services.Context(PluginFrontends.Terminal));
         // The same plugin, made for the window, in an application that is not the window.
         var elsewhere = StatisticsPlugin.CreateForDesktop(new FakeJournalCatalog());
+        elsewhere.AttachStore(store.Store);
         elsewhere.AttachRuntimeContext(services.Context(PluginFrontends.Terminal));
         // The window, with a host that has no database.
         var noDatabase = StatisticsPlugin.CreateForDesktop(new FakeJournalCatalog());
-        var bare = new WindowServices(NoopPluginServices.Create().Database);
-        noDatabase.AttachRuntimeContext(bare.Context(PluginFrontends.Desktop));
-        // A desktop plugin that is not given a database is the same as one without journals.
+        noDatabase.AttachRuntimeContext(services.Context(PluginFrontends.Desktop));
+        // A desktop plugin with a store still needs journals.
         var withoutJournals = new StatisticsPlugin();
+        withoutJournals.AttachStore(store.Store);
         withoutJournals.AttachRuntimeContext(services.Context(PluginFrontends.Desktop));
 
         foreach (var plugin in new[] { tui, elsewhere, noDatabase, withoutJournals })

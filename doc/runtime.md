@@ -419,8 +419,8 @@ and of the sessions they started, and reports how each run ended from the journa
   project catalog untouched. It represents a folder outside the catalog as a transient project.
 - **CLI storage.** Each run supplies a private `SessionDatabase` for session and artifact indexes, conversation
   headers and pending resumes. The CLI disposes it with the scratchpads after the host stops. The host opens the
-  selected profile's `ApplicationDatabase` for bookmarks and plugin records. With `--isolated` or `--ephemeral`
-  both services use the private database for the duration of the run.
+  selected profile's `ApplicationDatabase` for bookmarks. With `--isolated` or `--ephemeral`, bookmarks also use
+  the private database for the duration of the run.
 
 ## Sessions shared with other processes
 

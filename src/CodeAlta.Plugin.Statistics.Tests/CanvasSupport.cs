@@ -1,13 +1,14 @@
 using System.Text.Json;
 using CodeAlta.Plugin.Statistics.Canvas;
 using CodeAlta.Plugin.Statistics.History;
+using CodeAlta.Plugin.Statistics.Store;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Statistics.Tests;
 
-/// <summary>The services of a plugin that has a window: a real database, the projects of <see cref="FakeAlta"/>, a canvas service and a button service that record what they are asked.</summary>
-internal sealed class WindowServices(IPluginDatabase database) : IPluginServices
+/// <summary>The projects of <see cref="FakeAlta"/> and the canvas and button services of a window.</summary>
+internal sealed class WindowServices : IPluginServices
 {
     private readonly NoopPluginServices _inner = NoopPluginServices.Create();
 
@@ -20,8 +21,6 @@ internal sealed class WindowServices(IPluginDatabase database) : IPluginServices
     public IPluginUiService Ui => RecordingUi;
 
     public IPluginStateStore State => _inner.State;
-
-    public IPluginDatabase Database { get; } = database;
 
     public IPluginWorkspaceService Workspace => _inner.Workspace;
 
@@ -251,10 +250,13 @@ internal sealed class CanvasPluginHarness : IAsyncDisposable
     public static async Task<CanvasPluginHarness> CreateAsync(StoreHarness? store = null, TimeSpan? startDelay = null, PluginFrontends frontend = PluginFrontends.Desktop, ManualTime? time = null)
     {
         var owns = store is null;
-        store ??= await StoreHarness.CreateAsync();
+        store ??= await StoreHarness.CreateAsync(TimeZoneInfo.Local);
         var journals = new FakeJournalCatalog();
         var plugin = new StatisticsPlugin(journals, startDelay ?? TimeSpan.FromHours(1), TimeSpan.Zero, time);
-        var services = new WindowServices(store.Database);
+        var services = new WindowServices();
+        plugin.AttachStore(store.TimeZone.Id == TimeZoneInfo.Local.Id
+            ? store.Store
+            : StatisticsStore.Create(store.Application, new LocalDays(TimeZoneInfo.Local)));
         plugin.AttachRuntimeContext(services.Context(frontend));
         await plugin.OnActivatedAsync();
         return new CanvasPluginHarness(plugin, services, store, journals, owns);

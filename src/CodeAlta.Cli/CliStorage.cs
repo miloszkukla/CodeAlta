@@ -18,7 +18,7 @@ internal enum CliStorageMode
 
 /// <summary>
 /// The roots of a run. Every run has its own session index and scratchpads and takes no <c>alta.lock</c>.
-/// Visible runs share bookmarks and plugin records with the selected instance.
+/// Visible runs share bookmarks with the selected instance.
 /// </summary>
 /// <param name="Mode">The mode.</param>
 /// <param name="Ephemeral">Whether the state root is a temporary folder deleted at the end (<c>--ephemeral</c>).</param>
@@ -39,7 +39,7 @@ internal sealed record CliStorage(CliStorageMode Mode, bool Ephemeral, string Gl
     public bool IsolatedProfile { get; init; }
 
     /// <summary>
-    /// Gets whether bookmarks and plugin records belong to the selected profile across runs.
+    /// Gets whether bookmarks belong to the selected profile across runs.
     /// </summary>
     public bool UsesProfileDatabase => !Ephemeral && Mode != CliStorageMode.Isolated && !IsolatedProfile;
 
