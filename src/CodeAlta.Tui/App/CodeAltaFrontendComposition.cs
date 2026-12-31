@@ -112,7 +112,7 @@ internal sealed class CodeAltaFrontendComposition
             () => frontendEvents.Publish(new PromptAvailabilityChangedEvent()),
             frontend.UpdatePromptImageAttachmentsUi);
         var configStore = new CodeAltaConfigStore(catalogOptions);
-        var modelProviderPreferences = new ModelProviderPreferenceCoordinator(configStore, CodeAlta.Tui.Views.CodeAltaApp.UiLogger);
+        var modelProviderPreferences = new ModelProviderPreferenceCoordinator(configStore, CodeAlta.Tui.Views.CodeAltaApp.UiLogger, modelProviderRegistry);
         var agentPromptPreferences = new AgentPromptPreferenceCoordinator();
         ShellSessionStateCoordinator? sessionStateCoordinator = null;
         var askService = new AltaAskService();
@@ -334,10 +334,7 @@ internal sealed class CodeAltaFrontendComposition
             sessionProviderSwitchCoordinator.CanSelectSessionProvider,
             (session, tab, targetProviderId) => sessionProviderSwitchCoordinator.SwitchSessionProviderAsync(session, tab, targetProviderId),
             () => frontendEvents.Publish(new SelectionChangedEvent()),
-            () => configStore.LoadGlobalProviderDefinitions(includeDisabled: true)
-                .Where(static definition => definition.Enabled != false)
-                .Select(static definition => definition.ProviderKey)
-                .ToArray(),
+            () => ProviderFrontendCoordinator.EnabledProviderKeys(configStore.LoadGlobal(), modelProviderStates),
             () => modelProviderPreferences.GetDraftModelProviderPreference(
                 sessionStateCoordinator.ViewState,
                 sessionStateCoordinator.Selection.Target is WorkspaceTarget.Draft { IsGlobal: true }

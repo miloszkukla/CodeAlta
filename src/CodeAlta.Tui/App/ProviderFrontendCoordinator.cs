@@ -17,6 +17,7 @@ internal sealed class ProviderFrontendCoordinator
 {
     private readonly CodeAltaOwnedServices? _ownedServices;
     private readonly CodeAltaConfigStore _configStore;
+    private readonly PluginModelProviderTypes? _pluginProviderTypes;
     private readonly ModelProviderInitializationCoordinator _modelProviderInitializationCoordinator;
     private readonly Dictionary<string, ModelProviderState> _modelProviderStates;
     private readonly Action<Action> _dispatchToUi;
@@ -31,7 +32,8 @@ internal sealed class ProviderFrontendCoordinator
         Dictionary<string, ModelProviderState> modelProviderStates,
         Action<Action> dispatchToUi,
         FrontendEventPublisher frontendEvents,
-        Action<string, bool, StatusTone> setStatus)
+        Action<string, bool, StatusTone> setStatus,
+        PluginModelProviderTypes? pluginProviderTypes = null)
     {
         ArgumentNullException.ThrowIfNull(catalogOptions);
         ArgumentNullException.ThrowIfNull(modelProviderInitializationCoordinator);
@@ -41,6 +43,7 @@ internal sealed class ProviderFrontendCoordinator
         ArgumentNullException.ThrowIfNull(setStatus);
 
         _ownedServices = ownedServices;
+        _pluginProviderTypes = ownedServices?.PluginProviderTypes ?? pluginProviderTypes;
         _configStore = new CodeAltaConfigStore(catalogOptions);
         _modelProviderInitializationCoordinator = modelProviderInitializationCoordinator;
         _modelProviderStates = modelProviderStates;
@@ -52,11 +55,23 @@ internal sealed class ProviderFrontendCoordinator
     public IReadOnlyList<CodeAltaProviderDocument> LoadProviderDefinitions()
     {
         // Edit normalized overrides, not runtime definitions with inherited defaults filled in.
-        var definitions = _configStore.LoadGlobal().Providers?.Values
+        var document = _configStore.LoadGlobal();
+        var definitions = document.Providers?.Values
             .OrderBy(static definition => definition.DisplayName ?? definition.ProviderKey, StringComparer.OrdinalIgnoreCase)
             .ToArray() ?? [];
-        _hasAnyEnabledProviders = definitions.Any(static definition => definition.Enabled != false);
+        _hasAnyEnabledProviders = EnabledProviderKeys(document, _modelProviderStates).Count > 0;
         return definitions;
+    }
+
+    // Startup and the selector summary include every enabled built-in, even one that failed to
+    // register. The host only registers enabled plugin providers, leaving unknown sections out.
+    internal static IReadOnlyList<string> EnabledProviderKeys(CodeAltaConfigDocument document, IReadOnlyDictionary<string, ModelProviderState> states)
+    {
+        var builtIns = document.Providers?.Values.Where(static provider => provider.Enabled != false)
+            .Select(static provider => provider.ProviderKey) ?? [];
+        var plugins = document.UnsupportedProviders.Where(provider => states.ContainsKey(provider.ProviderKey))
+            .Select(static provider => provider.ProviderKey);
+        return builtIns.Union(plugins, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     public string ConfigurationPath => _configStore.ConfigPath;
@@ -65,25 +80,21 @@ internal sealed class ProviderFrontendCoordinator
         => _configStore.LoadGlobalConfigContent();
 
     public CodeAltaConfigValidationResult ValidateProviderConfigurationContent(string? content)
-        => CodeAltaConfigStore.ValidateGlobalConfigContent(content, _configStore.ConfigPath,
-            _ownedServices is { } owned ? type => owned.PluginProviderTypes.Find(type) is not null : null);
+        => _pluginProviderTypes?.ValidateGlobalConfigContent(content, _configStore.ConfigPath)
+            ?? CodeAltaConfigStore.ValidateGlobalConfigContent(content, _configStore.ConfigPath);
 
     public bool HasAnyEnabledProviders()
     {
-        if (_hasAnyEnabledProviders is { } cached)
-        {
-            return cached;
-        }
-
-        var hasEnabledProviders = LoadProviderDefinitions().Any(static definition => definition.Enabled != false);
-        _hasAnyEnabledProviders = hasEnabledProviders;
-        return hasEnabledProviders;
+        if (_hasAnyEnabledProviders is null) _ = LoadProviderDefinitions();
+        return _hasAnyEnabledProviders == true;
     }
 
     public async Task<ProviderConfigurationSaveResult> SaveProviderConfigurationContentAsync(
         string? content,
         CancellationToken cancellationToken = default)
     {
+        if (ValidateProviderConfigurationContent(content) is { IsValid: false } validation)
+            throw new InvalidDataException(validation.Message ?? "CodeAlta configuration is invalid.");
         _configStore.SaveGlobalConfigContent(content);
         return await RefreshAfterProviderConfigurationSaveAsync(cancellationToken);
     }

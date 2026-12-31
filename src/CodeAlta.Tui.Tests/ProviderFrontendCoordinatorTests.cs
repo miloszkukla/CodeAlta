@@ -2,7 +2,9 @@ using CodeAlta.Agent;
 using CodeAlta.Tui.App;
 using CodeAlta.Tui.App.Events;
 using CodeAlta.Catalog;
+using CodeAlta.Hosting;
 using CodeAlta.Tui.Models;
+using CodeAlta.Tui.Presentation.Chat;
 using CodeAlta.Tui.Threading;
 using CodeAlta.Tui.ViewModels;
 
@@ -11,6 +13,116 @@ namespace CodeAlta.Tests;
 [TestClass]
 public sealed class ProviderFrontendCoordinatorTests
 {
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task NativeCodexOnly_StartupCountsRegisteredProvidersAndUsesConfiguredDefaults(bool enabled)
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        var content = $$"""
+            [providers.codex]
+            type = "codex-app-server"
+            enabled = {{(enabled ? "true" : "false")}}
+            model = "configured"
+            reasoning_effort = "low"
+            """;
+        File.WriteAllText(options.ConfigPath, content);
+        var store = new CodeAltaConfigStore(options);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        await using var registry = new ModelProviderRegistry();
+        var descriptors = types.RegisterOrReplace(registry, store, temp.Path, includeDisabled: false);
+        var coordinator = CreateCoordinator(options, descriptors, types);
+
+        Assert.AreEqual(enabled, coordinator.HasAnyEnabledProviders());
+        Assert.AreEqual(0, coordinator.LoadProviderDefinitions().Count);
+        Assert.AreEqual(enabled, coordinator.HasAnyEnabledProviders());
+        var states = ModelProviderPresentation.CreateProviderStates(descriptors);
+        var keys = ProviderFrontendCoordinator.EnabledProviderKeys(store.LoadGlobal(), states);
+        Assert.AreEqual(enabled ? 1 : 0, keys.Count);
+        if (enabled)
+        {
+            Assert.AreEqual("codex", keys.Single());
+            var state = states["codex"];
+            state.Models.Add(new AgentModelInfo("first"));
+            state.Models.Add(new AgentModelInfo("configured", DefaultReasoningEffort: AgentReasoningEffort.High,
+                SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.High]));
+            var preferences = new ModelProviderPreferenceCoordinator(store, CodeAlta.Tui.Views.CodeAltaApp.UiLogger, registry);
+            preferences.ApplyDraftModelProviderPreference(state, new SessionViewViewState(), null, null);
+            Assert.AreEqual("configured", state.SelectedModelId);
+            Assert.AreEqual(AgentReasoningEffort.Low, state.SelectedReasoningEffort);
+        }
+
+        Assert.AreEqual(content, File.ReadAllText(options.ConfigPath));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public void MixedProviders_SummaryCountsRegisteredPluginsAndTheirErrorsAlongsideBuiltIns()
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        File.WriteAllText(options.ConfigPath, """
+            [providers.codex]
+            type = "codex-app-server"
+            [providers.copilot]
+            type = "copilot"
+            [providers.disabled]
+            type = "codex-cli"
+            native_mode = true
+            enabled = false
+            [providers.future]
+            type = "unknown-plugin"
+            """);
+        var states = ModelProviderPresentation.CreateProviderStates(
+        [
+            new(ModelProviderIds.Codex, "Native", "codex-cli"),
+            new(ModelProviderIds.Copilot, "Copilot"),
+        ]);
+        var keys = ProviderFrontendCoordinator.EnabledProviderKeys(new CodeAltaConfigStore(options).LoadGlobal(), states);
+        CollectionAssert.AreEquivalent(new[] { "copilot", "codex" }, keys.ToArray());
+
+        states["copilot"].Availability = ModelProviderAvailability.Ready;
+        states["codex"].Availability = ModelProviderAvailability.Failed;
+        var failed = ModelProviderPresentation.BuildProviderSummaryMarkup(states.Values, isInitializing: false, configuredProviderKeys: keys);
+        StringAssert.Contains(failed, "2 configured");
+        StringAssert.Contains(failed, "1 error");
+
+        states["codex"].Availability = ModelProviderAvailability.Ready;
+        var ready = ModelProviderPresentation.BuildProviderSummaryMarkup(states.Values, isInitializing: false, configuredProviderKeys: keys);
+        StringAssert.Contains(ready, "2 active providers");
+        Assert.IsFalse(ready.Contains("1 configured", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task NativeCodexRawEditor_RejectsInvalidSettingsBeforeSaving()
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.Path };
+        const string original = "[providers.copilot]\ntype = \"codex-app-server\"\n";
+        File.WriteAllText(options.ConfigPath, original);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var coordinator = CreateCoordinator(options, pluginTypes: types);
+
+        var valid = coordinator.ValidateProviderConfigurationContent(original);
+        Assert.IsTrue(valid.IsValid, valid.Message);
+        Assert.IsNull(valid.Warning);
+        const string invalid = original + "permission_mode = \"plan\"\n";
+        var result = coordinator.ValidateProviderConfigurationContent(invalid);
+        Assert.IsFalse(result.IsValid);
+        StringAssert.Contains(result.Message, "providers.copilot");
+        StringAssert.Contains(result.Message, "permission_mode");
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => coordinator.SaveProviderConfigurationContentAsync(invalid));
+        Assert.AreEqual(original, File.ReadAllText(options.ConfigPath));
+        await plugin.OnDeactivatingAsync();
+    }
+
     [TestMethod]
     [DataRow("codex", "codealta_oauth")]
     [DataRow("copilot", "github_device_flow")]
@@ -235,15 +347,16 @@ public sealed class ProviderFrontendCoordinatorTests
         Assert.AreEqual(default, result);
     }
 
-    private static ProviderFrontendCoordinator CreateCoordinator(CatalogOptions options)
+    private static ProviderFrontendCoordinator CreateCoordinator(CatalogOptions options,
+        IReadOnlyList<ModelProviderDescriptor>? descriptors = null, PluginModelProviderTypes? pluginTypes = null)
     {
-        var states = new Dictionary<string, ModelProviderState>(StringComparer.OrdinalIgnoreCase);
+        var states = ModelProviderPresentation.CreateProviderStates(descriptors ?? []);
         var events = new FrontendEventPublisher(new InlineUiDispatcher());
         var initialization = new ModelProviderInitializationCoordinator(
             new ModelProviderInitializationService(new ModelProviderRegistry()),
-            [], states, static action => action(), events);
+            descriptors ?? [], states, static action => action(), events);
         return new ProviderFrontendCoordinator(null, options, initialization, states,
-            static action => action(), events, static (_, _, _) => { });
+            static action => action(), events, static (_, _, _) => { }, pluginTypes);
     }
 
     private sealed class InlineUiDispatcher : IUiDispatcher

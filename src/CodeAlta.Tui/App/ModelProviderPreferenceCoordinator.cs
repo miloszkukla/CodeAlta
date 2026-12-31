@@ -12,16 +12,27 @@ internal sealed class ModelProviderPreferenceCoordinator
     public const string GlobalProjectPreferenceKey = "4b03e143-8c55-4bcb-a08d-6fc2f99f1b2a";
 
     private readonly CodeAltaConfigStore _configStore;
+    private readonly IModelProviderRegistry? _providers;
     private readonly Logger _logger;
     private readonly Dictionary<string, DraftModelProviderPreference> _draftPreferencesByScope = new(StringComparer.OrdinalIgnoreCase);
 
-    public ModelProviderPreferenceCoordinator(CodeAltaConfigStore configStore, Logger logger)
+    public ModelProviderPreferenceCoordinator(CodeAltaConfigStore configStore, Logger logger, IModelProviderRegistry? providers = null)
     {
         ArgumentNullException.ThrowIfNull(configStore);
         ArgumentNullException.ThrowIfNull(logger);
 
         _configStore = configStore;
         _logger = logger;
+        _providers = providers;
+    }
+
+    private CodeAltaProviderPreference Defaults(ModelProviderId providerId, string? projectRoot)
+    {
+        var preference = _configStore.GetEffectiveProviderPreference(providerId.Value, projectRoot);
+        // The catalog keeps plugin settings outside the built-in provider definitions.
+        if (_providers?.TryGetProvider(providerId, out var descriptor) == true)
+            return new(preference.Model ?? descriptor.DefaultModelId, preference.ReasoningEffort ?? descriptor.DefaultReasoningEffort);
+        return preference;
     }
 
     public void ApplyDraftModelProviderPreference(
@@ -35,7 +46,7 @@ internal sealed class ModelProviderPreferenceCoordinator
 
         var scopeKey = BuildDraftScopeKey(draftProjectRoot);
         var projectPreferenceKey = BuildProjectPreferenceKey(draftProjectId);
-        var defaults = _configStore.GetEffectiveProviderPreference(providerState.ProviderId.Value, draftProjectRoot);
+        var defaults = Defaults(providerState.ProviderId, draftProjectRoot);
         _draftPreferencesByScope.TryGetValue(scopeKey, out var draftPreference);
         viewState.ProjectPreferences.TryGetValue(projectPreferenceKey, out var projectPreference);
         var preserveCurrentSelection = string.Equals(providerState.DraftScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase);
@@ -95,7 +106,7 @@ internal sealed class ModelProviderPreferenceCoordinator
         ArgumentNullException.ThrowIfNull(modelProviderStates);
 
         viewState.SessionPreferences.TryGetValue(tab.SessionView.SessionId, out var persistedPreference);
-        var defaults = _configStore.GetEffectiveProviderPreference(tab.ProviderId.Value, sessionProjectRoot);
+        var defaults = Defaults(tab.ProviderId, sessionProjectRoot);
         modelProviderStates.TryGetValue(tab.ProviderId.Value, out var providerState);
         var preferredModelId = tab.ModelId ?? tab.Session.ModelId ?? persistedPreference?.ModelId ?? defaults.Model;
         tab.ModelId = ResolveModelSelection(providerState?.Models ?? [], preferredModelId);
