@@ -18,6 +18,9 @@ internal sealed partial class CodexSession
     private readonly HashSet<string> _recoveredChildItems = new(StringComparer.Ordinal);
     private Exception? _nativeProjectionFailure;
 
+    internal Task? NativeToolCompletion(string callId)
+        => !_bridgeCalls.ContainsKey(callId) && _nativeTools.TryGetValue(callId, out var tool) ? tool.Completion.Task : null;
+
     internal void QuarantineNativeProjection(Exception failure)
     {
         if (_root is null) throw new InvalidOperationException("Only a native child projection can be quarantined.");

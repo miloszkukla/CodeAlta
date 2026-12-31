@@ -239,10 +239,36 @@ public sealed class CodexNativeChildRecoveryTests
         await using var runtime = new AgentRuntime(new("codex-server"), "Codex App Server", new() { StateRootPath = fixture.Core.Path,
             Providers = [new() { Provider = fixture.Core.Context.Provider, TurnExecutor = executor }] });
 
-        var view = (IAgentNativeSessionView)await runtime.ResumeSessionAsync(binding.SessionId, new() { NativeChildren = fixture.Host, OnPermissionRequest = DenyAsync }).WithinAsync(TestTime.Seconds(5));
+        var execution = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new AgentNativeChildHost
+        {
+            PrepareAsync = fixture.Host.PrepareAsync,
+            AttachedAsync = fixture.Host.AttachedAsync,
+            PrepareTurnAsync = (child, _, token) =>
+            {
+                execution.TrySetResult(token);
+                return fixture.Host.PrepareAsync(child, token);
+            },
+        };
+        var view = (IAgentNativeSessionView)await runtime.ResumeSessionAsync(binding.SessionId, new() { NativeChildren = host, OnPermissionRequest = DenyAsync }).WithinAsync(TestTime.Seconds(5));
         var callId = "codex:child-a:resumed-turn:resumed-command";
         var history = await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentActivityEvent>().Any(item => item.Kind == AgentActivityKind.ToolCall && item.Phase == AgentActivityPhase.Started && item.ActivityId == callId));
         var run = history.OfType<AgentActivityEvent>().Single(item => item.Kind == AgentActivityKind.Turn && item.Phase == AgentActivityPhase.Started && item.RunId?.Value == "codex:child-a:resumed-turn").RunId!.Value;
+        // A slow synchronous subscriber can still be consuming the last delta when the
+        // interrupted turn cancels host work. Force that ordering without delaying the reader.
+        var hostToken = await execution.Task.WithinAsync(TestTime.Seconds(5));
+        var canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (stop)
+        {
+            // Ensure the command worker has yielded and the turn reader is running independently.
+            await fixture.Server.NotifyAsync("turn/diff/updated", new JsonObject { ["threadId"] = "child-a", ["turnId"] = "resumed-turn", ["diff"] = "resumed diff" });
+            await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentSessionUpdateEvent>().Any(item => item.RunId == run && item.Kind == AgentSessionUpdateKind.DiffUpdated));
+        }
+        using var listener = view.Subscribe(item =>
+        {
+            if (stop && item is AgentContentDeltaEvent { Delta: "owned resumed output" })
+                canceled.TrySetResult(hostToken.WaitHandle.WaitOne(TestTime.Seconds(5)));
+        });
         await fixture.Server.NotifyAsync("item/commandExecution/outputDelta", new JsonObject { ["threadId"] = "child-a", ["turnId"] = "resumed-turn", ["itemId"] = "resumed-command", ["delta"] = "owned resumed output" });
         await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentContentDeltaEvent>().Any(item => item.Kind == AgentContentKind.CommandOutput && item.Delta == "owned resumed output"));
         if (stop)
@@ -259,6 +285,7 @@ public sealed class CodexNativeChildRecoveryTests
         await fixture.Server.ItemAsync("item/completed", "resumed-turn", completed, "child-a");
         if (stop) await fixture.Server.CompleteAsync("resumed-turn", "interrupted", threadId: "child-a");
         else await fixture.Server.TextTurnAsync("resumed-turn", "resumed child final answer", "child-a");
+        if (stop) Assert.IsTrue(await canceled.Task.WithinAsync(TestTime.Seconds(5)));
         history = await fixture.WaitForHistoryAsync(view, items => items.OfType<AgentActivityEvent>().Any(item => item.Kind == AgentActivityKind.Turn && item.RunId == run && item.Phase is AgentActivityPhase.Completed or AgentActivityPhase.Canceled));
 
         var result = history.OfType<AgentRawEvent>().Where(item => item.BackendEventType == "local.toolMessage")

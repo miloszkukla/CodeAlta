@@ -189,7 +189,15 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
 
         async Task SuperviseToolAsync(AgentMessagePart.ToolCall call, AgentRunTools tools)
         {
-            try { await ProjectToolAsync(call, runId, tools, execution.Token).ConfigureAwait(false); }
+            // An interrupted turn cancels host effects immediately. A native item that already
+            // completed can still be draining output and must commit its result before Idle.
+            var completion = engine.NativeToolCompletion(call.CallId);
+            using var projection = completion is null ? null : CancellationTokenSource.CreateLinkedTokenSource(token);
+            using var interruption = projection is null ? default : execution.Token.Register(() =>
+            {
+                if (!completion!.IsCompletedSuccessfully) projection.Cancel();
+            });
+            try { await ProjectToolAsync(call, runId, tools, projection?.Token ?? execution.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (execution.IsCancellationRequested && workerFailure is null) { }
             catch (Exception ex)
             {
