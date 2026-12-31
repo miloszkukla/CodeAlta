@@ -151,6 +151,22 @@ public sealed class DocumentPluginDatabaseTests
     }
 
     [TestMethod]
+    public async Task MissingHeader_DoesNotReinitializeCommittedPages()
+    {
+        using var temp = new TestTempDirectory();
+        await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
+        var database = application.Database;
+        var plugin = await CreateCounterAsync(database);
+        var documents = database.Documents!;
+        var head = documents.Get(Path.Combine(database.DatabasePath, "plugin-sql", "head.json"))!;
+        documents.Commit([new(head.Path, null, head.Version)]);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await CreateCounterAsync(database));
+        Assert.IsNull(documents.Get(head.Path));
+        documents.Commit([new(head.Path, head.Content, "", Json: true)]);
+        Assert.AreEqual(1L, await ReadCounterAsync(plugin));
+    }
+
+    [TestMethod]
     public async Task Read_IsReadOnlyAndSeesThePreviousCommitInsideAWrite()
     {
         using var temp = new TestTempDirectory();

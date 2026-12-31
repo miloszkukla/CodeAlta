@@ -17,6 +17,10 @@ internal sealed class PluginPageFile
     private readonly string _version;
     private readonly Dictionary<long, byte[]> _dirty = [];
     private ExceptionDispatchInfo? _failure;
+    private ProfileDocument? _firstPage;
+    private long _lastRead = -1;
+    private long _windowStart;
+    private IReadOnlyList<ProfileDocument?> _window = [];
 
     internal static string HeadPath(string databasePath) => Path.Combine(databasePath, "plugin-sql", "head.json");
 
@@ -25,6 +29,12 @@ internal sealed class PluginPageFile
         _store = store;
         _root = databasePath;
         var item = store.Get(HeadPath(_root));
+        if (item is null && store.Stat(PagePath(0)) is not null)
+        {
+            // A concurrent first migration can publish between these reads. Otherwise fail closed.
+            if (store.Stat(HeadPath(_root)) is not null) throw new ProfileConflictException();
+            throw new InvalidDataException("A plugin SQL page exists without its header.");
+        }
         _version = item?.Version ?? "";
         _head = item is null ? new(0, 0) : JsonSerializer.Deserialize(item.Content, PluginSqlJson.Default.PluginSqlHead)
             ?? throw new InvalidDataException("Missing plugin SQL header.");
@@ -42,11 +52,27 @@ internal sealed class PluginPageFile
     private string PagePath(long index)
         => Path.Combine(_root, "plugin-sql", "pages", index.ToString("D10", CultureInfo.InvariantCulture) + ".json");
 
+    // SQLite probes page zero several times when opening a connection. After two contiguous
+    // data reads, fetch at most 128 KiB per round trip. Validate each page only when consumed.
+    private ProfileDocument? LoadPage(long index)
+    {
+        if (index == 0) return _firstPage ??= _store.Get(PagePath(0));
+        var sequential = index == _lastRead + 1;
+        _lastRead = index;
+        var offset = index - _windowStart;
+        if (offset >= 0 && offset < _window.Count) return _window[(int)offset];
+        if (!sequential) return _store.Get(PagePath(index));
+        var count = (int)Math.Min(8, _head.Length / PageSize - index);
+        _window = _store.GetMany(Enumerable.Range(0, count).Select(i => PagePath(index + i)).ToArray());
+        _windowStart = index;
+        return _window[0];
+    }
+
     private byte[] Page(long index)
     {
         if (_dirty.TryGetValue(index, out var staged)) return staged;
         if (index >= _head.Length / PageSize) return new byte[PageSize];
-        var item = _store.Get(PagePath(index));
+        var item = LoadPage(index);
         if (item is null)
         {
             if (_store.Stat(HeadPath(_root))?.Version != _version) throw new ProfileConflictException();
@@ -116,7 +142,8 @@ internal sealed class PluginPageFile
         foreach (var (index, bytes) in _dirty)
         {
             var page = new PluginSqlPage(next.Revision, bytes);
-            changes.Add(new(PagePath(index), JsonSerializer.SerializeToUtf8Bytes(page, PluginSqlJson.Default.PluginSqlPage), Json: true));
+            var expected = index >= _head.Length / PageSize ? "" : index == 0 ? _firstPage?.Version : null;
+            changes.Add(new(PagePath(index), JsonSerializer.SerializeToUtf8Bytes(page, PluginSqlJson.Default.PluginSqlPage), expected, Json: true));
         }
         for (var index = Length / PageSize; index < _head.Length / PageSize; index++)
             changes.Add(new(PagePath(index), null));

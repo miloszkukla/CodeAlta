@@ -52,6 +52,9 @@ internal static unsafe class PluginSqliteVfs
     // Registration belongs to the SQLite library for the process lifetime. It is never the default.
     private static string Register()
     {
+        // The native registry retains pointers to both the method table and the managed callbacks.
+        if (typeof(PluginSqliteVfs).IsCollectible)
+            throw new NotSupportedException("The plugin SQLite VFS must run in the host assembly load context.");
         var name = "codealta-plugins-" + Guid.NewGuid().ToString("N");
         _methods = (Methods*)RuntimeHelpers.AllocateTypeAssociatedMemory(typeof(PluginSqliteVfs), sizeof(Methods));
         *_methods = new Methods
@@ -108,6 +111,7 @@ internal static unsafe class PluginSqliteVfs
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int FullPath(Vfs* vfs, byte* path, int capacity, byte* output)
     {
+        if (path == null || output == null || capacity <= 0) return CannotOpen;
         var source = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(path);
         if (source.Length >= capacity) return CannotOpen;
         source.CopyTo(new Span<byte>(output, capacity));
