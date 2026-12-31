@@ -5,7 +5,7 @@ window: a .NET process that owns the runtime, and a React page in a web view tha
 how it is put together and why. What the user sees and does is in the user guide under `site/docs`; build and
 run steps are in [`src/CodeAlta/README.md`](../src/CodeAlta/README.md).
 
-For the remaining browser storage dependencies and migration tests, see [A stateless browser client](stateless-browser.md).
+See [browser state ownership](stateless-browser.md) for the data held by the page and the host.
 
 ## Responsibilities
 

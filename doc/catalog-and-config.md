@@ -68,17 +68,17 @@ The installer checks the release digest again before using a restored package.
 ### SQL plugin compatibility
 
 A logical path containing `.sqlite3` can be a namespace for documents. Only local database providers
-use a physical SQLite file. In new document profiles each SQL plugin gets a separate logical
+use a physical SQLite file. In document profiles each SQL plugin gets a separate logical
 database under `data/alta.sqlite3/plugin-sql/<owner hash>/`. The ID uses the full plugin owner so a
 write to one plugin never advances another plugin's header. A prefix lookup in `owners/` allows
 the uninstaller to list tables. It is created and removed atomically with the schema. SQL joins and
 transactions across plugins are unavailable in this layout.
 
-Existing document profiles with a shared `plugin-sql/head.json` retain the shared database, including
-its original conflict behavior. There is no automatic conversion. Upgrade all hosts of a profile
-together. An older host cannot read the partitioned layout.
+The host checks for the experimental SQL projection and shared plugin database when it opens
+the application database. Either marker requires a fresh profile. This prevents a host from
+silently hiding old tables or writing a second layout into the same profile.
 
-The host registers a private SQLite virtual file system
+The host registers a private [SQLite virtual file system](https://sqlite.org/vfs.html)
 (VFS) for this purpose. Each callback uses a fresh unpooled connection. The VFS loads individual
 16 KiB pages by ID on demand. Temporary tables and the rollback journal are volatile. A successful
 write commits its dirty pages, any truncation and the versioned head in one conditional batch.
@@ -139,11 +139,12 @@ Two roots, because two instances may run on one profile:
   application database, view state, drafts, scratchpads. It is the global root for the normal instance and `~/.alta/dev/`
   for the developer instance (`--dev`, `CodeAltaInstanceProfile` in `CodeAlta.Hosting`).
 
-Why: two processes must never write the same journal or database, but a developer instance must see the user's real
-providers, prompts and plugins. Each instance holds the lock of its state root (`alta.lock`), so one instance of each
-kind runs at a time. The command line runs beside an instance on the same state root without that lock: it writes only
-the journals of its sessions (with a private database), names them in markers, and the lease of each session keeps one
-writer per session ([runtime](runtime.md#sessions-shared-with-other-processes)). A host with a separate state root only creates the coordinator
+Each instance holds the lock of its state root (`alta.lock`), so one instance of each kind runs at a time.
+The developer instance can still see the user's providers, prompts and plugins. The CLI runs alongside
+an instance without taking that lock. An ordinary run shares the profile database for bookmarks and
+plugin data and uses a private session index. Isolated and ephemeral runs use private databases.
+Session markers and leases keep one writer per journal ([runtime](runtime.md#sessions-shared-with-other-processes)).
+A host with a separate state root only creates the coordinator
 `AGENTS.md` of the global root when it is missing, and on its first run seeds its view state from the normal instance's
 per-project provider preferences.
 

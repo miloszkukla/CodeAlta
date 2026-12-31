@@ -430,8 +430,11 @@ directory on disk. Using `System.IO.File` directly at that path bypasses the sel
 
 Check `Services.Database.HasDatabase` before using the database. Some hosts only provide the catalog.
 Call `MigrateAsync`, `ReadAsync` and `WriteAsync` with the supplied `SqliteConnection` on either backend.
-The host manages the transaction. Keep commands and readers within the callback and use `TablePrefix`
-for your schema. Avoid relying on a filename or opening a second connection from its connection string.
+Create schema objects in `MigrateAsync` using `TablePrefix`. A plugin can join its own tables, use
+indexes and views, and run parameterized statements and savepoints within a write. The host owns the
+connection, transaction and journal mode. Keep commands and readers inside the callback. Opening a
+second connection from its connection string, attaching other databases and querying another plugin's
+tables are outside the contract.
 
 On document storage the host loads the pages a SQL statement needs and commits changed pages directly
 to the provider. SQL execution stays in the bundled SQLite engine. A competing client may cause a
