@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
@@ -69,11 +70,15 @@ public sealed partial class PluginApiReference
         // The format of artifacts, which the contracts of artifacts are written with and a plugin is compiled against.
         assemblies.Add(typeof(CodeAlta.Artifacts.ArtifactManifest).Assembly);
         var agent = typeof(CodeAlta.Agent.AgentToolDefinition).Assembly;
-        foreach (var assembly in assemblies.Append(agent)) ReadDocumentation(documentationDirectory ?? AppContext.BaseDirectory, assembly);
+        foreach (var assembly in assemblies.Append(agent).Append(typeof(ProfileFilter).Assembly)) ReadDocumentation(documentationDirectory ?? AppContext.BaseDirectory, assembly);
 
         var types = new List<Type>();
         var seen = _types;
         var pending = new Queue<Type>(assemblies.SelectMany(static assembly => assembly.GetExportedTypes()).Where(static type => !IsCompilerGenerated(type)));
+        // Include the public record query and conflict types without advertising other host storage APIs.
+        pending.Enqueue(typeof(ProfileFilter));
+        pending.Enqueue(typeof(ProfileComparison));
+        pending.Enqueue(typeof(ProfileConflictException));
         while (pending.TryDequeue(out var type))
         {
             if (!seen.Add(type)) continue;

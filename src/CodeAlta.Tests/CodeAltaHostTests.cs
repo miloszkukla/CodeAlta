@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Hosting;
@@ -106,16 +107,16 @@ public sealed class CodeAltaHostTests
             Assert.AreEqual(Path.Combine(developerState, "data", "alta.sqlite3"), database.DatabasePath);
             Assert.AreSame(database, host.PluginRuntime.ApplicationDatabase);
             Assert.IsTrue(pluginDatabase.HasDatabase);
-            Assert.AreEqual("sample_", pluginDatabase.TablePrefix);
-            await pluginDatabase.MigrateAsync(1, async (connection, from, to, token) =>
-            {
-                await using var command = connection.CreateCommand();
-                command.CommandText = "CREATE TABLE sample_rows (id INTEGER);";
-                await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            }).ConfigureAwait(false);
+            var notes = pluginDatabase.Collection("notes", HostPluginJsonContext.Default.HostPluginNote);
+            var note = new HostPluginNote("Developer instance");
+            var version = await notes.PutAsync("one", note, "").ConfigureAwait(false);
             // The list of sessions and the plugin write to one file.
             await host.SessionViewCatalog.JournalStore.CreateSessionStore().ListSessionsAsync().ToArrayAsync().ConfigureAwait(false);
-            Assert.AreEqual(1, await database.GetVersionAsync("plugin:sample").ConfigureAwait(false));
+            var reader = new CodeAlta.Plugins.PluginDatabase(database, "builtin:sample");
+            var saved = await reader.Collection("notes", HostPluginJsonContext.Default.HostPluginNote).GetAsync("one").ConfigureAwait(false);
+            Assert.IsNotNull(saved);
+            Assert.AreEqual(note, saved.Value);
+            Assert.AreEqual(version, saved.Version);
             Assert.AreEqual(12, await database.GetVersionAsync("session_cache").ConfigureAwait(false));
         }
 
@@ -519,3 +520,8 @@ public sealed class CodeAltaHostTests
         }
     }
 }
+
+internal sealed record HostPluginNote(string Text);
+
+[JsonSerializable(typeof(HostPluginNote))]
+internal sealed partial class HostPluginJsonContext : JsonSerializerContext;

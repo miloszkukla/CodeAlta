@@ -22,14 +22,13 @@ caller without falling back to a local copy. Unregister the provider only after 
   requires a match, and a null version allows replacement. Use a single batch for dependent updates.
 - `IProfileDocuments.GetMany` reads explicit IDs. `Query` accepts validated field paths and scalar
   parameters for equality, prefix, range and full-text searches. The provider performs the query.
-  Application stores use `IApplicationDatabase.Documents` when present. Only plugin callbacks can open a SQL connection on a document host.
+  Application stores use `IApplicationDatabase.Documents` when present. SQL connections are available only on the local backend.
 - The journal index, session views, bookmarks, scheduled resumes, external headers, artifacts and search
   each own document types and IDs. Search stores sources, items, chunks, activity and vectors. Word
   queries select candidates by full text, then check phrases, permissions and ranking in the application.
   The CLI retains a private disposable index for headless work.
-- Plugins use the existing `IPluginDatabase` callbacks. The host supplies a real `SqliteConnection`
-  and maps its page I/O to the selected store. The built-in Statistics plugin uses a private, scoped
-  document adapter for its native queries. Unloading the plugin cancels access to that scope.
+- Plugins use [typed collections](#plugin-records) through `IPluginDatabase`. Built-in Statistics uses
+  dedicated stores for its rollups. Unloading the plugin cancels access to its scoped storage.
 - Statistics updates individual quarter-hour facts, runs, session records and the journal cursor in
   a conditional batch. Reports aggregate the selected quarters in the requested time zone. The durable
   archive uses immutable generations and a separate selection document with checksums.
@@ -65,31 +64,26 @@ chooses where Git and browsers can open real directories and whether to keep ver
 packages. A complete package has an immutable set of chunks and a completion marker published last.
 The installer checks the release digest again before using a restored package.
 
-### SQL plugin compatibility
+### Plugin records
 
-A logical path containing `.sqlite3` can be a namespace for documents. Only local database providers
-use a physical SQLite file. In document profiles each SQL plugin gets a separate logical
-database under `data/alta.sqlite3/plugin-sql/<owner hash>/`. The ID uses the full plugin owner so a
-write to one plugin never advances another plugin's header. A prefix lookup in `owners/` allows
-the uninstaller to list tables. It is created and removed atomically with the schema. SQL joins and
-transactions across plugins are unavailable in this layout.
+The host supplies [typed collections](../site/docs/plugins/developers.md#typed-records) through
+`IPluginDatabase`. A plugin supplies JSON serialization metadata. The host scopes every record
+to the plugin's runtime key and checks that every change in a batch comes from the same database.
+A batch can span collections. Each record has an independent version. A failed version check rejects
+the entire batch, leaving the decision to retry with the caller.
 
-The host checks for the experimental SQL projection and shared plugin database when it opens
-the application database. Either marker requires a fresh profile. This prevents a host from
-silently hiding old tables or writing a second layout into the same profile.
+- A document provider stores each record under
+  `data/alta.sqlite3/plugins/<prefix>/records/<owner hash>/<collection>/<id hash>.json`.
+  It keeps the original plugin, collection, ID and structured value in the document. Hashing the
+  full owner and ID preserves case distinctions and prevents IDs from introducing path components.
+  A lookup reads a single document. Queries apply field predicates within the collection and a
+  batch commits the selected records together. The logical name `alta.sqlite3` creates no file.
+- The local provider owns one SQLite table per plugin. It stores record IDs, collection names,
+  JSON values and versions, and serializes conditional writes in an application database transaction.
 
-The host registers a private [SQLite virtual file system](https://sqlite.org/vfs.html)
-(VFS) for this purpose. Each callback uses a fresh unpooled connection. The VFS loads individual
-16 KiB pages by ID on demand. Temporary tables and the rollback journal are volatile. A successful
-write commits its dirty pages, any truncation and the versioned head in one conditional batch.
-The same batch includes changes to the plugin's migration version. An aborted callback publishes
-nothing. There is no file to synchronize or database image to load on startup.
-
-The application serializes local writes. A competing client can invalidate the version a callback
-started from. If a reader encounters a page newer than its snapshot or a write loses the head version
-check, the operation fails with `ProfileConflictException`. The host never automatically replays
-plugin code. Restore the head and all pages together. The SQLite file management details below
-describe the local provider.
+The public contract gives plugins no SQL connection or profile path. The host can explicitly remove a
+plugin’s records with `DropPluginTablesAsync`. Internal Statistics queries use a separate storage interface for their
+local SQL and document implementations.
 
 ## Global root and instance state root
 
@@ -394,21 +388,19 @@ list (`local_labels`).
 
 ## The application database
 
-One SQLite file per instance, `<state root>/data/alta.sqlite3`, owned by `ApplicationDatabase` (one per host, shared
-with the session catalog and the plugin runtime). It holds the session projections, bookmarks, provider caches of
-external conversation headers, and the tables of plugins.
-
-It is **not a cache that may be deleted**: plugin tables hold data that cannot be rebuilt (statistics of deleted
-sessions), and bookmarks point to the sessions of one instance. Nothing deletes the file.
+The local provider uses one SQLite file per instance, `<state root>/data/alta.sqlite3`. The session
+catalog and plugin runtime share the host's `ApplicationDatabase`. It holds session projections,
+bookmarks, cached external conversation headers and plugin records. Keep the file because it contains
+bookmarks and statistics for deleted sessions that cannot be rebuilt.
 
 - **Concurrency.** WAL mode, so readers never wait for the writer. Writes go one at a time through a FIFO queue, each a
   `BEGIN IMMEDIATE` transaction; a write that awaits another write is refused, since it would wait for the queue it
   holds.
-- **Owners and versions.** Each user (`session_cache`, `plugin:<id>`) records its schema version in `app_meta` and
-  migrates under its table prefix; objects outside the prefix are refused. A version from a newer build is an error,
-  not a downgrade; owners whose data is derived (the session list) drop and rebuild their tables instead.
+- **Owners and versions.** Stores with custom schemas, including the session index and built-in
+  Statistics, record their schema versions in `app_meta`. Migrations validate table prefixes.
+  The host creates the standard plugin records table on first write.
 - **Damage.** Malformed or missing files are never deleted: derived tables are rebuilt first; otherwise the file is moved
-  aside and replaced by the newest valid copy, as a new `Generation`, and plugins migrate again. Replacement waits for
+  aside and replaced by the newest valid copy, as a new `Generation`, and the affected stores initialize again. Replacement waits for
   the service's connections to close on every platform, because an old connection would remove the new file's WAL/SHM.
 - **Copies.** `data/backups/`, made with the SQLite backup API about daily and checked; a copy records its copy number,
   so a restored file is recognized after a restart.

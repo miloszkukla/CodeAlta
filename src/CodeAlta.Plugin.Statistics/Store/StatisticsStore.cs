@@ -46,7 +46,7 @@ internal sealed partial class StatisticsStore
 
     internal const string DataUpdatedKey = "data.updated_ms";
     internal const string CompleteFromKey = "history.complete_from_day";
-    private readonly IPluginDatabase _database;
+    private readonly IPluginStorage _database;
     private readonly PluginDocumentScope? _documentScope;
     private readonly SemaphoreSlim _documentWriter = new(1, 1);
 
@@ -54,7 +54,7 @@ internal sealed partial class StatisticsStore
     /// <param name="database">The database service the host gives the plugin.</param>
     /// <param name="days">The local days of the time zone of the roll-ups.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    /// <exception cref="InvalidOperationException">The host has no database.</exception>
+    /// <exception cref="InvalidOperationException">The host does not provide storage for the built-in Statistics plugin.</exception>
     public StatisticsStore(IPluginDatabase database, LocalDays days)
         : this(database, days, null)
     {
@@ -64,16 +64,16 @@ internal sealed partial class StatisticsStore
     {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(days);
-        if (!database.HasDatabase)
+        if (!database.HasDatabase || database is not IPluginStorage storage)
         {
-            throw new InvalidOperationException("The host has no application database for the statistics.");
+            throw new InvalidOperationException("The host does not provide storage for the built-in Statistics plugin.");
         }
 
-        _database = database;
-        _documentScope = (database as IPluginDocumentSource)?.DocumentScope;
+        _database = storage;
+        _documentScope = storage.DocumentScope;
         _archives = archives;
         Days = days;
-        Prefix = database.TablePrefix;
+        Prefix = storage.TablePrefix;
     }
 
     /// <summary>Gets the prefix of the tables.</summary>

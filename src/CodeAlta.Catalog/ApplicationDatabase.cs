@@ -102,12 +102,10 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         _options = options;
         DatabasePath = Path.GetFullPath(options.DatabasePath);
         _documents = options.InMemory ? new EphemeralProfileDocuments() : ProfileDocuments.For(DatabasePath);
-        // A single lookup also catches partially cleared profiles before we can write to them.
-        if (_documents is not null && _documents.GetMany([
-                Path.Combine(DatabasePath, "schema.json"),
-                Path.Combine(DatabasePath, "plugin-sql", "head.json"),
-                Path.Combine(DatabasePath, "plugin-sql", "pages", "0000000000.json"),
-            ]).Any(item => item is not null))
+        // Catch both shared and per-plugin SQL layouts, including partially cleared profiles.
+        if (_documents is not null &&
+            (_documents.Stat(Path.Combine(DatabasePath, "schema.json")) is not null ||
+             _documents.ListMetadata(Path.Combine(DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar).Count != 0))
             throw new InvalidDataException("This profile uses an earlier SQL layout. Choose an empty profile to start with the current layout.");
         _backupDirectory = string.IsNullOrWhiteSpace(options.BackupDirectory)
             ? Path.Combine(Path.GetDirectoryName(DatabasePath)!, "backups")
@@ -182,12 +180,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentNullException.ThrowIfNull(read);
-        if (UsesPluginSql(owner))
-        {
-            ThrowIfDisposed();
-            return await RunPluginSqlAsync(owner, read, readOnly: true, cancellationToken).ConfigureAwait(false);
-        }
-
         var recovered = false;
         var reopened = false;
         while (true)
@@ -252,24 +244,15 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     /// </exception>
     /// <exception cref="ObjectDisposedException">The database was disposed.</exception>
     /// <exception cref="SqliteException">SQLite failed; a lock that outlasts the busy timeout is error 5 or 6.</exception>
-    public ValueTask<T> WriteAsync<T>(
+    public async ValueTask<T> WriteAsync<T>(
         string owner,
         Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
         bool recoverDamagedFile,
         CancellationToken cancellationToken = default)
-        => WriteCoreAsync(owner, write, recoverDamagedFile, cancellationToken, null);
-
-    private async ValueTask<T> WriteCoreAsync<T>(
-        string owner,
-        Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
-        bool recoverDamagedFile,
-        CancellationToken cancellationToken,
-        IReadOnlyList<ProfileChange>? pluginChanges)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentNullException.ThrowIfNull(write);
         ThrowIfInsideWrite($"A write of '{owner}'");
-        var plugin = UsesPluginSql(owner);
         var recovered = false;
         var reopened = false;
         while (true)
@@ -279,13 +262,12 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             try
             {
                 using var turn = await _writeQueue.AcquireAsync(cancellationToken).ConfigureAwait(false);
-                using ConnectionLease? lease = plugin ? null : await AcquireConnectionAsync(cancellationToken).ConfigureAwait(false);
-                generation = lease?.Generation ?? generation;
+                using var lease = await AcquireConnectionAsync(cancellationToken).ConfigureAwait(false);
+                generation = lease.Generation;
                 var scope = new WriteScope(owner);
                 _currentWrite.Value = scope;
                 try
                 {
-                    if (plugin) return await RunPluginSqlAsync(owner, write, readOnly: false, cancellationToken, pluginChanges).ConfigureAwait(false);
                     return await RunWriteAsync(owner, write, cancellationToken).ConfigureAwait(false);
                 }
                 finally
@@ -295,7 +277,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     _currentWrite.Value = null;
                 }
             }
-            catch (SqliteException exception) when (!plugin && recoverDamagedFile && !recovered && IsDamaged(exception))
+            catch (SqliteException exception) when (recoverDamagedFile && !recovered && IsDamaged(exception))
             {
                 recovered = true;
                 await RecoverDamagedFileAsync(exception, generation, cancellationToken).ConfigureAwait(false);
@@ -382,8 +364,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
             return;
         }
 
-        List<ProfileChange>? registrations = UsesPluginSql(owner) && tablePrefix is not null ? [] : null;
-        await WriteCoreAsync<object?>(
+        await WriteAsync<object?>(
                 owner,
                 async (connection, token) =>
                 {
@@ -396,15 +377,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     if (recorded > version)
                     {
                         throw new ApplicationDatabaseNewerVersionException(owner, recorded, version);
-                    }
-
-                    if (registrations is not null)
-                    {
-                        var registered = PluginPageFile.FindOwner(_documents!, DatabasePath, tablePrefix!);
-                        if (registered is null)
-                            registrations.Add(PluginPageFile.RegisterOwner(DatabasePath, tablePrefix!, owner));
-                        else if (registered != owner)
-                            throw new InvalidOperationException($"Another plugin already owns the SQL prefix '{tablePrefix}'.");
                     }
 
                     var before = tablePrefix is null ? null : await ReadSchemaAsync(connection, token).ConfigureAwait(false);
@@ -424,8 +396,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     return null;
                 },
                 recoverDamagedFile,
-                cancellationToken,
-                registrations)
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -433,23 +404,15 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     public async ValueTask<IReadOnlyList<string>> ListTablesAsync(string tablePrefix, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
-        IReadOnlyList<string> native = [];
-        var owner = "database";
-        if (_documents is not null)
-        {
-            native = PluginCollections(tablePrefix, deletes: null, cancellationToken);
-            owner = PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix);
-            if (owner is null) return native;
-        }
+        if (_documents is not null) return PluginCollections(tablePrefix, deletes: null, cancellationToken);
         return await ReadAsync(
-                owner,
+                "database",
                 async (connection, token) =>
                 {
                     var objects = await ReadSchemaAsync(connection, token).ConfigureAwait(false);
                     return (IReadOnlyList<string>)objects
                         .Where(item => item.Type == "table" && item.Name.StartsWith(tablePrefix, StringComparison.OrdinalIgnoreCase))
                         .Select(static item => item.Name)
-                        .Union(native, StringComparer.OrdinalIgnoreCase)
                         .Order(StringComparer.OrdinalIgnoreCase)
                         .ToArray();
                 },
@@ -479,25 +442,15 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(tablePrefix);
-        IReadOnlyList<string> native = [];
-        List<ProfileChange>? deletes = null;
         if (_documents is not null)
         {
-            // A plugin that changed storage formats may own both collections and SQL tables.
-            // Remove them in the same conditional batch as its migration version.
-            ThrowIfInsideWrite($"Dropping tables of '{owner}'");
-            deletes = [];
-            native = PluginCollections(tablePrefix, deletes, cancellationToken);
-            if (UsesPluginSql(owner) &&
-                PluginPageFile.FindOwner(_documents, DatabasePath, tablePrefix, deletes) is { } registered && registered != owner)
-                throw new InvalidOperationException($"Another plugin owns the SQL prefix '{tablePrefix}'.");
-            if (!UsesPluginSql(owner) || _documents.Stat(PluginPageFile.HeadPath(PluginPageFile.Root(DatabasePath, owner))) is null)
-            {
-                if (deletes.Count > 0) _documents.Commit(deletes);
-                return native;
-            }
+            ThrowIfInsideWrite($"Dropping collections of '{owner}'");
+            var deletes = new List<ProfileChange>();
+            var collections = PluginCollections(tablePrefix, deletes, cancellationToken);
+            if (deletes.Count > 0) _documents.Commit(deletes);
+            return collections;
         }
-        return await WriteCoreAsync<IReadOnlyList<string>>(
+        return await WriteAsync<IReadOnlyList<string>>(
                 owner,
                 async (connection, token) =>
                 {
@@ -522,11 +475,10 @@ public sealed class ApplicationDatabase : IApplicationDatabase
                     command.CommandText = $"DELETE FROM {MetaTable} WHERE owner = $owner;";
                     command.Parameters.AddWithValue("$owner", owner);
                     await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                    return native.Count == 0 ? tables : tables.Union(native, StringComparer.OrdinalIgnoreCase).ToArray();
+                    return tables;
                 },
                 recoverDamagedFile,
-                cancellationToken,
-                deletes)
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -787,48 +739,6 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         }
     }
 
-    // Only the existing plugin API requires a concrete SqliteConnection on a document host.
-    // Other application owners must keep using their native document stores and indexes.
-    private bool UsesPluginSql(string owner) => _documents is not null && owner.StartsWith("plugin:", StringComparison.Ordinal);
-
-    private async ValueTask<T> RunPluginSqlAsync<T>(
-        string owner,
-        Func<SqliteConnection, CancellationToken, ValueTask<T>> callback, bool readOnly, CancellationToken cancellationToken,
-        IReadOnlyList<ProfileChange>? pluginChanges = null)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var pages = new PluginPageFile(_documents!, PluginPageFile.Root(DatabasePath, owner));
-        try
-        {
-            T result;
-            await using (var connection = PluginSqliteVfs.Open(pages))
-            {
-                // SQL is evaluated by the same engine as on a file host. Only its temporary
-                // workspace and rollback journal are volatile. The VFS publishes no dirty page
-                // until both the plugin and SQLite have successfully committed.
-                await ExecuteAsync(connection,
-                    $"PRAGMA page_size={PluginPageFile.PageSize}; PRAGMA temp_store=MEMORY; PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON;",
-                    cancellationToken).ConfigureAwait(false);
-                if (pages.Length == 0) await CreateMetaTableAsync(connection, cancellationToken).ConfigureAwait(false);
-                pages.ReadOnly = readOnly;
-                if (readOnly)
-                {
-                    await ExecuteAsync(connection, "PRAGMA query_only=ON;", cancellationToken).ConfigureAwait(false);
-                    result = await callback(connection, cancellationToken).ConfigureAwait(false);
-                }
-                else result = await InTransactionAsync(connection, callback, cancellationToken).ConfigureAwait(false);
-            }
-            pages.ThrowIfFailed();
-            if (!readOnly) pages.Commit(pluginChanges);
-            return result;
-        }
-        catch
-        {
-            pages.ThrowIfFailed();
-            throw;
-        }
-    }
-
     private async ValueTask<T> RunWriteAsync<T>(
         string owner,
         Func<SqliteConnection, CancellationToken, ValueTask<T>> write,
@@ -932,7 +842,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private async ValueTask EnsureReadyAsync(CancellationToken cancellationToken)
     {
         if (_documents is not null)
-            throw new NotSupportedException("Only plugins can use SQL callbacks with document storage. Application stores must use the document API.");
+            throw new NotSupportedException("SQL connections are unavailable with document storage. Use the owning record store.");
 
         if (Volatile.Read(ref _ready) && File.Exists(DatabasePath))
         {

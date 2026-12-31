@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Bookmarks;
 using CodeAlta.Core.Storage;
@@ -91,26 +92,13 @@ public sealed class CliApplicationDataTests
             provider.Turns.Enqueue(FakeProvider.DoThenReply(async _ =>
             {
                 var git = root.LastHost!.PluginRuntime.ActivePlugins.Single(plugin => plugin.Descriptor.RuntimeKey == "builtin:git");
-                var database = git.RuntimeContext.Services.Database;
-                var table = database.TablePrefix + "visits";
-                await database.MigrateAsync(1, async (connection, _, _, token) =>
-                {
-                    using var command = connection.CreateCommand();
-                    command.CommandText = $"CREATE TABLE {table} (id INTEGER PRIMARY KEY);";
-                    await command.ExecuteNonQueryAsync(token);
-                });
-                await database.WriteAsync(async (connection, token) =>
-                {
-                    using var command = connection.CreateCommand();
-                    command.CommandText = $"INSERT INTO {table} DEFAULT VALUES;";
-                    await command.ExecuteNonQueryAsync(token);
-                });
-                counts.Add(await database.ReadAsync(async (connection, token) =>
-                {
-                    using var command = connection.CreateCommand();
-                    command.CommandText = $"SELECT COUNT(*) FROM {table};";
-                    return Convert.ToInt64(await command.ExecuteScalarAsync(token));
-                }));
+                var visits = git.RuntimeContext.Services.Database.Collection("visits", CliVisitJsonContext.Default.CliVisitCount);
+                var previous = await visits.GetAsync("runs");
+                var next = new CliVisitCount((previous?.Value.Count ?? 0) + 1);
+                await visits.PutAsync("runs", next, previous?.Version ?? "");
+                var saved = await visits.GetAsync("runs");
+                Assert.IsNotNull(saved);
+                counts.Add(saved.Value.Count);
             }, "Done"));
             var run = await root.RunAsync(provider, ["run", "--offline", "--no-mcp", .. options, "hello"]);
             Assert.AreEqual(0, run.ExitCode, run.Stdout + run.Stderr);
@@ -123,3 +111,8 @@ public sealed class CliApplicationDataTests
         => ProfileDocuments.Register(root.Profile, backing.Database.Documents!,
             path => path.StartsWith("data/", StringComparison.Ordinal));
 }
+
+internal sealed record CliVisitCount(long Count);
+
+[JsonSerializable(typeof(CliVisitCount))]
+internal sealed partial class CliVisitJsonContext : JsonSerializerContext;

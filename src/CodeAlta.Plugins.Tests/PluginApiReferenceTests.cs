@@ -6,6 +6,14 @@ public sealed class PluginApiReferenceTests
     private static readonly PluginApiReference Reference = new();
 
     [TestMethod]
+    public void TypedRecords_DescribeTheStorageTypesUsedByPlugins()
+    {
+        foreach (var name in new[] { "ProfileFilter", "ProfileComparison", "ProfileConflictException" })
+            Assert.AreEqual("CodeAlta.Core.Storage", Reference.Find(name).Single().Namespace);
+        Assert.IsEmpty(Reference.Find("IProfileDocuments"));
+    }
+
+    [TestMethod]
     public void ARecord_ReadsAsItIsWritten()
     {
         var request = Reference.Find("PluginDialogRequest").Single();

@@ -219,7 +219,7 @@ public sealed record PluginActivationOptions
     /// <summary>Gets the activation generation.</summary>
     public int ActivationGeneration { get; init; } = 1;
 
-    /// <summary>Gets the application database the plugins get their tables from, or <see langword="null"/> for a host without one.</summary>
+    /// <summary>Gets the application database the plugins use for their records, or <see langword="null"/> for a host without one.</summary>
     public IApplicationDatabase? ApplicationDatabase { get; init; }
 
     /// <summary>Gets the masking the plugins tell the secrets they give out (<see cref="IPluginServices.Secrets"/>); null for that of the host services.</summary>

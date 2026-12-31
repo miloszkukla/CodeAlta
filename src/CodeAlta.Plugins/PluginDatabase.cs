@@ -1,27 +1,15 @@
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization.Metadata;
 using CodeAlta.Catalog;
 using CodeAlta.Plugins.Abstractions;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Plugins;
 
-/// <summary>
-/// The tables of one plugin in the application database: the <see cref="IPluginDatabase"/> a host gives a plugin.
-/// </summary>
-/// <remarks>
-/// <para>
-/// The plugin is identified by its runtime key. The same plugin therefore finds the same tables after every
-/// restart, in the database of the instance it runs in. Operations end when the lifetime of the plugin ends.
-/// </para>
-/// <para>
-/// When the file of the database is replaced while the plugin runs (<see cref="IApplicationDatabase.Generation"/>
-/// changes: the file was damaged, or gone), the last migration of the plugin runs again before its next read or
-/// write: the tables exist again, empty or as the restored copy had them.
-/// </para>
-/// </remarks>
-public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
+/// <summary>Provides the current plugin's records and binds operations to its lifetime.</summary>
+public sealed class PluginDatabase : IPluginStorage
 {
     private const string BuiltInKeyPrefix = "builtin:";
     private const int MaxBuiltInIdLength = 24;
@@ -32,6 +20,7 @@ public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
 
     private readonly IApplicationDatabase _database;
     private readonly CancellationToken _lifetime;
+    private readonly IPluginRecordBackend _records;
     private readonly PluginDocumentScope? _documentScope;
 
     // The last migration the plugin asked for, and the generation of the file it ran on: a plugin migrates when it
@@ -61,13 +50,39 @@ public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
         {
             var root = Path.Combine(database.DatabasePath, "plugins", TablePrefix);
             _documentScope = new PluginDocumentScope(new PluginDocuments(documents, root, lifetime), root);
+            _records = new DocumentPluginRecords(_documentScope, Owner);
         }
+        else _records = new SqlitePluginRecords(database, Owner, TablePrefix);
     }
 
     /// <inheritdoc />
     public bool HasDatabase => true;
 
-    PluginDocumentScope? IPluginDocumentSource.DocumentScope => _documentScope;
+    PluginDocumentScope? IPluginStorage.DocumentScope => _documentScope;
+
+    /// <inheritdoc />
+    public PluginCollection<T> Collection<T>(string name, JsonTypeInfo<T> typeInfo)
+        => new(this, _records, name, typeInfo, _lifetime);
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<string?>> CommitAsync(IReadOnlyList<PluginRecordChange> changes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        using var linked = Link(cancellationToken);
+        linked.Token.ThrowIfCancellationRequested();
+        var batch = changes.ToArray();
+        var keys = new HashSet<(string Collection, string Id)>();
+        foreach (var change in batch)
+        {
+            if (change is null || !ReferenceEquals(change.Database, this))
+                throw new ArgumentException("All changes must originate from this plugin database.", nameof(changes));
+            if (!keys.Add((change.Collection, change.Id)))
+                throw new ArgumentException("Each record may occur only once in a batch.", nameof(changes));
+        }
+
+        return batch.Length == 0 ? [] : await _records.CommitAsync(batch, linked.Token).ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
     public string TablePrefix { get; }
@@ -99,7 +114,7 @@ public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
     /// A built-in plugin <c>builtin:&lt;id&gt;</c> whose id is lowercase letters and digits, starting with a letter,
     /// gets <c>&lt;id&gt;_</c>: <c>builtin:statistics</c> is <c>statistics_</c>. Every other key (a source plugin, or a
     /// built-in id that is not a plain word or that the application keeps for itself) gets its letters and digits, at most
-    /// sixteen, then eight hexadecimal digits of the SHA-256 of the whole key, then an underscore. A prefix has no
+    /// sixteen, then the full hexadecimal SHA-256 of the whole key, then an underscore. A prefix has no
     /// underscore but its last character, so no prefix starts another one, and two keys never share a prefix unless
     /// their hashes collide.
     /// </remarks>
@@ -129,11 +144,11 @@ public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
         }
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(pluginRuntimeKey));
-        return name + Convert.ToHexStringLower(hash.AsSpan(0, 4)) + "_";
+        return name + Convert.ToHexStringLower(hash) + "_";
     }
 
     /// <inheritdoc />
-    public async ValueTask MigrateAsync(int version, PluginDatabaseMigration migrate, CancellationToken cancellationToken = default)
+    async ValueTask IPluginStorage.MigrateAsync(int version, PluginDatabaseMigration migrate, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
         ArgumentNullException.ThrowIfNull(migrate);
@@ -142,7 +157,7 @@ public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
     }
 
     /// <inheritdoc />
-    public async ValueTask<T> ReadAsync<T>(Func<SqliteConnection, CancellationToken, ValueTask<T>> read, CancellationToken cancellationToken = default)
+    async ValueTask<T> IPluginStorage.ReadAsync<T>(Func<SqliteConnection, CancellationToken, ValueTask<T>> read, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(read);
         using var linked = Link(cancellationToken);
@@ -169,7 +184,7 @@ public sealed class PluginDatabase : IPluginDatabase, IPluginDocumentSource
     }
 
     /// <inheritdoc />
-    public async ValueTask WriteAsync(Func<SqliteConnection, CancellationToken, ValueTask> write, CancellationToken cancellationToken = default)
+    async ValueTask IPluginStorage.WriteAsync(Func<SqliteConnection, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(write);
         using var linked = Link(cancellationToken);

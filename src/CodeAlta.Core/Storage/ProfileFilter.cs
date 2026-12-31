@@ -35,6 +35,7 @@ public sealed record ProfileFilter(string Field, object? Value, ProfileCompariso
             || part.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')))
             throw new ArgumentException("Expected a JSON property path.", nameof(Field));
         if (!Enum.IsDefined(Comparison) || Value is not (null or string or bool or int or long or double or decimal)
+            || Value is double number && !double.IsFinite(number)
             || Comparison is ProfileComparison.StartsWith or ProfileComparison.Search or ProfileComparison.SearchAny && Value is not string)
             throw new ArgumentException("Unsupported document filter.", nameof(Value));
     }

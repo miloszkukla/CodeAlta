@@ -8,13 +8,16 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class PluginDatabaseTests
 {
     [TestMethod]
-    public void DocumentStorageDoesNotExtendThePublicPluginDatabaseContract()
+    public void PublicPluginDatabaseExposesOnlyTypedStorage()
     {
         foreach (var type in new[] { typeof(IPluginDatabase), typeof(PluginDatabase) })
         {
+            Assert.IsNull(type.GetMethod("MigrateAsync"));
+            Assert.IsNull(type.GetMethod("ReadAsync"));
+            Assert.IsNull(type.GetMethod("WriteAsync"));
             Assert.IsNull(type.GetProperty("Documents"));
             Assert.IsNull(type.GetProperty("DocumentRoot"));
-            Assert.IsNull(type.GetProperty(nameof(IPluginDocumentSource.DocumentScope)));
+            Assert.IsNull(type.GetProperty(nameof(IPluginStorage.DocumentScope)));
         }
     }
 
@@ -24,8 +27,8 @@ public sealed class PluginDatabaseTests
         using var temp = new TestTempDirectory();
         await using var application = PrivateApplicationDatabase.Create(temp.Path, inMemory: true);
         using var lifetime = new CancellationTokenSource();
-        IPluginDocumentSource first = new PluginDatabase(application.Database, "builtin:first", lifetime.Token);
-        IPluginDocumentSource second = new PluginDatabase(application.Database, "builtin:second");
+        IPluginStorage first = new PluginDatabase(application.Database, "builtin:first", lifetime.Token);
+        IPluginStorage second = new PluginDatabase(application.Database, "builtin:second");
         var scope = first.DocumentScope!;
         var store = scope.Store;
         var own = Path.Combine(scope.Root, "records", "one");
@@ -55,7 +58,7 @@ public sealed class PluginDatabaseTests
     {
         var source = PluginDatabase.CreateTablePrefix("My.Plugin:My.Plugin.Plugin");
 
-        StringAssert.Matches(source, new System.Text.RegularExpressions.Regex("^myplugin[a-z]*[0-9a-f]*_$"));
+        StringAssert.Matches(source, new System.Text.RegularExpressions.Regex("^myplugin[a-z]*[0-9a-f]{64}_$"));
         Assert.AreEqual(source, PluginDatabase.CreateTablePrefix("My.Plugin:My.Plugin.Plugin"), "The same key gives the same prefix after a restart.");
         foreach (var key in new[] { "builtin:session", "builtin:app", "builtin:Not-Plain", "builtin:", "9lives:Plugin", "::::" })
         {
@@ -91,9 +94,9 @@ public sealed class PluginDatabaseTests
     {
         using var temp = new TestTempDirectory();
         await using var application = CreateApplicationDatabase(temp);
-        var first = new PluginDatabase(application, "builtin:first");
-        var second = new PluginDatabase(application, "builtin:second");
-        Assert.IsNull(((IPluginDocumentSource)first).DocumentScope);
+        IPluginStorage first = new PluginDatabase(application, "builtin:first");
+        IPluginStorage second = new PluginDatabase(application, "builtin:second");
+        Assert.IsNull(((IPluginStorage)first).DocumentScope);
         await first.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, "CREATE TABLE first_rows (id INTEGER); INSERT INTO first_rows VALUES (1);", token));
         await second.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, "CREATE TABLE second_rows (id INTEGER);", token));
 
@@ -116,7 +119,7 @@ public sealed class PluginDatabaseTests
         for (var start = 0; start < 3; start++)
         {
             await using var application = CreateApplicationDatabase(temp);
-            var database = new PluginDatabase(application, "builtin:statistics");
+            IPluginStorage database = new PluginDatabase(application, "builtin:statistics");
             await database.MigrateAsync(1, (connection, from, to, token) =>
             {
                 migrations++;
@@ -138,7 +141,7 @@ public sealed class PluginDatabaseTests
     {
         using var temp = new TestTempDirectory();
         await using var application = CreateApplicationDatabase(temp);
-        var database = new PluginDatabase(application, "builtin:statistics");
+        IPluginStorage database = new PluginDatabase(application, "builtin:statistics");
         var migrations = new List<int>();
         await database.MigrateAsync(1, (connection, from, to, token) =>
         {
@@ -178,7 +181,7 @@ public sealed class PluginDatabaseTests
     {
         using var temp = new TestTempDirectory();
         await using var application = CreateApplicationDatabase(temp);
-        var database = new PluginDatabase(application, "builtin:statistics");
+        IPluginStorage database = new PluginDatabase(application, "builtin:statistics");
         var migrations = new List<int>();
         await database.MigrateAsync(1, (connection, from, to, token) =>
         {
@@ -206,7 +209,7 @@ public sealed class PluginDatabaseTests
     {
         using var temp = new TestTempDirectory();
         await using var application = CreateApplicationDatabase(temp);
-        var database = new PluginDatabase(application, "builtin:statistics");
+        IPluginStorage database = new PluginDatabase(application, "builtin:statistics");
         var migrations = 0;
         await database.MigrateAsync(1, (connection, from, to, token) =>
         {
@@ -229,7 +232,7 @@ public sealed class PluginDatabaseTests
         using var temp = new TestTempDirectory();
         await using var application = CreateApplicationDatabase(temp);
         using var lifetime = new CancellationTokenSource();
-        var database = new PluginDatabase(application, "builtin:statistics", lifetime.Token);
+        IPluginStorage database = new PluginDatabase(application, "builtin:statistics", lifetime.Token);
         var started = new TaskCompletionSource();
         var release = new TaskCompletionSource();
         var holder = application.WriteAsync("other", async (connection, token) =>
@@ -260,10 +263,8 @@ public sealed class PluginDatabaseTests
         IPluginDatabase database = noop.Database;
 
         Assert.IsFalse(database.HasDatabase);
-        Assert.AreEqual(string.Empty, database.TablePrefix);
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await database.MigrateAsync(1, (connection, from, to, token) => ValueTask.CompletedTask));
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await database.ReadAsync((connection, token) => ValueTask.FromResult(0)));
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await database.WriteAsync((connection, token) => ValueTask.CompletedTask));
+        Assert.ThrowsExactly<InvalidOperationException>(() => database.Collection("notes", PluginRecordTestJsonContext.Default.PluginTestNote));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await database.CommitAsync([]));
     }
 
     [TestMethod]
@@ -277,14 +278,12 @@ public sealed class PluginDatabaseTests
         var one = started.ActivePlugins.Single(static plugin => plugin.Descriptor.RuntimeKey == "builtin:one").RuntimeContext.Services.Database;
         var two = started.ActivePlugins.Single(static plugin => plugin.Descriptor.RuntimeKey == "builtin:two").RuntimeContext.Services.Database;
         Assert.IsTrue(one.HasDatabase);
-        Assert.AreEqual("one_", one.TablePrefix);
-        Assert.AreEqual("two_", two.TablePrefix);
         Assert.AreSame(application, runtime.ApplicationDatabase);
-        await one.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, "CREATE TABLE one_rows (id INTEGER);", token));
-        await two.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, "CREATE TABLE two_rows (id INTEGER);", token));
+        await one.Collection("notes", PluginRecordTestJsonContext.Default.PluginTestNote).PutAsync("1", new("One", 1));
+        await two.Collection("notes", PluginRecordTestJsonContext.Default.PluginTestNote).PutAsync("1", new("Two", 2));
 
-        CollectionAssert.AreEqual(new[] { "one_rows" }, (await runtime.ListPluginTablesAsync("builtin:one")).ToArray());
-        CollectionAssert.AreEqual(new[] { "one_rows" }, (await runtime.DropPluginTablesAsync("builtin:one")).ToArray());
+        CollectionAssert.AreEqual(new[] { "one_codealta_records_v1" }, (await runtime.ListPluginTablesAsync("builtin:one")).ToArray());
+        CollectionAssert.AreEqual(new[] { "one_codealta_records_v1" }, (await runtime.DropPluginTablesAsync("builtin:one")).ToArray());
         Assert.AreEqual(0, (await runtime.ListPluginTablesAsync("builtin:one")).Count);
         Assert.AreEqual(1, (await runtime.ListPluginTablesAsync("builtin:two")).Count);
         Assert.AreEqual(0, await application.GetVersionAsync("plugin:one"));
@@ -306,7 +305,7 @@ public sealed class PluginDatabaseTests
         var runtime = new PluginRuntimeManager();
         var started = await runtime.StartAsync(new PluginRuntimeManagerOptions { GlobalRoot = temp.Path, StateRoot = stateRoot, BuiltIns = CreateBuiltIns() });
         var database = started.ActivePlugins[0].RuntimeContext.Services.Database;
-        await database.MigrateAsync(1, (connection, from, to, token) => ExecuteAsync(connection, $"CREATE TABLE {database.TablePrefix}rows (id INTEGER);", token));
+        await database.Collection("notes", PluginRecordTestJsonContext.Default.PluginTestNote).PutAsync("1", new("Dev", 1));
 
         var opened = runtime.ApplicationDatabase!;
         Assert.AreEqual(Path.Combine(stateRoot, "data", "alta.sqlite3"), opened.DatabasePath);

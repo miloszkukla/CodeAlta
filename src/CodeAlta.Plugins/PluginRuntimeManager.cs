@@ -61,7 +61,7 @@ public sealed record PluginRuntimeManagerOptions
     public ISessionRetentionAdmission? SessionRetentionAdmission { get; init; }
 
     /// <summary>
-    /// Gets the application database the plugins keep their tables in. It is borrowed: its owner disposes it after the
+    /// Gets the application database the plugins keep their records in. It is borrowed: its owner disposes it after the
     /// runtime. When it is <see langword="null"/> and <see cref="StateRoot"/> is set, the runtime opens the database
     /// of that state root itself and disposes it with its own deactivation.
     /// </summary>
