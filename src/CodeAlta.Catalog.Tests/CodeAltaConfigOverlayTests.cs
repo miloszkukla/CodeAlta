@@ -99,7 +99,10 @@ public sealed class CodeAltaConfigOverlayTests
         store.SaveGlobalPromptSuggestionModel("small");
         Assert.IsFalse(store.LoadGlobalPromptSuggestions());
         Assert.AreEqual("small", store.LoadGlobalPromptSuggestionModel());
-        Assert.IsFalse(File.ReadAllText(store.ConfigPath).Contains("prompt_suggestion_mode", StringComparison.Ordinal));
+        var saved = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = fixture.Root }).LoadGlobal().Sessions;
+        Assert.IsNotNull(saved);
+        Assert.IsNull(saved.PromptSuggestionMode);
+        Assert.AreEqual("small", saved.PromptSuggestionModel);
     }
 
     [TestMethod]
