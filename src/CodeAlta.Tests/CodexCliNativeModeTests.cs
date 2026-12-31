@@ -2,7 +2,9 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Codex;
 using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog;
 using CodeAlta.CodexAppServer;
+using CodeAlta.Hosting;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugins.Abstractions;
 
@@ -12,12 +14,129 @@ namespace CodeAlta.Tests;
 public sealed class CodexCliNativeModeTests
 {
     [TestMethod]
+    public async Task LegacyProvider_LoadsAsNativeAndOnlyMigratesOnExplicitSave()
+    {
+        using var root = new TestProfile();
+        var path = Path.Combine(root.Path, "config.toml");
+        var home = Path.Combine(root.Path, "work-profile");
+        var content = $$"""
+            [providers.codex-app-server]
+            type = "codex-app-server"
+            enabled = false
+
+            [providers.work]
+            type = " Codex-App-Server "
+            display_name = "My Codex"
+            command = "custom-codex"
+            codex_home = '{{home}}'
+            single_model_id = "selected"
+            models_include_regex = "^selected$"
+            permission_mode = "acceptEdits"
+            sort_models = true
+
+            [providers.managed]
+            type = "codex-cli"
+            """;
+        File.WriteAllText(path, content);
+        var store = new CodeAltaConfigStore(new() { GlobalRoot = root.Path });
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
+        await using var endpoints = new LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var validation = CodeAltaConfigStore.ValidateGlobalConfigContent(content, path, type => types.Find(type) is not null);
+        Assert.IsTrue(validation.IsValid, validation.Message);
+        Assert.IsNull(validation.Warning);
+
+        var byKey = store.LoadGlobalExternalProviders().ToDictionary(p => p.ProviderKey);
+        var disabled = PluginModelProviderTypes.CreateSettings(byKey["codex-app-server"], null);
+        Assert.IsFalse(disabled.IsEnabled);
+        Assert.AreEqual("Codex App Server", disabled.DisplayName);
+        Assert.IsTrue(disabled.GetBoolean("native_mode"));
+        Assert.IsFalse(byKey["managed"].Values.ContainsKey("native_mode"));
+
+        var provider = byKey["work"];
+        var settings = PluginModelProviderTypes.CreateSettings(provider, "work");
+        Assert.AreEqual("codex-cli", settings.ProviderType);
+        Assert.AreEqual("My Codex", settings.DisplayName);
+        Assert.AreEqual("custom-codex", CodexCliSettings.Read(settings).Command);
+        Assert.AreEqual(home, CodexCliSettings.Read(settings).ConfiguredHome);
+        Assert.AreEqual("^selected$", settings.GetString("models_include_regex"));
+        Assert.IsTrue(types.TryCreateProviderRegistration(settings, root.Path, out var descriptor, out var create));
+        Assert.IsTrue(descriptor.IsDefault);
+        Assert.AreEqual("acceptEdits", descriptor.DefaultPermissionMode);
+        Assert.AreEqual("selected", descriptor.DefaultModelId);
+        Assert.AreEqual("codex-app-server", descriptor.NativeSessionProtocol);
+        await using var runtime = create();
+        Assert.IsInstanceOfType<CodexModelProviderRuntime>(runtime);
+        Assert.AreEqual(content, File.ReadAllText(path));
+        Assert.IsFalse(Directory.Exists(home));
+
+        store.SaveGlobalExternalProvider(provider.ProviderKey, provider.ProviderType, provider.Values);
+        var reloaded = store.LoadGlobalExternalProviders().Single(p => p.ProviderKey == "work");
+        Assert.AreEqual("codex-cli", reloaded.ProviderType);
+        Assert.AreEqual(true, reloaded.Values["native_mode"]);
+        Assert.AreEqual(home, reloaded.Values["codex_home"]);
+        Assert.IsTrue(File.ReadAllText(path).Contains("type = \"codex-app-server\"", StringComparison.Ordinal));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    [DataRow("api_key", "test-secret")]
+    [DataRow("api_key_env", "API_TOKEN")]
+    [DataRow("api_url", "https://example.invalid")]
+    [DataRow("auth_source", "oauth")]
+    [DataRow("account_id", "other")]
+    [DataRow("args", "--example")]
+    [DataRow("anthropic_api_key", "ignore")]
+    [DataRow("service_tier", "priority")]
+    [DataRow("models_dev_provider_id", "openai")]
+    [DataRow("network_timeout_seconds", 30)]
+    [DataRow("codex_home", "relative/profile")]
+    [DataRow("permission_mode", "plan")]
+    [DataRow("permission_mode", "AcceptEdits")]
+    [DataRow("permission_mode", false)]
+    [DataRow("models_include_regex", "[")]
+    [DataRow("models_include_regex", false)]
+    [DataRow("single_model_id", 1)]
+    public void NativeMode_RejectsInvalidSettingsBeforeLaunch(string key, object value)
+    {
+        var settings = new PluginProviderSettings("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["native_mode"] = true, [key] = key == "args" ? new[] { value } : value,
+        });
+        var problem = CodexCliSettings.Validate(settings).Single();
+        StringAssert.Contains(problem, key);
+        Assert.DoesNotContain("test-secret", problem);
+    }
+
+    [TestMethod]
+    public async Task NativeProbe_MissingConfiguredExecutableReportsNotFound()
+    {
+        using var root = new TestProfile();
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
+        var settings = new PluginProviderSettings("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["command"] = Path.Combine(root.Path, "missing-codex"), ["native_mode"] = true,
+        });
+        var descriptor = new ModelProviderDescriptor(new("work"), "Work", "codex-cli");
+        await using var endpoints = new LoopbackHarnessToolEndpoints();
+        await using var runtime = plugin.GetModelProviders().Single().CreateRuntime(new(settings, descriptor, root.Path, endpoints));
+        var probe = await runtime.ProbeAsync();
+        Assert.AreEqual("codex-app-server-not-found", probe.ErrorCategory);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
     public async Task NativeMode_IsExplicitAndKeepsTheRegisteredProviderKey()
     {
         using var root = new TestProfile();
         var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
         var contribution = plugin.GetModelProviders().Single();
         Assert.IsTrue(contribution.Settings.Any(field => field.Key == "native_mode" && field.Kind == PluginProviderSettingKind.Boolean));
+        foreach (var key in new[] { "single_model_id", "models_include_regex" })
+        {
+            Assert.IsTrue(contribution.Settings.Any(field => field.Key == key && field.Advanced && field.Kind == PluginProviderSettingKind.Text));
+        }
         await using var endpoints = new LoopbackHarnessToolEndpoints();
         var descriptor = new ModelProviderDescriptor(new("work"), "Work", "codex-cli");
         foreach (var native in new[] { false, true })

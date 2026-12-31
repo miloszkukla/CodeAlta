@@ -5,6 +5,35 @@ import { testLimit } from "../testTime";
 
 const options = { entry: "../pluginProviders/pluginProviderSettings.mount.tsx", fixture: "pluginSettingsFixture", rpcFixture: "../demo-api.ts", width: 1600, height: 1000 } as const;
 
+test("native Codex settings distinguish host approvals and allow clearing a previous sandbox", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until('document.querySelector(\'[data-provider-key="personal"]\')', "the local Codex provider");
+    await page.click('[data-provider-key="personal"]');
+    await page.clickText(".provider-form-tab", "Advanced");
+    await page.until("document.querySelector('#plugin-setting-native_mode')", "the native mode switch");
+    assert.equal(await page.evaluate("!!document.querySelector('#plugin-setting-single_model_id')"), false);
+    await page.evaluate("document.querySelector('#plugin-setting-native_mode').click()");
+    await page.until("document.querySelector('#plugin-setting-models_include_regex')", "the native discovery filters");
+    assert.equal(await page.evaluate("document.querySelector('#plugin-setting-codex_home').placeholder"), "~/.codex");
+    await page.click("#plugin-setting-single_model_id");
+    await page.type("gpt-example");
+    await page.click("#plugin-setting-models_include_regex");
+    await page.type("^gpt-");
+    await page.clickText(".provider-form-tab", "Sessions");
+    await page.until("document.querySelector('#provider-sandbox')", "the provider sandbox");
+    assert.match(await page.evaluate<string>("document.querySelector('#provider-permission-mode').closest('.bp6-form-group').textContent"), /approvals for CodeAlta tools/);
+    assert.deepEqual(await page.evaluate("[...document.querySelector('#provider-sandbox').options].map(option => option.value)"), ["", "off", "workspace"],
+      "the existing profile can be cleared, and no new one can be assigned");
+    assert.equal(await page.evaluate("!!document.querySelector('.provider-sandbox-add')"), false);
+    await page.clickText(".provider-settings-footer button", "Save and apply");
+    await page.until("pluginSettingsFixture.saved.length === 1", "the saved plugin settings");
+    assert.deepEqual(await page.evaluate("pluginSettingsFixture.saved[0].values"), [
+      { key: "native_mode", flag: true }, { key: "codex_home", text: null },
+      { key: "single_model_id", text: "gpt-example" }, { key: "models_include_regex", text: "^gpt-" },
+    ]);
+  }, options);
+});
+
 test("the panel of a plugin provider shows once after the form changes around it", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     const panels = `document.querySelectorAll('.plugin-provider-panel').length`;

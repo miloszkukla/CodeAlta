@@ -1,4 +1,4 @@
-import type { GlobalConfigPluginProviderType, GlobalConfigPluginSettingValue, GlobalConfigProvider } from "#neoastra";
+import type { GlobalConfigPluginProviderSetting, GlobalConfigPluginProviderType, GlobalConfigPluginSettingValue, GlobalConfigProvider } from "#neoastra";
 
 /**
  * The values of the settings of a provider of a plugin as the form edits them, by key: a text as it is, a list one
@@ -9,6 +9,21 @@ export type PluginFieldValues = Readonly<Record<string, string>>;
 /** The provider type of a plugin that a type names, or null for a built-in type. */
 export function pluginType(types: readonly GlobalConfigPluginProviderType[] | null | undefined, type: string): GlobalConfigPluginProviderType | null {
   return types?.find(candidate => candidate.type === type) ?? null;
+}
+
+/** Native Codex uses its own profile, model discovery and sandbox. The switch is part of the unsaved form. */
+export function nativeCodexMode(type: string, values: PluginFieldValues): boolean {
+  return type === "codex-cli" && values.native_mode === "true";
+}
+
+function nativeCodexFilter(type: string, key: string): boolean {
+  return type === "codex-cli" && (key === "single_model_id" || key === "models_include_regex");
+}
+
+/** The settings of a provider type of a plugin that one part of the form shows. */
+export function pluginSettingsOf(type: GlobalConfigPluginProviderType, part: "main" | "advanced", values: PluginFieldValues): readonly GlobalConfigPluginProviderSetting[] {
+  return type.settings.filter(setting => !!setting.advanced === (part === "advanced")
+    && (!nativeCodexFilter(type.type, setting.key) || nativeCodexMode(type.type, values)));
 }
 
 /** The values of the settings of a provider as the form edits them; empty for a new provider. */
@@ -26,9 +41,13 @@ function fieldText(value: GlobalConfigPluginSettingValue): string {
 }
 
 /** The values of the settings of a type to save, from the form: blank values are left out, read-only ones are not sent. */
-export function pluginSettingValues(type: GlobalConfigPluginProviderType, values: PluginFieldValues): GlobalConfigPluginSettingValue[] {
-  return type.settings.filter(setting => !setting.readOnly).map(setting => {
-    const text = values[setting.key] ?? "";
+export function pluginSettingValues(type: GlobalConfigPluginProviderType, values: PluginFieldValues, original: PluginFieldValues = {}): GlobalConfigPluginSettingValue[] {
+  // single_model_id also overrides the default model of a managed provider. Clear the native filters on an
+  // explicit switch back to managed mode, and leave the file alone on ordinary edits of a managed provider.
+  const wasNative = nativeCodexMode(type.type, original);
+  const hidden = (key: string) => nativeCodexFilter(type.type, key) && !nativeCodexMode(type.type, values);
+  return type.settings.filter(setting => !setting.readOnly && (!hidden(setting.key) || wasNative)).map(setting => {
+    const text = hidden(setting.key) ? "" : values[setting.key] ?? "";
     switch (setting.kind) {
       case "list": return { key: setting.key, list: lines(text) };
       case "map": return { key: setting.key, map: environmentEntries(text) };

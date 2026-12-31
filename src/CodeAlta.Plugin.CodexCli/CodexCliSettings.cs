@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using CodeAlta.CodexAppServer;
 using CodeAlta.Plugins.Abstractions;
 
@@ -32,6 +33,17 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
     /// </summary>
     private static readonly string[] ReservedVariables = ["CODEX_HOME", "CODEX_SQLITE_HOME"];
 
+    // These options belong to API providers or other CLI adapters. Codex uses its own profile.
+    private static readonly string[] UnsupportedNativeSettings =
+    [
+        "args", "anthropic_api_key", "api_key", "api_key_env", "api_url", "auth_source", "account_id",
+        "organization_id", "project_id", "project", "location", "models_dev_provider_id", "extra_body", "request",
+        "model_request", "network_timeout_seconds", "service_tier", "text_verbosity", "include_encrypted_reasoning",
+        "model_discovery", "response_transport", "send_responses_beta_header", "send_installation_id",
+        "installation_id_source", "experimental", "github_enterprise_url", "github_token_env", "copilot_token_env",
+        "enable_model_policies", "include_preview_models",
+    ];
+
     /// <summary>Reads the settings of a provider.</summary>
     /// <param name="settings">The section of the provider.</param>
     public static CodexCliSettings Read(PluginProviderSettings settings)
@@ -56,6 +68,11 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
         if (settings.Values.ContainsKey(NativeModeKey) && settings.GetBoolean(NativeModeKey) is null)
         {
             problems.Add("Native Codex mode must be a boolean.");
+        }
+
+        if (settings.GetBoolean(NativeModeKey) == true)
+        {
+            ValidateNative(settings, problems);
         }
 
         foreach (var name in settings.GetMap(EnvironmentKey).Keys)
@@ -87,6 +104,43 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
         }
 
         return problems;
+    }
+
+    private static void ValidateNative(PluginProviderSettings settings, List<string> problems)
+    {
+        foreach (var key in UnsupportedNativeSettings)
+        {
+            if (settings.Values.ContainsKey(key)) problems.Add($"Native Codex does not support {key}.");
+        }
+
+        foreach (var key in new[] { CommandKey, HomeKey, "permission_mode", "single_model_id", "models_include_regex" })
+        {
+            if (settings.Values.TryGetValue(key, out var value) && value is not string)
+                problems.Add($"{key} must be a string.");
+        }
+
+        if (settings.PermissionMode is { } mode && !CodexCliSession.PermissionModes.Contains(mode, StringComparer.Ordinal))
+        {
+            problems.Add($"permission_mode must be one of {string.Join(", ", CodexCliSession.PermissionModes)}.");
+        }
+
+        if (settings.GetString(HomeKey) is { } home && !Path.IsPathFullyQualified(home) &&
+            home != "~" && !home.StartsWith("~/", StringComparison.Ordinal) && !home.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            problems.Add("codex_home must be an absolute path or a path relative to your home directory (~/).");
+        }
+
+        if (settings.GetString("models_include_regex") is { } filter)
+        {
+            try
+            {
+                _ = new Regex(filter, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            }
+            catch (RegexParseException)
+            {
+                problems.Add("models_include_regex must be a valid .NET regular expression.");
+            }
+        }
     }
 
     /// <summary>Gets the home of a provider.</summary>

@@ -95,6 +95,12 @@ public sealed class CodexModelProviderRuntime : IAgentModelProviderRuntime, IMod
             }
             finally { await client.DisposeAsync().ConfigureAwait(false); await drain.ConfigureAwait(false); }
         }
+        catch (AgentProviderFailureException) when (_options.ResolveLaunchAsync is not null)
+        {
+            // Plugin launchers resolve the configured command or download the pinned executable lazily.
+            return new() { ProviderId = Descriptor.ProviderId, Availability = ModelProviderAvailability.Failed,
+                StatusMessage = "Codex could not be found or downloaded. Check the command in Settings > Providers.", ErrorCategory = "codex-app-server-not-found" };
+        }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or CodexRpcException)
         {
             return new() { ProviderId = Descriptor.ProviderId, Availability = ModelProviderAvailability.Failed, StatusMessage = "Codex app-server could not be inspected. Check its executable and profile.", ErrorCategory = "codex-app-server-unavailable" };

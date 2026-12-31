@@ -74,6 +74,14 @@ public sealed class CodexCliPlugin : PluginBase
                     Advanced = true,
                     OmitOnDuplicate = true,
                 },
+                new PluginProviderSetting("single_model_id", "Single selectable model", PluginProviderSettingKind.Text)
+                {
+                    Advanced = true,
+                },
+                new PluginProviderSetting("models_include_regex", "Model filter (regular expression)", PluginProviderSettingKind.Text)
+                {
+                    Advanced = true,
+                },
                 new PluginProviderSetting(CodexCliSettings.EnvironmentKey, "Environment", PluginProviderSettingKind.Map)
                 {
                     Description = "Variables set for Codex, also in a sandbox.",

@@ -29,10 +29,10 @@ import { ClaudeCodeCli, type ClaudeCliApi } from "./claudeCli/ClaudeCodeCli";
 import { sameConfigDir } from "./claudeCli/claudeCli";
 import { useClaudeCli } from "./claudeCli/cliDownload";
 import { ResourceSpaceChip, type ResourceSpaces } from "./spaces/SpaceChips";
-import { PluginProviderFields, pluginSettingsOf } from "./pluginProviders/PluginProviderFields";
+import { PluginProviderFields } from "./pluginProviders/PluginProviderFields";
 import { PluginProviderPanel } from "./pluginProviders/PluginProviderPanel";
 import { ProviderCatalogDialog } from "./pluginProviders/ProviderCatalogDialog";
-import { pluginFieldsProblem, pluginSettingValues, pluginType } from "./pluginProviders/pluginProviderForm";
+import { nativeCodexMode, pluginFieldsProblem, pluginSettingsOf, pluginSettingValues, pluginType } from "./pluginProviders/pluginProviderForm";
 import { createProviderUpdateStore, emptyProviderUpdate, providerUpdates, type ProviderUpdateStore } from "./pluginProviders/providerUpdates";
 import { planProviderUpdates, pluginRuntimeKey, providerRowUpdate, providerRowUpdateBadge, providerUpdateBatchNotice, runProviderUpdateBatch, type ProviderUpdateBatchProgress } from "./pluginProviders/providerUpdateBatch";
 import { groupProviders, isFavoriteProvider, orderProviders, renameFavoriteProvider, setFavoriteProvider, useProviderListPreferences,
@@ -374,6 +374,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
     && (["key", "type", "enabled", "apiUrl", "apiKeyEnv", "apiKey", "clearApiKey"] as const).every(field => form[field] === baseline[field]) ? original.key : null;
   // A provider whose type a plugin runs: its plugin declares its settings, its catalog and its sign-in.
   const formPlugin = form ? pluginType(pluginTypes, form.type) : null;
+  const nativeCodex = !!form && nativeCodexMode(form.type, form.plugin);
   const problem = form ? validateProviderForm(form, providers, original?.key ?? null) ?? (formPlugin ? pluginFieldsProblem(formPlugin, form.plugin) : null) : null;
   const status = (key: string, enabled: boolean): { label: string; intent: Intent } => {
     if (!enabled) return { label: t("Disabled"), intent: "none" };
@@ -435,7 +436,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
       const key = form.key.trim().toLowerCase();
       void settle(() => plugins.savePluginProvider({ expectedEpoch: epoch, expectedRevision: listing.revision, originalKey: original?.key ?? null, key, type: form.type,
         enabled: form.enabled, displayName: optional(form.displayName), model: optional(form.model), reasoningEffort: optional(form.reasoningEffort),
-        values: pluginSettingValues(formPlugin, form.plugin), makeDefault: form.makeDefault, icon: optional(form.icon)?.toLowerCase() ?? null,
+        values: pluginSettingValues(formPlugin, form.plugin, baseline?.plugin), makeDefault: form.makeDefault, icon: optional(form.icon)?.toLowerCase() ?? null,
         color: optional(form.color), permissionMode: optional(form.permissionMode), modelsOrder: optional(form.modelsOrder),
         ...providerRules(form, original ? baseline : null), contextSize: form.contextSize, maxConcurrentRequests: requestLimit(form.maxConcurrentRequests) },
         { timeoutMilliseconds: 60000 }), key, renamed(key));
@@ -696,7 +697,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                         onChanged={effectiveUpdateStore ? undefined : pluginChanged}
                         // Signed in: the test shows its state, and the rest of the window (new sessions, the tiers) reads the providers again.
                         onSignedIn={() => void test().finally(() => onApplied?.())} />}
-                  {pluginSettingsOf(formPlugin, "main").length > 0 && <FormSection icon="terminal" title={t("Agent")}>
+                  {pluginSettingsOf(formPlugin, "main", form.plugin).length > 0 && <FormSection icon="terminal" title={t("Agent")}>
                     <PluginProviderFields key={`${original?.key ?? "new"}:${form.type}`} epoch={epoch} type={formPlugin} part="main" values={form.plugin} disabled={busy} onChange={plugin => edit({ plugin })} />
                   </FormSection>}
                   {!(original && original.type === form.type) && <Callout compact icon={<AppIcon name="plugin" size={16} />}>{t("Save the provider, then sign in and test it here.")}</Callout>}
@@ -760,9 +761,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
             <Tab id="sessions" title={tabTitle("sessions", "chat", "Sessions")} panelClassName="provider-form-panel" panel={<>
               {(permissionModes || !original?.modelServer) && <FormSection icon="shield" title={t("Permissions and limits")} setting="providers.sessions">
                 {permissionModes && <FormGroup label={t("Permissions")} labelFor="provider-permission-mode"
-                  helperText={runsOwnCli(form.type) ? t("The mode the CLI starts a session in. What the mode does not decide by itself is asked here.") : undefined}>
+                  helperText={nativeCodex ? t("This setting controls approvals for CodeAlta tools. Codex uses its own sandbox and approval rules.")
+                    : runsOwnCli(form.type) ? t("The mode the CLI starts a session in. What the mode does not decide by itself is asked here.") : undefined}>
                   <HTMLSelect id="provider-permission-mode" fill value={form.permissionMode} disabled={busy} onChange={event => edit({ permissionMode: event.target.value })}>
-                    <option value="">{runsOwnCli(form.type) ? t("The setting of the CLI") : "default"}</option>
+                    <option value="">{nativeCodex ? t("Host default") : runsOwnCli(form.type) ? t("The setting of the CLI") : "default"}</option>
                     {[...new Set([...(form.permissionMode ? [form.permissionMode] : []), ...permissionModes])].map(mode => <option key={mode} value={mode}>{mode}</option>)}
                   </HTMLSelect></FormGroup>}
                 {/* Beyond it, the requests of the sessions wait their turn: a turn, for an agent that runs its own loop. A provider of a
@@ -774,8 +776,9 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
               </FormSection>}
               {/* The sandbox of the sessions of a saved provider, and of some of its models; each choice is saved at once. */}
               {sandbox && original && <FormSection icon="sandbox" title={t("Sandbox")} immediate setting="providers.sandbox">
+                {nativeCodex && <p className="provider-form-note">{t("Native Codex cannot run in a CodeAlta sandbox. To override an inherited sandbox, choose “Not sandboxed” for the provider and any affected models.")}</p>}
                 <div className="provider-settings-wide"><ProviderSandboxField key={original.key} epoch={epoch} providerKey={original.key} providerName={original.effectiveName} disabled={busy}
-                  api={sandbox} readModels={readModels} /></div></FormSection>}
+                  api={sandbox} readModels={readModels} allowProfiles={!nativeCodex} /></div></FormSection>}
               {/* The mode of Code Mode of a saved provider, and of some of its models; each choice is saved at once. */}
               {codeMode && original && <FormSection icon="code" title={t("Code Mode")} immediate setting="providers.code_mode">
                 <div className="provider-settings-wide"><ProviderCodeModeField key={original.key} epoch={epoch} providerKey={original.key} providerName={original.effectiveName} disabled={busy}
@@ -839,9 +842,11 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                       onChange={event => edit({ useNativeMemory: event.currentTarget.checked })} /></FormGroup>
                 </div>
               </FormSection>}
-              {formPlugin && pluginSettingsOf(formPlugin, "advanced").length > 0 && <FormSection icon="terminal" title={formPlugin.name}
+              {formPlugin && pluginSettingsOf(formPlugin, "advanced", form.plugin).length > 0 && <FormSection icon="terminal" title={formPlugin.name}
                 setting={form.type === "codex-cli" ? "providers.codex_cli" : form.type === "acp" ? "providers.acp_agent" : undefined}>
                 <PluginProviderFields key={`${original?.key ?? "new"}:${form.type}`} epoch={epoch} type={formPlugin} part="advanced" values={form.plugin} disabled={busy} onChange={plugin => edit({ plugin })} />
+                {!nativeCodex && baseline && nativeCodexMode(form.type, baseline.plugin) && (baseline.plugin.single_model_id || baseline.plugin.models_include_regex) &&
+                  <Callout compact intent="warning" className="provider-settings-wide">{t("Saving with native mode off clears the single model and the model filter.")}</Callout>}
               </FormSection>}
               <FormSection icon="config" title={t("Configuration file")}>
                 <div className="provider-settings-wide provider-form-file"><span>{t("Every other provider setting is in the configuration file.")}</span>

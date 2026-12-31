@@ -8,10 +8,10 @@ namespace CodeAlta.Catalog;
 
 /// <summary>
 /// A provider of the global configuration whose type is not a built-in one: a type a plugin runs, or one a newer
-/// version wrote. The store keeps its section as written and gives its values as they are.
+/// version wrote. The store keeps its section as written and resolves legacy aliases in memory.
 /// </summary>
 /// <param name="ProviderKey">The normalized key of the provider.</param>
-/// <param name="ProviderType">The type, as the file writes it, trimmed and in lowercase.</param>
+/// <param name="ProviderType">The type after resolving legacy aliases, trimmed and in lowercase.</param>
 /// <param name="Values">
 /// The values of its section, by key: <see cref="string"/>, <see cref="long"/>, <see cref="double"/>, <see cref="bool"/>,
 /// lists (<see cref="IReadOnlyList{T}"/> of these) and tables (<see cref="IReadOnlyDictionary{TKey, TValue}"/>).
@@ -21,6 +21,11 @@ public sealed record CodeAltaExternalProvider(string ProviderKey, string Provide
 public sealed partial class CodeAltaConfigStore
 {
     private const string ProvidersSection = "providers";
+    private const string LegacyCodexType = "codex-app-server";
+
+    // Both the plugin lookup and a config editor checking for unknown types must see the same owner.
+    private static string ExternalProviderType(string type)
+        => type.Equals(LegacyCodexType, StringComparison.OrdinalIgnoreCase) ? "codex-cli" : type;
 
     /// <summary>
     /// Loads the providers of the global configuration whose type is not a built-in one, with the values of their sections.
@@ -64,7 +69,18 @@ public sealed partial class CodeAltaConfigStore
                 continue;
             }
 
-            external.Add(new CodeAltaExternalProvider(providerKey, unsupported.ProviderType.Trim().ToLowerInvariant(), ToValues(table)));
+            var type = unsupported.ProviderType.Trim().ToLowerInvariant();
+            var values = ToValues(table);
+            // The former built-in provider always ran natively. Keep its key (also used by journals)
+            // and leave the file untouched until the user explicitly saves this provider.
+            if (values.GetValueOrDefault("type") is string original && original.Trim().Equals(LegacyCodexType, StringComparison.OrdinalIgnoreCase))
+            {
+                values["type"] = type;
+                values["native_mode"] = true;
+                values.TryAdd("display_name", "Codex App Server");
+            }
+
+            external.Add(new CodeAltaExternalProvider(providerKey, type, values));
         }
 
         return external;
@@ -203,7 +219,7 @@ public sealed partial class CodeAltaConfigStore
         }
     }
 
-    private static IReadOnlyDictionary<string, object?> ToValues(TomlTable table)
+    private static Dictionary<string, object?> ToValues(TomlTable table)
     {
         var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in table)

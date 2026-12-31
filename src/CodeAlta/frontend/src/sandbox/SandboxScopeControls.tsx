@@ -69,8 +69,10 @@ export function SandboxScopeSelect({ id, value, profiles, disabled = false, labe
  * The sandbox of a provider and of some of its models, in the editor of the provider: the provider's select, then a
  * row for each model that has a sandbox of its own, and the models that can get one.
  */
-export function ProviderSandboxField({ epoch, providerKey, providerName, disabled = false, api, readModels }: {
+export function ProviderSandboxField({ epoch, providerKey, providerName, disabled = false, api, readModels, allowProfiles = true }: {
   epoch: string; providerKey: string; providerName: string; disabled?: boolean; api: SandboxScopeApi;
+  /** A provider with its own sandbox can still clear an existing profile or turn off an inherited one. */
+  allowProfiles?: boolean;
   /** The models of the provider, offered to get a sandbox of their own; without it, only those that have one are listed. */
   readModels?: (request: ModelCatalogModelsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogModelsResponse>;
 }) {
@@ -92,19 +94,20 @@ export function ProviderSandboxField({ epoch, providerKey, providerName, disable
   const name = (modelId: string) => models.find(model => model.id.toLowerCase() === modelId.toLowerCase())?.name ?? modelId;
   const addable = models.filter(model => !own.some(entry => entry.modelId.toLowerCase() === model.id.toLowerCase()));
   const off = disabled || scopes.busy;
+  const profiles = allowProfiles ? scopes.profiles : [];
   return <div className="provider-sandbox">
-    <SandboxScopeSelect id="provider-sandbox" value={scopes.value("provider", providerKey)} profiles={scopes.profiles} disabled={off}
+    <SandboxScopeSelect id="provider-sandbox" value={scopes.value("provider", providerKey)} profiles={profiles} disabled={off}
       label={t("Sandbox of {name}", { name: providerName })} onChange={value => void scopes.choose("provider", providerKey, null, value)} />
     {own.length > 0 && <ul className="provider-sandbox-models" aria-label={t("Sandbox by model")}>
       {own.map(entry => <li key={entry.modelId}>
         <span className="provider-sandbox-model" title={entry.modelId}><AppIcon name="model" size={13} />{name(entry.modelId)}</span>
-        <SandboxScopeSelect value={entry.profile} profiles={scopes.profiles} disabled={off} label={t("Sandbox of {name}", { name: name(entry.modelId) })}
+        <SandboxScopeSelect value={entry.profile} profiles={profiles} disabled={off} label={t("Sandbox of {name}", { name: name(entry.modelId) })}
           onChange={value => void scopes.choose("model", providerKey, entry.modelId, value)} />
         <Button variant="minimal" size="small" icon={<AppIcon name="close" size={13} />} disabled={off} aria-label={t("Remove the sandbox of {name}", { name: name(entry.modelId) })}
           title={t("Remove the sandbox of {name}", { name: name(entry.modelId) })} onClick={() => void scopes.choose("model", providerKey, entry.modelId, null)} />
       </li>)}
     </ul>}
-    {readModels && (adding
+    {allowProfiles && readModels && (adding
       ? <HTMLSelect className="provider-sandbox-add" aria-label={t("Model with a sandbox of its own")} value="" disabled={off} autoFocus
           onBlur={() => { if (!scopes.busy) setAdding(false); }}
           onChange={event => {

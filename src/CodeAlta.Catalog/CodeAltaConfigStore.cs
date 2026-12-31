@@ -3723,7 +3723,7 @@ public sealed partial class CodeAltaConfigStore
             .Where(static entry => !string.IsNullOrWhiteSpace(entry.Key) && !string.IsNullOrWhiteSpace(entry.Value?.ProviderType))
             .Select(static entry => (entry.Key, Normalized: NormalizeProviderKey(entry.Key) ?? entry.Key.Trim(), Type: entry.Value.ProviderType!.Trim()))
             .Where(static entry => NormalizeProviderType(entry.Normalized, entry.Type) is null)
-            .Select(static entry => (entry.Key, new CodeAltaUnsupportedProvider(entry.Normalized, entry.Type)))];
+            .Select(static entry => (entry.Key, new CodeAltaUnsupportedProvider(entry.Normalized, ExternalProviderType(entry.Type))))];
 
     private static string? NormalizeProviderType(string providerKey, string? value)
     {

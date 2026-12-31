@@ -225,6 +225,44 @@ api_key_secret = "VAULT_KEY"
     }
 
     [TestMethod]
+    public async Task SavePluginProvider_EditsNativeCodexFiltersWithoutChangingModelVisibility()
+    {
+        await using var fixture = new Fixture("""
+            [providers.work]
+            type = "codex-app-server"
+            enabled = false
+            command = "custom-codex"
+            single_model_id = "previous"
+            models_include_regex = "^prev"
+            models_hide = ["internal"]
+            """);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, Path.GetDirectoryName(fixture.ConfigPath)!, Epoch) { PluginProviderTypes = types };
+        GlobalConfigProvider Listed() => service.Providers(new(Epoch)).Providers.Single(static provider => provider.Key == "work");
+        var before = Listed();
+        Assert.AreEqual("codex-cli", before.Type);
+        var fields = before.Plugin!.Values.ToDictionary(static field => field.Key);
+        Assert.IsTrue(fields["native_mode"].Flag);
+        Assert.AreEqual("previous", fields["single_model_id"].Text);
+        Assert.AreEqual("^prev", fields["models_include_regex"].Text);
+
+        var saved = service.SavePluginProvider(new(Epoch, service.Providers(new(Epoch)).Revision, "work", "work", before.Type, false,
+            null, null, null, [new("single_model_id") { Text = "selected" }, new("models_include_regex") { Text = "^selected$" }], false));
+        Assert.AreEqual("ok", saved.Status, saved.Message);
+        var after = Listed();
+        var values = after.Plugin!.Values.ToDictionary(static field => field.Key);
+        Assert.IsTrue(values["native_mode"].Flag);
+        Assert.AreEqual("selected", values["single_model_id"].Text);
+        Assert.AreEqual("^selected$", values["models_include_regex"].Text);
+        Assert.AreEqual("custom-codex", values["command"].Text);
+        CollectionAssert.AreEqual(new[] { "internal" }, after.ModelsHide!.ToArray());
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
     public async Task SavePluginProvider_SavesTheContextSize_AndKeepsTheOtherValues()
     {
         const string content = """

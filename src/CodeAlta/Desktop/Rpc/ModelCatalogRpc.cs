@@ -341,9 +341,10 @@ internal sealed class ModelCatalogService(
                 "acp-signed-out" => "acp-signed-out",
                 "acp-not-installed" => "acp-not-installed",
                 "acp-unavailable" => "acp-unavailable",
-                "codex-cli-signed-out" => "codex-cli-signed-out",
-                "codex-cli-not-found" => "codex-cli-not-found",
-                "codex-cli-unavailable" => "codex-cli-unavailable",
+                // Both modes of the Codex CLI plugin use the same command, installer and sign-in form.
+                "codex-cli-signed-out" or "codex-app-server-signed-out" => "codex-cli-signed-out",
+                "codex-cli-not-found" or "codex-app-server-not-found" => "codex-cli-not-found",
+                "codex-cli-unavailable" or "codex-app-server-unavailable" => "codex-cli-unavailable",
                 "copilot-sdk-signed-out" or "copilot-sdk-not-found" or "copilot-sdk-unavailable" => state.ErrorCategory,
                 _ => null,
             }

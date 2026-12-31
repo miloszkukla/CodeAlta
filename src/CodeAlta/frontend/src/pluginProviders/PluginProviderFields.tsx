@@ -2,12 +2,8 @@ import { FormGroup, InputGroup, Switch, TextArea } from "@blueprintjs/core";
 import type { GlobalConfigPluginProviderSetting, GlobalConfigPluginProviderType } from "#neoastra";
 import { ProviderEnvironment } from "../ProviderEnvironment";
 import { useShellLanguage } from "../shellLanguage";
-import type { PluginFieldValues } from "./pluginProviderForm";
-
-/** The settings of a provider type of a plugin that one part of the form shows: the main ones, or the advanced ones. */
-export function pluginSettingsOf(type: GlobalConfigPluginProviderType, part: "main" | "advanced"): readonly GlobalConfigPluginProviderSetting[] {
-  return type.settings.filter(setting => !!setting.advanced === (part === "advanced"));
-}
+import { nativeCodexMode, pluginSettingsOf, type PluginFieldValues } from "./pluginProviderForm";
+import { pluginProviderMessages } from "./messages";
 
 /**
  * The settings a provider type of a plugin declares, in one part of the form of the provider: the main ones with what the
@@ -17,7 +13,17 @@ export function PluginProviderFields({ epoch, type, part, values, disabled, onCh
   epoch: string; type: GlobalConfigPluginProviderType; part: "main" | "advanced"; values: PluginFieldValues; disabled: boolean;
   onChange: (values: PluginFieldValues) => void;
 }) {
-  return <>{pluginSettingsOf(type, part).map(setting => <PluginSettingField key={setting.key} epoch={epoch} setting={setting} value={values[setting.key] ?? ""}
+  const { t } = useShellLanguage();
+  // Keep the plugin's own text for keys without a translation. The managed home placeholder is wrong in native mode.
+  const translate = (text: string) => type.type === "codex-cli" && Object.hasOwn(pluginProviderMessages, text) ? t(text as keyof typeof pluginProviderMessages) : text;
+  const localize = (setting: GlobalConfigPluginProviderSetting) => {
+    const label = translate(setting.label);
+    if (nativeCodexMode(type.type, values) && setting.key === "codex_home") {
+      return { ...setting, label, placeholder: "~/.codex", description: t("Use an absolute path or a path starting with ~/. Leave blank to use CODEX_HOME or ~/.codex.") };
+    }
+    return { ...setting, label, description: setting.description ? translate(setting.description) : setting.description };
+  };
+  return <>{pluginSettingsOf(type, part, values).map(setting => <PluginSettingField key={setting.key} epoch={epoch} setting={localize(setting)} value={values[setting.key] ?? ""}
     disabled={disabled} onChange={value => onChange({ ...values, [setting.key]: value })} />)}</>;
 }
 

@@ -7,6 +7,22 @@ namespace CodeAlta.Desktop.Tests;
 public sealed class ModelCatalogReasonTests
 {
     [TestMethod]
+    [DataRow("codex-app-server-signed-out", "codex-cli-signed-out")]
+    [DataRow("codex-app-server-not-found", "codex-cli-not-found")]
+    [DataRow("codex-app-server-unavailable", "codex-cli-unavailable")]
+    public void Reason_UsesTheCodexCliFormForNativeMode(string category, string expected)
+    {
+        var state = new ModelProviderStateSnapshot
+        {
+            Descriptor = new ModelProviderDescriptor(new ModelProviderId("personal"), "Codex CLI"),
+            Availability = ModelProviderAvailability.Failed,
+            ErrorCategory = category,
+            StatusMessage = "Provider details stay on the host.",
+        };
+        Assert.AreEqual(expected, ModelCatalogService.Reason(state));
+    }
+
+    [TestMethod]
     public void Reason_GivesThePageTheCodesOfTheAcpAgents_AndNoMessage()
     {
         var descriptor = new ModelProviderDescriptor(new ModelProviderId("github-copilot-cli"), "Copilot");

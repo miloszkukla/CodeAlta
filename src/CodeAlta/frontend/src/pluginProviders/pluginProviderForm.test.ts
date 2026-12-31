@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { GlobalConfigPluginProviderType, GlobalConfigProvider } from "#neoastra";
+import { locales, translate } from "../localization";
+import { ShellLanguageContext } from "../shellLanguage";
+import { PluginProviderFields } from "./PluginProviderFields";
 import { providerForm, providerFormAfterUpdate, providerFormDirty, providerProblem, isSignedOut } from "../providerForm";
 import { providerBrand } from "../brands";
-import { downloadSize, pluginFieldValues, pluginFieldsProblem, pluginSettingValues, pluginType, samePluginFieldValues } from "./pluginProviderForm";
+import { downloadSize, nativeCodexMode, pluginFieldValues, pluginFieldsProblem, pluginSettingsOf, pluginSettingValues, pluginType, samePluginFieldValues } from "./pluginProviderForm";
 import { terminalCommandLine } from "./terminalCommand";
 
 const acp: GlobalConfigPluginProviderType = {
@@ -79,6 +84,39 @@ test("a Codex CLI provider that is not signed in or has no Codex is said so", ()
   assert.match(providerProblem("codex-cli-not-found")!, /could not find or download Codex/);
   assert.match(providerProblem("codex-cli-unavailable")!, /did not start/);
   assert.deepEqual(providerBrand({ key: "codex-work", type: "codex-cli", name: "Codex CLI" }), { icon: "codex" });
+});
+
+test("native Codex exposes discovery filters in Advanced and saves them separately from model visibility", () => {
+  const field = { description: null, placeholder: null, advanced: true, readOnly: false };
+  const codex = { ...acp, type: "codex-cli", settings: [
+    { ...field, key: "native_mode", kind: "boolean", label: "Native Codex mode" },
+    { ...field, key: "codex_home", kind: "path", label: "Codex home" },
+    { ...field, key: "single_model_id", kind: "text", label: "Single selectable model" },
+    { ...field, key: "models_include_regex", kind: "text", label: "Model filter (regular expression)" },
+  ] };
+  const native = { native_mode: "true", codex_home: "~/work", single_model_id: " gpt-example ", models_include_regex: "^gpt-" };
+  const managed = { ...native, native_mode: "false" };
+  assert.equal(nativeCodexMode("codex-cli", native), true);
+  assert.equal(nativeCodexMode("codex-cli", managed), false);
+  assert.equal(nativeCodexMode("acp", native), false);
+  assert.deepEqual(pluginSettingsOf(codex, "advanced", native).map(s => s.key), ["native_mode", "codex_home", "single_model_id", "models_include_regex"]);
+  assert.deepEqual(pluginSettingsOf(codex, "advanced", managed).map(s => s.key), ["native_mode", "codex_home"]);
+  for (const locale of locales) {
+    const markup = renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: () => {} } },
+      createElement(PluginProviderFields, { epoch: "epoch", type: codex, part: "advanced", values: native, disabled: false, onChange: () => {} })));
+    assert.ok(markup.includes(translate(locale, "Single selectable model")));
+    assert.ok(markup.includes(translate(locale, "Model filter (regular expression)")));
+    assert.ok(markup.includes('placeholder="~/.codex"') && markup.includes('value="~/work"'));
+  }
+  assert.deepEqual(pluginSettingValues(codex, native), [
+    { key: "native_mode", flag: true }, { key: "codex_home", text: "~/work" },
+    { key: "single_model_id", text: "gpt-example" }, { key: "models_include_regex", text: "^gpt-" },
+  ]);
+  // An ordinary managed save leaves file-only values alone. Switching away from native clears its model override.
+  assert.deepEqual(pluginSettingValues(codex, managed, managed), [{ key: "native_mode", flag: false }, { key: "codex_home", text: "~/work" }]);
+  assert.deepEqual(pluginSettingValues(codex, managed, native).slice(2), [
+    { key: "single_model_id", text: null }, { key: "models_include_regex", text: null },
+  ]);
 });
 
 test("an agent of no known brand is shown with the icon of its plugin, a known one with its logo", () => {
