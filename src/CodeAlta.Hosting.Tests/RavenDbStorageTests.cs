@@ -381,8 +381,9 @@ public sealed class RavenDbStorageTests
             CollectionAssert.AreEqual(payload, await ReadSampleAsync(right));
 
             var documents = a.Documents!;
-            var root = Path.Combine(a.DatabasePath, "plugin-sql");
-            var head = Path.Combine(root, "head.json");
+            var head = documents.ListMetadata(Path.Combine(a.DatabasePath, "plugin-sql") + Path.DirectorySeparatorChar)
+                .Single(item => Path.GetFileName(item.Path) == "head.json").Path;
+            var root = Path.GetDirectoryName(head)!;
             var pages = Path.Combine(root, "pages") + Path.DirectorySeparatorChar;
             var version = documents.Stat(head)!.Version;
             var before = documents.ListMetadata(pages).ToDictionary(page => page.Path, page => page.Version);
@@ -409,6 +410,50 @@ public sealed class RavenDbStorageTests
             return (string)(await command.ExecuteScalarAsync(token))!;
         }));
         Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(application.DatabasePath)));
+    }
+
+    [TestMethod]
+    public async Task PluginSqlWritesOnDifferentHostsDoNotConflictAcrossPlugins()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
+        await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
+        var metrics = await OpenMetricsAsync(a);
+        const string key = "Sample:Sample.Plugin";
+        var sample = new PluginDatabase(b, key);
+        var table = sample.TablePrefix + "notes";
+        await sample.MigrateAsync(1, async (connection, _, _, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"CREATE TABLE {table} (note TEXT);";
+            await command.ExecuteNonQueryAsync(token);
+        });
+
+        await metrics.WriteAsync(async (connection, token) =>
+        {
+            await SetMetricAsync(connection, 11, token);
+            await sample.WriteAsync(async (peer, peerToken) =>
+            {
+                await using var command = peer.CreateCommand();
+                command.CommandText = $"INSERT INTO {table} VALUES ('kept');";
+                await command.ExecuteNonQueryAsync(peerToken);
+            }, token);
+        });
+
+        Assert.AreEqual(11L, await ReadMetricAsync(await OpenMetricsAsync(b)));
+        var reopened = new PluginDatabase(a, key);
+        Assert.AreEqual("kept", await reopened.ReadAsync(async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT note FROM {table};";
+            return (string)(await command.ExecuteScalarAsync(token))!;
+        }));
+        CollectionAssert.AreEqual(new[] { table }, (await a.ListTablesAsync(reopened.TablePrefix)).ToArray());
+        CollectionAssert.AreEqual(new[] { table }, (await a.DropTablesAsync(reopened.Owner, reopened.TablePrefix)).ToArray());
+        Assert.IsEmpty(await b.ListTablesAsync(sample.TablePrefix));
+        Assert.AreEqual(11L, await ReadMetricAsync(metrics));
     }
 
     [TestMethod]
