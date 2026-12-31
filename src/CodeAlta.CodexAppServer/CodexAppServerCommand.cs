@@ -10,8 +10,8 @@ public sealed record CodexAppServerCommand(string FileName, IReadOnlyList<string
     /// <summary>The session source the app-server is started with: CodeAlta, not an editor of OpenAI.</summary>
     public const string SessionSource = "codealta";
 
-    /// <summary>Gets the arguments of a start over standard streams, with the session source of CodeAlta.</summary>
-    public IReadOnlyList<string> StartArguments => [.. Arguments, "--session-source", SessionSource];
+    /// <summary>Gets the arguments for standard streams. Only the standalone server accepts <c>--session-source</c>.</summary>
+    public IReadOnlyList<string> StartArguments => Arguments is ["app-server", ..] ? Arguments : [.. Arguments, "--session-source", SessionSource];
 
     /// <summary>Gets the command of the pinned package.</summary>
     /// <param name="installation">The installation.</param>
@@ -110,6 +110,10 @@ public sealed record CodexAppServerCommand(string FileName, IReadOnlyList<string
 /// <summary>The <c>CODEX_HOME</c> folders CodeAlta owns: one per provider, so that several accounts are several providers.</summary>
 public static class CodexAppServerHome
 {
+    /// <summary>The home inherited by the native Codex CLI when no profile is specified.</summary>
+    public static string NativeDefault => Environment.GetEnvironmentVariable("CODEX_HOME") is { } home && !string.IsNullOrWhiteSpace(home)
+        ? home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+
     /// <summary>Gets the home of a provider: <c>&lt;user data&gt;/plugin-data/codex-cli/&lt;provider key&gt;</c>.</summary>
     /// <param name="userDataDirectory">The folder of the data of CodeAlta (<c>~/.alta</c>).</param>
     /// <param name="providerKey">The key of the provider.</param>

@@ -253,7 +253,7 @@ public sealed class CodexAppServerProtocolTests
         File.WriteAllText(cli, string.Empty);
 
         CollectionAssert.AreEqual(new[] { "--session-source", "codealta" }, CodexAppServerCommand.FromUserCommand(standalone)!.StartArguments.ToArray());
-        CollectionAssert.AreEqual(new[] { "app-server", "--session-source", "codealta" }, CodexAppServerCommand.FromUserCommand(cli)!.StartArguments.ToArray());
+        CollectionAssert.AreEqual(new[] { "app-server" }, CodexAppServerCommand.FromUserCommand(cli)!.StartArguments.ToArray());
         Assert.IsNull(CodexAppServerCommand.FromUserCommand(Path.Combine(temp.Path, "missing" + suffix)));
     }
 
