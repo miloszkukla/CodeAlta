@@ -4,10 +4,8 @@ using CodeAlta.Catalog;
 namespace CodeAlta.Desktop;
 
 /// <summary>
-/// Says which provider a new session starts with: among the enabled providers of its space, the default provider of
-/// the configuration (<c>[chat].default_provider</c>, of the project then of the user) when it is one of them,
-/// otherwise the first of them. The page, a new session, a work item and an automation all take it from here, so that
-/// they agree.
+/// Picks a starting provider from the enabled providers of a space. The project's <c>[chat].default_provider</c>
+/// takes precedence over the user's setting. Settings, new sessions, work items and automations share the fallback.
 /// </summary>
 internal sealed class DesktopDefaultProvider
 {
@@ -49,7 +47,7 @@ internal sealed class DesktopDefaultProvider
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
-            // A configuration that cannot be read names no default: the first enabled provider is the one.
+            // Use the fallback when the configuration cannot be read.
             return null;
         }
     }
@@ -93,16 +91,32 @@ internal sealed class DesktopDefaultProvider
     internal SpaceAssignments Assignments() => _assignments.Current();
 
     /// <summary>
-    /// Gets the configured provider when enabled, then the first default candidate in list order.
-    /// Native Codex keeps the same priority it had as a built-in provider.
+    /// Gets the configured provider when enabled. Lists with native Codex fall back to display order
+    /// since an instance can move between built-in and plugin without changing its name.
+    /// Other lists keep their existing preference for providers marked as defaults.
     /// </summary>
     internal static ModelProviderDescriptor? Pick(IReadOnlyList<ModelProviderDescriptor> enabled, string? configured)
     {
         ArgumentNullException.ThrowIfNull(enabled);
-        return (string.IsNullOrWhiteSpace(configured) ? null
-            : enabled.FirstOrDefault(provider => string.Equals(provider.ProviderId.Value, configured.Trim(), StringComparison.OrdinalIgnoreCase)))
-            ?? enabled.FirstOrDefault(static provider => provider.IsDefault ||
-                provider is { ProviderType: "codex-cli", NativeSessionProtocol: "codex-app-server" })
-            ?? enabled.FirstOrDefault();
+        return Pick(enabled, configured, static provider => provider.ProviderId.Value,
+            static provider => provider is { ProviderType: "codex-cli", NativeSessionProtocol: "codex-app-server" },
+            static provider => provider.IsDefault);
+    }
+
+    internal static T? Pick<T>(IReadOnlyList<T> enabled, string? configured, Func<T, string> key,
+        Func<T, bool> isNativeCodex, Func<T, bool> isDefault)
+        where T : class
+    {
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var requested = configured.Trim();
+            if (enabled.FirstOrDefault(provider => string.Equals(key(provider), requested, StringComparison.OrdinalIgnoreCase)) is { } selected)
+                return selected;
+        }
+
+        if (!enabled.Any(isNativeCodex) && enabled.FirstOrDefault(isDefault) is { } fallback)
+            return fallback;
+
+        return enabled.FirstOrDefault();
     }
 }

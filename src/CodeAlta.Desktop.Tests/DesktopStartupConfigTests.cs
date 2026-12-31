@@ -152,6 +152,44 @@ public sealed class DesktopStartupConfigTests
     }
 
     [TestMethod]
+    [DataRow(false, true, null, "managed")]
+    [DataRow(true, true, null, "managed")]
+    [DataRow(true, true, "NaTiVe", "native")]
+    [DataRow(true, false, null, "direct")]
+    [DataRow(true, false, "NaTiVe", "direct")]
+    [DataRow(true, false, "MaNaGeD", "managed")]
+    [DataRow(false, false, "native", "managed")]
+    public async Task NativeCodex_MixedPluginDefaultsMatchSettingsAndSessionSelection(
+        bool includeBuiltIn, bool nativeEnabled, string? configured, string expected)
+    {
+        using var profile = new Profile("""
+            [providers.managed]
+            type = "codex-cli"
+            display_name = "A"
+            [providers.native]
+            type = "codex-cli"
+            native_mode = true
+            display_name = "Z"
+            """);
+        if (!nativeEnabled) File.AppendAllText(profile.ConfigPath, "\nenabled = false\n");
+        if (includeBuiltIn) File.AppendAllText(profile.ConfigPath, "\n[providers.direct]\ntype = \"codex\"\ndisplay_name = \"B\"\n");
+        if (configured is not null) File.AppendAllText(profile.ConfigPath, $"\n[chat]\ndefault_provider = \"{configured}\"\n");
+        var options = new CatalogOptions { GlobalRoot = profile.Root };
+        var store = new CodeAltaConfigStore(options);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin { UserDataDirectory = profile.Root };
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        await using var registry = new ModelProviderRegistry();
+        ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(registry, store, profile.Root, null, types);
+        var settings = new GlobalConfigService(store, registry, profile.Root, "epoch") { PluginProviderTypes = types };
+        var providers = registry.ListProviders();
+        Assert.AreEqual(expected, settings.Providers(new("epoch")).StartingProvider);
+        Assert.AreEqual(expected, new DesktopDefaultProvider(options).Of(providers)?.ProviderId.Value);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
     public void MixedDefault_DoesNotPromoteManagedOrUnrelatedPluginProviders()
     {
         ModelProviderDescriptor[] providers =

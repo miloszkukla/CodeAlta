@@ -600,11 +600,14 @@ internal sealed partial class GlobalConfigService
                     .Take(MaximumProviders)
                     .Select(static provider => new GlobalConfigUnsupportedProvider(Bound(provider.ProviderKey)!, Bound(provider.ProviderType)!)).ToArray();
                 var configured = Bound(document.Chat?.DefaultProvider?.Trim().ToLowerInvariant());
-                // The provider a new session starts with: the configured one when it is enabled, else the first
-                // enabled one in the order the providers are listed everywhere (by name).
+                // Built-in descriptors are defaults. A plugin only has that flag when explicitly configured,
+                // which the picker checks before considering any fallback.
                 var enabled = providers.Where(static provider => provider.Enabled)
                     .OrderBy(static provider => provider.EffectiveName, StringComparer.OrdinalIgnoreCase).ThenBy(static provider => provider.Key, StringComparer.OrdinalIgnoreCase).ToArray();
-                var starting = enabled.FirstOrDefault(provider => string.Equals(provider.Key, configured, StringComparison.OrdinalIgnoreCase)) ?? enabled.FirstOrDefault();
+                var starting = DesktopDefaultProvider.Pick(enabled, configured, static provider => provider.Key,
+                    static provider => provider.Type == "codex-cli" &&
+                        provider.Plugin?.Values.Any(static setting => setting is { Key: "native_mode", Flag: true }) == true,
+                    static provider => provider.Plugin is null);
                 return new("ok", revision, configured, providers, [.. ProviderTypes, .. pluginTypes.Select(static type => type.Type)], ReasoningEfforts, defaults.Types, builtIn)
                 {
                     Unsupported = unsupported,
@@ -1538,8 +1541,8 @@ internal sealed record GlobalConfigProvidersResponse(string Status, string? Revi
     public IReadOnlyList<string> PermissionModes { get; init; } = [];
 
     /// <summary>
-    /// The provider a new session starts with: <see cref="DefaultProvider"/> when it is enabled, otherwise the
-    /// first enabled provider. Null when no provider is enabled.
+    /// The provider a new session starts with. This is <see cref="DefaultProvider"/> when it is enabled,
+    /// otherwise the session picker's fallback. Null when no provider is enabled.
     /// </summary>
     public string? StartingProvider { get; init; }
 
