@@ -41,31 +41,39 @@ internal sealed partial class CodexSession
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _ownerLifetime.Token);
         token = lifetime.Token;
         await _turnGate.WaitAsync(token).ConfigureAwait(false);
+        var keepRetainedOwner = false;
         try
         {
-            _persistence = context;
+            var sequence = _checkpointSequence;
             foreach (var raw in context.History.OfType<AgentRawEvent>().Where(raw => raw.BackendEventType == (_root is null ? "codex.ownerCheckpoint" : "codex.childCheckpoint")))
             {
                 var checkpoint = raw.Raw.Deserialize(CodexRuntimeJsonContext.Default.CodexOwnerCheckpoint);
                 if (checkpoint?.OwnerId != OwnerId) continue;
                 if (!checkpoint.MatchesOwner(_root?.SessionId ?? sessionId, context.Provider.ProviderKey, options))
                     throw new IOException("The durable Codex owner does not match this session or profile.");
-                if (checkpoint.Sequence <= _checkpointSequence) continue;
+                if (checkpoint.Sequence <= sequence) continue;
                 binding = checkpoint.Binding;
-                _checkpointSequence = checkpoint.Sequence;
+                sequence = checkpoint.Sequence;
             }
-            _binding = binding;
             var originalConversation = AgentSession.ReplayConversation(context.History, context.State, normalizeMissingResults: false);
             if (!MatchesHistory(binding, originalConversation))
             {
                 // A native child cannot start a replacement thread of its own.
                 if (_root is not null) throw new ChildHistoryMismatchException();
-                if (Leases.HasRetainedWork) throw new InvalidOperationException("Codex history replacement remains pending while native work retains its original binding.");
+                if (Leases.HasRetainedWork)
+                {
+                    // This refuses a new attachment. The original owner still serves its children and terminals.
+                    keepRetainedOwner = true;
+                    throw new InvalidOperationException("Codex history replacement remains pending while native work retains its original binding.");
+                }
                 await CloseConnectionAsync().ConfigureAwait(false);
                 var replaced = context.State with { ProviderSessionId = null, ProviderState = null };
                 await context.Store.UpsertStateAsync(replaced, token).ConfigureAwait(false);
                 return new(replaced, context.History);
             }
+            _persistence = context;
+            _binding = binding;
+            _checkpointSequence = Math.Max(_checkpointSequence, sequence);
             if (_client is null)
             {
                 _client = await CodexConnectionFactory.ConnectAsync(options, context.Summary.ExecutionDirectory, token, harness: true,
@@ -269,7 +277,7 @@ internal sealed partial class CodexSession
                 canonical.Add(message);
             }
         }
-        catch { await CloseConnectionAsync().ConfigureAwait(false); throw; }
+        catch when (!keepRetainedOwner) { await CloseConnectionAsync().ConfigureAwait(false); throw; }
         finally { _turnGate.Release(); }
     }
 

@@ -11,6 +11,32 @@ namespace CodeAlta.Agent.Codex.Tests;
 public sealed class CodexNativeChildRecoveryTests
 {
     [TestMethod]
+    public async Task WarmRootHistoryMismatch_RejectsReplacementAndKeepsTheChildUsable()
+    {
+        await using var fixture = new CodexNativeChildFixture();
+        await fixture.StartAsync();
+        await fixture.AttachAsync("child-a", "thread-1", "turn-1", "child-turn");
+        await fixture.FinishRootAsync();
+        await fixture.Core.Session.DisposeAsync();
+
+        var root = fixture.Core.Context;
+        var state = (await root.Store.GetStateAsync(root.Summary.SessionId))!;
+        var history = await root.Store.ReadEventsAsync(root.Summary.SessionId);
+        // Keep the original checkpoints but remove the conversation they attest to.
+        var truncated = root with { State = state, History = [.. history.OfType<AgentRawEvent>().Where(item => item.BackendEventType == "codex.ownerCheckpoint")] };
+        var refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            fixture.Core.Executor.RecoverAsync(truncated, default).WithinAsync(TestTime.Seconds(5)));
+
+        StringAssert.Contains(refusal.Message, "history replacement remains pending");
+        Assert.IsTrue(fixture.Views["child-a"].CanControl);
+        Assert.AreEqual(state.ProviderState!.Value.GetRawText(), (await root.Store.GetStateAsync(root.Summary.SessionId))!.ProviderState!.Value.GetRawText());
+        var reply = await fixture.Server.ToolAsync("after-refusal", "identify", "child-turn", "call_tool", CodexBridgeTests.Call("identify"), "child-a");
+        Assert.AreEqual("child:child-a", CodexBridgeTests.Output(reply));
+        await fixture.FinishChildAsync("child-a", "child-turn", "child still running");
+        fixture.AssertPassiveViews();
+    }
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(true, false)]
     [DataRow(false, true)]
