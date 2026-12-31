@@ -220,7 +220,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         bool allowProviderContinuation,
         IReadOnlyList<AgentModelInfo>? cachedModels,
         AgentSessionEarlierHistory? earlierHistory,
-        bool attachProvider = true)
+        bool attachProvider = true,
+        AgentSecretMasker? secretMasker = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(summary);
@@ -235,6 +236,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         _providerKey = provider.ProviderKey;
         _telemetryProviderName = AgentTelemetry.ProviderName(provider);
         _store = store;
+        SecretMasker = secretMasker;
         _toolImages = new AgentSessionToolImages(store as IAgentSessionAttachmentStore, summary.SessionId);
         _readFileGuard = new AgentReadFileGuard(AgentBuiltInToolOptions.DefaultReadFileLines, AgentBuiltInToolOptions.MaxReadFileLines);
         _turnExecutor = turnExecutor;
@@ -286,6 +288,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             var context = new AgentProviderSessionContext(providerId, provider, summary, _state, history, store, options)
             {
                 PublishEvents = PublishProviderEvents,
+                SecretMasker = secretMasker,
             };
             _providerAttachment = attachments.AttachSession(context);
         }

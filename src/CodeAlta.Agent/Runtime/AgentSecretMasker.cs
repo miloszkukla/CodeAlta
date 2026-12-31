@@ -343,7 +343,7 @@ public sealed class AgentSecretMasker
         return builder is null ? text : builder.Append(text, copied, text.Length - copied).ToString();
     }
 
-    private JsonElement? MaskElement(JsonElement? element)
+    internal JsonElement? MaskElement(JsonElement? element)
     {
         if (element is not { } value) return element;
         var json = value.GetRawText();

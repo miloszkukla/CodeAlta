@@ -233,7 +233,8 @@ public sealed class AgentRuntime : IAsyncDisposable
             registration.TurnExecutor,
             options,
             allowProviderContinuation: true,
-            cachedModels: GetCachedModels(registration)) { ModelCatalog = ResolveModelCatalog(registration), SecretMasker = _options.SecretMasker, RequestGate = registration.RequestGate };
+            cachedModels: GetCachedModels(registration), earlierHistory: null, secretMasker: _options.SecretMasker)
+            { ModelCatalog = ResolveModelCatalog(registration), RequestGate = registration.RequestGate };
     }
 
     // Preparation is deliberately separate from legacy resume: no repair, cache upsert,
@@ -288,7 +289,8 @@ public sealed class AgentRuntime : IAsyncDisposable
             var nativeState = await Store.GetStateAsync(sessionId, cancellationToken).ConfigureAwait(false)
                 ?? new AgentSessionState { SessionId = sessionId, ProtocolFamily = summary.ProtocolFamily, ProviderKey = native.ProviderKey, UpdatedAt = DateTimeOffset.UtcNow };
             var nativeHistory = await Store.ReadEventsAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            return await children.ResumeNativeAsync(new(ProviderId, original.Provider, summary, nativeState, nativeHistory, Store, options), native, cancellationToken).ConfigureAwait(false);
+            return await children.ResumeNativeAsync(new(ProviderId, original.Provider, summary, nativeState, nativeHistory, Store, options)
+                { SecretMasker = _options.SecretMasker }, native, cancellationToken).ConfigureAwait(false);
         }
 
         var provider = ResolveResumeProvider(options, summary);
@@ -335,7 +337,8 @@ public sealed class AgentRuntime : IAsyncDisposable
                 await Store.UpsertStateAsync(state, cancellationToken).ConfigureAwait(false);
             }
 
-            var context = new AgentProviderSessionContext(ProviderId, provider.Provider, OverrideSummary(summary, options), state, history, Store, options);
+            var context = new AgentProviderSessionContext(ProviderId, provider.Provider, OverrideSummary(summary, options), state, history, Store, options)
+                { SecretMasker = _options.SecretMasker };
             var recovered = await recovery.RecoverAsync(context, cancellationToken).ConfigureAwait(false);
             state = recovered.State;
             history = recovered.History;
@@ -354,7 +357,7 @@ public sealed class AgentRuntime : IAsyncDisposable
             options,
             allowProviderContinuation: false,
             cachedModels: GetCachedModels(provider),
-            earlierHistory: earlier) { ModelCatalog = ResolveModelCatalog(provider), SecretMasker = _options.SecretMasker, RequestGate = provider.RequestGate };
+            earlierHistory: earlier, secretMasker: _options.SecretMasker) { ModelCatalog = ResolveModelCatalog(provider), RequestGate = provider.RequestGate };
     }
 
     // Recovery can start an agent process before the first turn. Ask the same router a turn asks:

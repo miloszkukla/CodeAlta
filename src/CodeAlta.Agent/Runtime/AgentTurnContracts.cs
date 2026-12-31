@@ -47,6 +47,8 @@ internal sealed record AgentProviderSessionContext(ModelProviderId ProviderId, M
 {
     // These non-conversation events have already been committed by their original process owner.
     internal Action<IReadOnlyList<AgentEvent>>? PublishEvents { get; init; }
+    // Child and background work can outlive the session and journal its own content.
+    internal AgentSecretMasker? SecretMasker { get; init; }
 }
 
 internal interface IAgentProviderAttachments
