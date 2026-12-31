@@ -67,6 +67,7 @@ internal partial class Program
         private StartupOperation? _pluginRelease;
         private StartupOperation? _terminalRelease;
         private StartupOperation? _loggingRelease;
+        private StartupOperation? _storageRelease;
         private StartupOperation? _runSourceRelease;
         private StartupOperation? _appRelease;
 
@@ -85,6 +86,7 @@ internal partial class Program
 
         internal CodeAltaSingleInstanceGuard.AcquisitionEvidence<FileStream> GuardEvidence { get; } = new();
         internal IDisposable? AdmissionLease { get; private set; }
+        internal IDisposable? Storage { get; set; }
         internal object? Terminal { get; set; }
         internal Action? ReleaseTerminal { get; set; }
         internal PluginRuntimeManager? Plugins { get; set; }
@@ -185,6 +187,8 @@ internal partial class Program
             if (LoggingRequired)
                 Release(ref _loggingRelease, "logging release", ShutdownLogging
                     ?? throw new InvalidOperationException("Logging shutdown was not supplied."));
+            if (Storage is not null)
+                Release(ref _storageRelease, "profile storage release", Storage.Dispose);
         }
 
         private void Release(ref StartupOperation? record, string stage, Action release)
@@ -214,6 +218,7 @@ internal partial class Program
                 && (RunCancellation is null || Released(_runSourceRelease))
                 && (Terminal is null && ReleaseTerminal is null || Released(_terminalRelease))
                 && (!LoggingRequired || Released(_loggingRelease))
+                && (Storage is null || Released(_storageRelease))
                 // Deferred disposal may report ordinary errors after its best-effort cleanup. Its
                 // explicit retained graphs are captured by StartupOperation before Outcome settles.
                 && (App is null || _appRelease is { Original: not null } appRelease && appRelease.Outcome.IsCompleted);
@@ -347,14 +352,14 @@ internal partial class Program
 
     internal static int RunAdmittedStartup(string[] args, int mainThreadId, StartupOwner owner)
     {
-        // The proxy of [network.proxy] before any HTTP client sends, and in the environment of every program started.
-        CodeAltaNetwork.Start(CodeAltaInstanceProfile.FromArguments(args).GlobalRoot);
-        // The traces of the runs go to the OpenTelemetry collector the environment names, if any: the end sends the last ones.
-        using var telemetry = CodeAltaTelemetry.StartFromEnvironment("altatui");
         try
         {
+            var profile = CodeAltaInstanceProfile.FromArguments(args);
+            owner.Storage = ProfileStorage.Open(profile.GlobalRoot);
+            CodeAltaNetwork.Start(profile.GlobalRoot);
+            using var telemetry = CodeAltaTelemetry.StartFromEnvironment("altatui");
             owner.LoggingRequired = true;
-            CodeAltaLogging.Initialize(CodeAltaInstanceProfile.FromArguments(args).StateRoot);
+            CodeAltaLogging.Initialize(profile.StateRoot);
 
             // Plugin runtime startup ordering: register MSBuild before any plugin build service, pipe-logger
             // event payload, or Microsoft.Build type can be touched. Safe-mode raw args/environment are
@@ -391,7 +396,7 @@ internal partial class Program
             Terminal.WriteMarkupLine($"[bright-red]{AnsiMarkup.Escape(ex.Message)}[/]");
             return 1;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (owner.LoggingRequired)
         {
             owner.Capture(ex);
             try

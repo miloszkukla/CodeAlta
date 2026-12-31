@@ -178,17 +178,19 @@ public sealed class CoordinatorServer : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly ICoordinatorStore _store;
     private readonly FileStream _lock;
+    private readonly IDisposable _profileStorage;
     private readonly ServerPaths _paths;
     private readonly ServerTelemetry _telemetry;
     private int _disposed;
 
     private CoordinatorServer(WebApplication app, ICoordinatorStore store, FileStream dataRootLock, ServerPaths paths, IReadOnlyList<Uri> addresses, SetupCode? setupCode,
-        ServerTelemetry telemetry, string? certificatePin)
+        ServerTelemetry telemetry, IDisposable profileStorage, string? certificatePin)
     {
         CertificatePin = certificatePin;
         _app = app;
         _store = store;
         _lock = dataRootLock;
+        _profileStorage = profileStorage;
         _paths = paths;
         _telemetry = telemetry;
         Addresses = addresses;
@@ -244,12 +246,14 @@ public sealed class CoordinatorServer : IAsyncDisposable
         var paths = new ServerPaths(options.DataRoot);
         Directory.CreateDirectory(paths.DataRoot);
         var dataRootLock = AcquireLock(paths);
+        IDisposable? profileStorage = null;
         SqliteCoordinatorStore? store = null;
         ServerMetrics? metrics = null;
         ServerTelemetry? telemetry = null;
         X509Certificate2? certificate = null;
         try
         {
+            profileStorage = ProfileStorage.Open(paths.DataRoot);
             var sealer = ServerSecretSealer.Create(paths.KeysRoot);
             store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions
             {
@@ -306,18 +310,19 @@ public sealed class CoordinatorServer : IAsyncDisposable
             }
 
             var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Select(static address => new Uri(address)).ToArray();
-            var server = new CoordinatorServer(app, store, dataRootLock, paths, addresses, setupCode, telemetry,
+            var server = new CoordinatorServer(app, store, dataRootLock, paths, addresses, setupCode, telemetry, profileStorage,
                 certificate is null ? null : CodeAlta.Fleet.Protocol.FleetServerCertificates.Pin(certificate));
             server.WriteState(time.GetUtcNow());
             return server;
         }
         catch
         {
+            await using var releaseLock = dataRootLock.ConfigureAwait(false);
+            using var releaseStorage = profileStorage;
             certificate?.Dispose();
             telemetry?.Dispose();
             metrics?.Dispose();
             if (store is not null) await store.DisposeAsync().ConfigureAwait(false);
-            await dataRootLock.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -342,6 +347,8 @@ public sealed class CoordinatorServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await using var releaseLock = _lock.ConfigureAwait(false);
+        using var releaseStorage = _profileStorage;
         try
         {
             await _app.Services.GetRequiredService<UpdateCampaignService>().DisposeAsync().ConfigureAwait(false);
@@ -363,8 +370,6 @@ public sealed class CoordinatorServer : IAsyncDisposable
             {
                 // A reader holds it for an instant; the lock tells status that the server is gone.
             }
-
-            await _lock.DisposeAsync().ConfigureAwait(false);
         }
     }
 

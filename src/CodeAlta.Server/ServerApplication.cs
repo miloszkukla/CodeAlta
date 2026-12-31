@@ -106,7 +106,15 @@ public sealed partial class ServerApplication
         ArgumentNullException.ThrowIfNull(args);
         _args = args;
         if (args.Length == 0) args = ["--help"];
-        return await CreateApp().RunAsync(args, new CommandRunConfig { Out = _output, Error = _error }).ConfigureAwait(false);
+        try
+        {
+            return await CreateApp().RunAsync(args, new CommandRunConfig { Out = _output, Error = _error }).ConfigureAwait(false);
+        }
+        catch (IOException exception)
+        {
+            await _error.WriteLineAsync($"altaserver: {exception.Message}").ConfigureAwait(false);
+            return ServerExitCodes.Failure;
+        }
     }
 
     private CommandApp CreateApp()

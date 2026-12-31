@@ -29,6 +29,7 @@ public sealed class NodeHost : IAsyncDisposable
 {
     private readonly NodeHostOptions _options;
     private readonly CodeAltaSingleInstanceGuard _guard;
+    private readonly IDisposable _profileStorage;
     private readonly ModelsDevCatalogService _modelsDev;
     private readonly LoopbackHarnessToolEndpoints _toolEndpoints;
     private readonly HeadlessAltaTools _alta;
@@ -40,13 +41,14 @@ public sealed class NodeHost : IAsyncDisposable
     private int _acceptsWork = 1;
     private int _admissionPaused;
 
-    private NodeHost(NodeHostOptions options, CodeAltaSingleInstanceGuard guard, CodeAltaHost host, HeadlessAltaTools alta,
+    private NodeHost(NodeHostOptions options, CodeAltaSingleInstanceGuard guard, IDisposable profileStorage, CodeAltaHost host, HeadlessAltaTools alta,
         ModelsDevCatalogService modelsDev, LoopbackHarnessToolEndpoints toolEndpoints, Logger logger, NodeAutomations? automations,
         PluginModelProviderTypes? pluginProviderTypes)
     {
         PluginProviderTypes = pluginProviderTypes;
         _options = options;
         _guard = guard;
+        _profileStorage = profileStorage;
         Host = host;
         _alta = alta;
         _modelsDev = modelsDev;
@@ -153,11 +155,13 @@ public sealed class NodeHost : IAsyncDisposable
         Directory.CreateDirectory(profile.GlobalRoot);
         // One instance per profile: the lock is taken before anything of the profile is read or written.
         var guard = CodeAltaSingleInstanceGuard.Acquire(profile.LockFilePath);
+        IDisposable? profileStorage = null;
         LoopbackHarnessToolEndpoints? toolEndpoints = null;
         ModelsDevCatalogService? modelsDev = null;
         CodeAltaHost? host = null;
         try
         {
+            profileStorage = ProfileStorage.Open(profile.GlobalRoot);
             options.Admitted?.Invoke();
             var logger = LogManager.GetLogger("CodeAlta.Node");
             toolEndpoints = new LoopbackHarnessToolEndpoints(LogManager.GetLogger("CodeAlta.Node.ToolEndpoints"));
@@ -215,7 +219,7 @@ public sealed class NodeHost : IAsyncDisposable
             }
 
             logger.Info($"CodeAlta Node started on {profile.StateRoot} (PID {Environment.ProcessId}).");
-            return new NodeHost(options, guard, host, alta, modelsDev, toolEndpoints, logger, automations, activePluginProviderTypes)
+            return new NodeHost(options, guard, profileStorage, host, alta, modelsDev, toolEndpoints, logger, automations, activePluginProviderTypes)
             {
                 ProviderConfiguration = providerConfiguration,
                 ReservedPorts = reserved,
@@ -232,7 +236,8 @@ public sealed class NodeHost : IAsyncDisposable
             }
             finally
             {
-                guard.Dispose();
+                try { profileStorage?.Dispose(); }
+                finally { guard.Dispose(); }
             }
 
             throw;
@@ -397,7 +402,8 @@ public sealed class NodeHost : IAsyncDisposable
         }
         finally
         {
-            _guard.Dispose();
+            try { _profileStorage.Dispose(); }
+            finally { _guard.Dispose(); }
             _logger.Info("CodeAlta Node stopped.");
         }
     }

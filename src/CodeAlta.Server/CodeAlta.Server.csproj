@@ -82,4 +82,8 @@
   </ItemGroup>
 
   <Import Project="..\Shared\SignInClients\RegisteredClients.targets" />
+  <!-- Profile persistence is shared as source so that the server remains independent of the agent host. -->
+  <ItemGroup>
+    <Compile Include="..\Shared\ProfileStorage\*.cs" Link="Storage\%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

@@ -15,9 +15,9 @@ using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop;
 
-internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLogCapture? logCapture, DesktopIntegration.DesktopEntryChange? preAppliedEntry)
+internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLogCapture? logCapture, DesktopIntegration.DesktopEntryChange? preAppliedEntry,
+    CodeAltaSingleInstanceGuard lease)
 {
-    private CodeAltaSingleInstanceGuard? _lease;
     private Task<CodeAltaHost>? _hostCreation;
     // The line of the start-up screen: a start that fails after the window is shown says it there.
     private DesktopStartupStatus? _startupStatus;
@@ -50,11 +50,40 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // breaking proc_pidpath and SecCode lookups (such as 1Password CLI integration). Refresh the bundle
         // before initializing logging, locks or UI, and re-exec the new binary in place when it changed.
         preAppliedEntry ??= RefreshMacBundleBeforeStart(options, args);
-        // The proxy of [network.proxy] before any HTTP client sends, and in the environment of every program started.
-        options = options with { Network = CodeAltaNetwork.Start(options.CatalogRoot) };
-        // The traces of the runs go to the OpenTelemetry collector the environment names, if any: the end sends the last ones.
-        using var telemetry = CodeAltaTelemetry.StartFromEnvironment("alta");
-        return RunWithCapture(options, (launch, capture) => RunOwned(launch, capture, preAppliedEntry));
+        // Open the profile before the proxy and logging settings are read. Only the process admitted to
+        // this instance may restore it, and it keeps the lock until the last write has finished.
+        CodeAltaSingleInstanceGuard lease;
+        try { lease = CodeAltaSingleInstanceGuard.Acquire(LockPath(options)); }
+        catch (CodeAltaAlreadyRunningException) { return ActivateRunningInstance(options); }
+
+        IDisposable? profileStorage = null;
+        DesktopApplication? desktop = null;
+        try
+        {
+            profileStorage = ProfileStorage.Open(options.CatalogRoot);
+            options = options with { Network = CodeAltaNetwork.Start(options.CatalogRoot) };
+            using var telemetry = CodeAltaTelemetry.StartFromEnvironment("alta");
+            return RunWithCapture(options, (launch, capture) =>
+            {
+                desktop = new DesktopApplication(launch, capture, preAppliedEntry, lease);
+                return desktop.RunOwned();
+            });
+        }
+        catch (IOException failure) when (profileStorage is null && options.StartToken is { } token)
+        {
+            DesktopStartupFailure.Tell(token, failure.Message);
+            throw;
+        }
+        finally
+        {
+            // A native loop ending externally is not evidence that host work terminated.
+            if (desktop is null || CanReleaseOwnedLease(desktop._hostCreation, desktop._hostDisposal, desktop._nativeConfirmed))
+            {
+                try { profileStorage?.Dispose(); }
+                finally { lease.Dispose(); }
+            }
+            else Console.Error.WriteLine("Owned shutdown unconfirmed; the application did not release its lease.");
+        }
     }
 
     private static DesktopIntegration.DesktopEntryChange? RefreshMacBundleBeforeStart(DesktopLaunchOptions options, string[] args)
@@ -333,18 +362,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         });
     }
 
-    private static int RunOwned(DesktopLaunchOptions options, DesktopLogCapture? capture, DesktopIntegration.DesktopEntryChange? preAppliedEntry)
+    private int RunOwned()
     {
         DesktopThreadPool.Configure();
-        var desktop = new DesktopApplication(options, capture, preAppliedEntry);
         try
         {
             // Only the normal instance is the installed application; the developer instance and one on explicit
             // roots stay apart from it in the taskbar and leave the desktop's entry alone.
             var installed = !options.Developer && options.Owned.Home is null;
             DesktopIntegration.IdentifyProcess(developer: !installed);
-            try { desktop._lease = CodeAltaSingleInstanceGuard.Acquire(LockPath(options)); }
-            catch (CodeAltaAlreadyRunningException) { return ActivateRunningInstance(options); } // Another start won the profile meanwhile.
 
             Directory.CreateDirectory(options.DataRoot);
             WarnOfSandbox(options);
@@ -354,11 +380,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 if (network.Error is { } networkError) logger.Warn(networkError);
                 logger.Info($"Network proxy: {CodeAlta.Catalog.Network.ProxySettings.NameOf(network.Proxy.Settings.Mode)}{(network.Sandboxed ? " (sandboxed)" : "")}");
             }
-            var result = NeoApplication.Run(ApplicationOptions(options), desktop.RunOwnedAsync);
-            // A native loop ending externally is NOT evidence that host work terminated.
-            if (CanReleaseOwnedLease(desktop._hostCreation, desktop._hostDisposal, desktop._nativeConfirmed)) desktop._lease.Dispose();
-            else Console.Error.WriteLine("Owned shutdown unconfirmed; the application did not release its lease.");
-            return result == 0 ? desktop.ExitCode : result;
+            var result = NeoApplication.Run(ApplicationOptions(options), RunOwnedAsync);
+            return result == 0 ? ExitCode : result;
         }
         catch (Exception failure)
         {
@@ -366,7 +389,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             DesktopStartupFailure.Report(options, failure);
             return 1;
         }
-        finally { GC.KeepAlive(desktop); } // Strong owner/lease lifetime across the synchronous native loop.
     }
 
     // WebKitGTK aborts the process when its sandbox cannot start, which no code catches: what is known of it is said
@@ -818,7 +840,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The native libraries speech, search by meaning and the Pseudonymizer run on: one owner, so that one download serves them all.
         state.SherpaRuntime = new Speech.SherpaRuntime(state.Catalog.RuntimeRoot, state.Catalog.SpeechRoot, Speech.SpeechModelCatalog.FindEngine(Speech.SpeechModelCatalog.CurrentRuntimeIdentifier()), handler: null);
         state.StartupScratchpadCleanup = new ScratchpadStartupCleanup(
-            CodeAltaInstanceProfile.Create(options.CatalogRoot, options.Developer), _lease);
+            CodeAltaInstanceProfile.Create(options.CatalogRoot, options.Developer), lease);
         // Plugins read the user's profile (the MCP servers and their sign-ins, the provider CLIs): they
         // run in the normal launch and stay off when the roots are explicit.
         var pluginAlta = state.PluginAlta = roots.Home is null ? new PluginAltaServiceBridge() : null;

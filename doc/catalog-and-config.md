@@ -4,6 +4,14 @@
 journals, the application database and the editable text files. It has no UI and no provider code. Paths come from
 `CatalogOptions`; nothing derives them elsewhere.
 
+## Profile storage
+
+Hosts open an `IProfileStorage` session before reading settings and keep it through the shutdown of the stores.
+Each provider presents one working directory to all readers and writers of a profile. This keeps native file handles,
+editor access, the byte offsets of journal cursors and SQLite transactions consistent. The file system provider uses
+the existing files directly. Opening it does no I/O, including for a read-only command.
+CodeAlta Server opens a separate storage session for its own data root.
+
 ## Global root and instance state root
 
 Two roots, because two instances may run on one profile:

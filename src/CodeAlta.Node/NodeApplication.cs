@@ -115,14 +115,23 @@ internal sealed class NodeApplication
             var agents = new NodeAgentCommands(_output, _error) { Stop = ClientStop };
             return await Create(new NodeCommandHandlers(RunNodeAsync, service.StatusAsync, NotImplementedAsync, client.PairAsync, client.MachinesAsync,
                     client.ConnectAsync, client.RemoteAsync, service.InstallAsync, service.UninstallAsync, logs.RunAsync, devices.DevicesAsync,
-                    devices.RevokeAsync, devices.PermissionsAsync, client.MovesAsync, projects.RunAsync, servers.JoinAsync, update.UpdateAsync, automations.RunAsync)
-                    { Secrets = new NodeSecretCommands(_output, _error, Console.In).RunAsync, Labels = new NodeLabelCommands(_output, _error).RunAsync,
-                        Mobile = new NodeMobileCommands(_output, _error) { Stop = ClientStop }.RunAsync,
-                        Plugins = new NodePluginCommands(_output, _error) { Stop = ClientStop }.RunAsync,
-                        Limits = new NodeLimitCommands(_output, _error).RunAsync,
-                        Providers = new NodeProviderCommands(_output, _error, Console.In) { Stop = ClientStop }.RunAsync,
-                      Llama = new NodeLlamaCommands(_output, _error) { Stop = ClientStop }.RunAsync,
-                      PermissionMode = new NodePermissionModeCommands(_output, _error).RunAsync, Agents = agents.RunAsync })
+                    devices.RevokeAsync, devices.PermissionsAsync,
+                    options => WithProfileAsync(options, () => client.MovesAsync(options)),
+                    options => WithProfileAsync(options.Profile, () => projects.RunAsync(options)),
+                    servers.JoinAsync,
+                    options => WithProfileAsync(options.Profile, () => update.UpdateAsync(options)),
+                    options => WithProfileAsync(options.Profile, () => automations.RunAsync(options)))
+                {
+                    Secrets = options => WithProfileAsync(options.Profile, () => new NodeSecretCommands(_output, _error, Console.In).RunAsync(options)),
+                    Labels = options => WithProfileAsync(options.Profile, () => new NodeLabelCommands(_output, _error).RunAsync(options)),
+                    Mobile = new NodeMobileCommands(_output, _error) { Stop = ClientStop }.RunAsync,
+                    Plugins = options => WithProfileAsync(options.Profile, () => new NodePluginCommands(_output, _error) { Stop = ClientStop }.RunAsync(options)),
+                    Limits = options => WithProfileAsync(options.Profile, () => new NodeLimitCommands(_output, _error).RunAsync(options)),
+                    Providers = new NodeProviderCommands(_output, _error, Console.In) { Stop = ClientStop }.RunAsync,
+                    Llama = new NodeLlamaCommands(_output, _error) { Stop = ClientStop }.RunAsync,
+                    PermissionMode = options => WithProfileAsync(options.Profile, () => new NodePermissionModeCommands(_output, _error).RunAsync(options)),
+                    Agents = options => WithProfileAsync(options.Profile, () => agents.RunAsync(options)),
+                })
                 .RunAsync(args, new CommandRunConfig { Out = _output, Error = _error }).ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -130,6 +139,14 @@ internal sealed class NodeApplication
             await _error.WriteLineAsync("altanode: " + NodeClientCommands.Describe(exception)).ConfigureAwait(false);
             return NodeExitCodes.Failure;
         }
+    }
+
+    // Commands that access the catalog even when no node is running need the same working files as the host.
+    private async ValueTask<int> WithProfileAsync(NodeProfileOptions options, Func<ValueTask<int>> command)
+    {
+        if (options.Resolve(out var invalid) is not { } profile) return await UsageAsync(invalid!).ConfigureAwait(false);
+        using var storage = ProfileStorage.Open(profile.GlobalRoot);
+        return await command().ConfigureAwait(false);
     }
 
     private static CommandApp Create(NodeCommandHandlers handlers) => NodeCommandLine.Create(handlers);
