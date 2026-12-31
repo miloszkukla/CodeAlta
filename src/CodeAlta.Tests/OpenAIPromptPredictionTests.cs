@@ -39,6 +39,59 @@ public sealed class OpenAIPromptPredictionTests
     }
 
     [TestMethod]
+    public async Task Chat_ForegroundTextWithoutFinishReasonIsIncomplete()
+    {
+        using var handler = new Stub("""
+            data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"Here is how to"},"finish_reason":null}]}
+            """ + "\n\n");
+        var response = await ExecuteAsync(handler, responses: false, prediction: false);
+        Assert.AreEqual(1, handler.Requests);
+        Assert.AreEqual("Here is how to", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
+        Assert.IsTrue(response.IsIncomplete);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Responses_ReconstructedForegroundTextWithoutTerminalIsIncomplete(bool started)
+    {
+        var stream = started ? """
+            data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"model":"gpt-test","status":"in_progress","output":[]}}
+            """ + "\n\n" : string.Empty;
+        stream += """
+            data: {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"id":"msg","type":"message","role":"assistant","status":"incomplete","content":[{"type":"output_text","text":"Here is how to","annotations":[]}]}}
+            """ + "\n\n";
+        using var handler = new Stub(stream);
+        var response = await ExecuteAsync(handler, responses: true, prediction: false);
+        Assert.AreEqual(1, handler.Requests);
+        Assert.AreEqual("Here is how to", response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Single().Value);
+        Assert.IsTrue(response.IsIncomplete);
+    }
+
+    [TestMethod]
+    [DataRow("gpt-test", false)]
+    [DataRow("gpt-test", true)]
+    [DataRow("served-model", false)]
+    [DataRow("served-model", true)]
+    public async Task Chat_UsesTheAnswerModelOverProvisionalAndUsageHeaders(string model, bool withUsage)
+    {
+        var stream = """
+            data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+            data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"SERVED","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
+            """.Replace("SERVED", model, StringComparison.Ordinal) + "\n\n";
+        if (withUsage)
+            stream += """
+                data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}
+                """ + "\n\n";
+        using var handler = new Stub(stream + "data: [DONE]\n\n");
+        var response = await ExecuteAsync(handler, responses: false, prediction: false);
+        Assert.AreEqual(model, response.ReportedModel);
+        Assert.AreEqual(withUsage ? model : null, response.Usage?.LastOperation?.Model);
+        Assert.IsFalse(response.IsIncomplete);
+    }
+
+    [TestMethod]
     [DataRow("content_filter", "")]
     [DataRow("content_filter", "partial")]
     [DataRow("length", "")]

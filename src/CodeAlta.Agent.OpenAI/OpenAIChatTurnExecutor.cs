@@ -119,7 +119,11 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         {
             attempt.Started = true;
             completionId ??= update.CompletionId;
-            modelId ??= update.Model;
+            // A router can announce a provisional model before the first answer delta. Prefer the
+            // model on the answer or its terminal chunk over a role header or trailing usage frame.
+            if (!string.IsNullOrWhiteSpace(update.Model) &&
+                (modelId is null || update.ContentUpdate.Count > 0 || update.FinishReason is not null))
+                modelId = update.Model;
             usage = update.Usage ?? usage;
             finishReason = update.FinishReason ?? finishReason;
 
@@ -248,7 +252,7 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         {
             AssistantMessage = assistantMessage,
             AssistantPartContentIds = assistantPartContentIds,
-            IsIncomplete = parts.Count == 0 || (finishReason is not null && finishReason != ChatFinishReason.Stop && streamedToolCalls.Count == 0),
+            IsIncomplete = parts.Count == 0 || finishReason is null || (finishReason != ChatFinishReason.Stop && streamedToolCalls.Count == 0),
             ReportedModel = modelId,
             Usage = CreateUsage(request, modelId, usage),
             ProviderSessionId = string.IsNullOrWhiteSpace(completionId) ? null : completionId,

@@ -31,6 +31,8 @@ internal static partial class ClaudeCodeTranscriptReader
 
         public bool IsIncomplete { get; set; }
 
+        public bool Interrupted { get; set; }
+
         public string? ReportedModel { get; set; }
 
         /// <summary>The text of the prompt the CLI wrote to start the turn by itself.</summary>
@@ -155,8 +157,20 @@ internal static partial class ClaudeCodeTranscriptReader
                         break;
                     }
 
-                    if (ReadUserParts(userContent) is not { Count: > 0 } parts || IsInterruption(parts))
+                    if (ReadUserParts(userContent) is not { Count: > 0 } parts)
                     {
+                        break;
+                    }
+
+                    if (IsInterruption(parts))
+                    {
+                        // The CLI writes the interruption as a user message after any partial answer.
+                        if (turn is not null)
+                        {
+                            turn.Interrupted = true;
+                            turn.LastUuid = node.Uuid;
+                        }
+
                         break;
                     }
 
@@ -353,6 +367,15 @@ internal static partial class ClaudeCodeTranscriptReader
             return;
         }
 
+        // Older transcripts omit stop_reason. A tool request, its result or reasoning alone
+        // still needs a final answer before the exchange can inform a prediction.
+        var unfinished = turn.Items[^1] switch
+        {
+            AssistantBuilder last => last.Parts.Exists(static part => part is AgentMessagePart.ToolCall)
+                || !last.Parts.Exists(static part => part is AgentMessagePart.Text),
+            AgentConversationMessage { Role: AgentConversationRole.Tool } => true,
+            _ => false,
+        };
         turns.Add(new ClaudeCodeTranscriptTurn(
             messages,
             null,
@@ -365,7 +388,7 @@ internal static partial class ClaudeCodeTranscriptReader
             turn.TriggerText)
         {
             IsLocalCommand = turn.IsLocalCommand,
-            IsIncomplete = turn.IsIncomplete,
+            IsIncomplete = turn.Interrupted || turn.IsIncomplete || unfinished,
             ReportedModel = turn.ReportedModel,
         });
     }

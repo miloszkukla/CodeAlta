@@ -559,6 +559,9 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     {
                         AssistantMessage = assistantMessage,
                         AssistantPartContentIds = assistantPartContentIds,
+                        // Raw endpoints can end after an output item. Its text is displayable, but
+                        // reconstructing a response does not establish that the turn finished.
+                        IsIncomplete = !receivedTerminalResponse || completedResponse.Status is not ResponseStatus.Completed,
                         ReportedModel = codexMetadata.EffectiveModel ?? completedResponse.Model,
                         Usage = CreateUsage(request, completedResponse, codexMetadata, provider.PromptCacheLifetime, readsServiceTier: IsOfficialOpenAIResponsesEndpoint(provider)),
                         UsageIsIncremental = attemptState.SentContinuation,

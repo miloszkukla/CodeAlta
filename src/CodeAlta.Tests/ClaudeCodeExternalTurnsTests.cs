@@ -152,6 +152,66 @@ public sealed class ClaudeCodeExternalTurnsTests
     }
 
     [TestMethod]
+    [DataRow("interrupted", true)]
+    [DataRow("toolCall", true)]
+    [DataRow("toolResult", true)]
+    [DataRow("thinking", true)]
+    [DataRow("toolAnswer", false)]
+    [DataRow("legacy", false)]
+    public async Task ImportedPrediction_RequiresAFinishedAnswerOnOpenAndInLaterHistory(string ending, bool incomplete)
+    {
+        using var directory = TestTempDirectory.Create();
+        var transcript = Transcript.For(directory, "c1");
+        // These older CLI messages omit a stop reason, even for an ordinary answer.
+        transcript.Write(
+            transcript.User("u1", null, "First"),
+            transcript.Assistant("a1", "u1", "msg_1", Text("First answer")),
+            transcript.User("u2", "a1", "Question"),
+            transcript.Assistant("a2", "u2", "msg_2", Text("Initial text")));
+        var leaf = "a2";
+        if (ending == "interrupted")
+        {
+            transcript.Append(transcript.User("stop", leaf, "[Request interrupted by user]"));
+            leaf = "stop";
+        }
+        else if (ending != "legacy")
+        {
+            transcript.Append(transcript.Assistant("call", leaf, "msg_2", ToolUse("toolu_1", "Read", new JsonObject())));
+            leaf = "call";
+            if (ending != "toolCall")
+            {
+                transcript.Append(transcript.ToolResult("result", leaf, "toolu_1", "contents"));
+                leaf = "result";
+            }
+            if (ending is "thinking" or "toolAnswer")
+            {
+                var block = ending == "thinking" ? new JsonObject { ["type"] = "thinking", ["thinking"] = "working" } : Text("Final answer");
+                transcript.Append(transcript.Assistant("a3", leaf, "msg_3", block));
+                leaf = "a3";
+            }
+        }
+
+        var state = CreateState("s1", new ClaudeCodeProviderState("c1", 1, 1, Leaf: "a1"));
+        var read = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, CancellationToken.None);
+        Assert.AreEqual(incomplete, read.Turns.Single().IsIncomplete);
+        var imported = await PrepareAsync(state, read, directory);
+        var idle = imported.Events.OfType<AgentSessionUpdateEvent>().Single(static e => e.Kind == AgentSessionUpdateKind.Idle);
+        Assert.AreEqual(incomplete, idle.IsIncompleteTurn);
+        Assert.HasCount(incomplete ? 0 : 2, AgentSession.PredictionHistory(imported.Events, idle.RunId!.Value));
+
+        transcript.Append(
+            transcript.User("u4", leaf, "Next question"),
+            transcript.Assistant("a4", "u4", "msg_4", Text("Next answer")));
+        var next = ClaudeCodeExternalTurns.Read(directory.Path, imported.State, directory.Path, CancellationToken.None);
+        var followUp = await PrepareAsync(imported.State, next, directory);
+        var nextIdle = followUp.Events.OfType<AgentSessionUpdateEvent>().Single(static e => e.Kind == AgentSessionUpdateKind.Idle);
+        var history = AgentSession.PredictionHistory([.. imported.Events, .. followUp.Events], nextIdle.RunId!.Value);
+        Assert.HasCount(incomplete ? 2 : 4, history);
+        Assert.AreEqual(!incomplete, history.Any(message => message.RunId == idle.RunId));
+        Assert.AreEqual("Next answer", history[^1].Content);
+    }
+
+    [TestMethod]
     public void TurnsWithoutACost_KeepTheCostRecorded()
     {
         using var directory = TestTempDirectory.Create();
