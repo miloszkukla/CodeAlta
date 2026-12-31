@@ -25,7 +25,34 @@ In a build with Avalonia support, run `alta --avalonia .` to open the current fo
 - Select a session to resume it. Press **Ctrl+F** to search the loaded messages. The **…** menu lets you rename the session, see its notes or archive it.
 - In a project, use **Files** to browse, search and edit text, **Git** to inspect changes and commit selected files, or **Terminal** to start a shell. **Escape** returns to the conversation when focus is outside the terminal.
 
-The window uses the same profile as the standard desktop. Close one before opening the other, or start a separate profile with `alta --avalonia --profile <folder>`. Save edits and send any drafts you want to keep before closing. Start `alta` without the flag for the full desktop, including remote machines, automations, the visual artifact editors, split windows and the desktop MCP server. The comparison below describes that desktop.
+### Organize your workspace
+
+Use the split icon beside the tabs to move the current tab right or below, merge panes, reorder tabs, or move a tab to another window. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through tabs. **Ctrl+Shift+N** opens a window. Finish a turn and answer pending requests before moving a session. Save file edits and close terminals before merging panes.
+
+Open **Workspace** in the sidebar for the following tasks.
+
+- Press **Ctrl+Shift+F** to search the local index for messages, plans, skills and help. Open a matching project or session from the results. **Open in editor or file manager** uses the current checkout.
+- Choose **Spaces** to filter projects and chats, create a space or change the current project's membership. **All spaces** clears the filter. **Projects and worktrees** lets you manage projects, restore archives and create worktrees.
+- Find **Archived sessions**, **Bookmarks** and **Reminders**. Use **Session controls and usage** on an open session's **…** menu to adjust the next prompt, compact history or manage queued messages.
+- Open **Work items**, **Issues and pull requests** or **Reviews** in a project. A review can include draft comments on a file, branch or uncommitted changes. **Submit review** sends the verdict to the selected session or starts one.
+- Use **Workflows** to inspect and run scripts or resume a previous run. **Background jobs** shows command output and lets you stop a job.
+- Manage **Skills, plugins and MCP servers** or search **Documentation**.
+
+### Machines, automations and artifacts
+
+**Machines** opens a separate window. Pair a machine or join a server, browse its projects, and attach to or start a remote session. **Automations** lets you edit triggers and schedules, review a project automation, try it with an event and inspect activity. The developer instance starts with scheduling paused on a fresh profile.
+
+In a local project, choose **Artifacts** to create or open an artifact, edit source files, manage slides or work with SVG shapes and design tokens. Native previews of web content are static approximations. Use the browser preview for interactive pages. Folders outside the project are read-only.
+
+### Desktop MCP server
+
+The native window leaves its MCP server off by default. Choose **Workspace → Settings and MCP** to start it for the current run and copy the URL, or start with `alta --avalonia --mcp-port 0 .` to take a free loopback port. Connected clients can run CodeAlta commands, inspect the active workspace, take screenshots and operate controls. Only give access to trusted clients. The native tools leave permission requests to you. The desktop server is separate from the MCP servers your agents use.
+
+### Switching windows
+
+The two desktop implementations share the profile lock. Close one before opening the other, or start a separate profile with `alta --avalonia --profile <folder>`. Save edits and any draft text you want to keep before closing. A link passed to `alta --avalonia` can prepare a draft. Review it before sending.
+
+Start `alta` without the flag for the standard desktop, including its embedded browser, plugin canvases, dictation, advanced artifact editors, server administration and saved window layouts. The comparison below describes that desktop.
 
 ## Compare the two apps
 

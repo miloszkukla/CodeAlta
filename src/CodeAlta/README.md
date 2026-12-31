@@ -81,7 +81,9 @@ dotnet run --project CodeAlta -c Release --no-build -- --avalonia --dev
 
 The developer instance shares the normal provider configuration. Use `--profile <folder>`
 in place of `--dev` for a completely separate profile. The native process stays in the foreground.
-Close its window to stop it. See [the user guide](../../site/docs/desktop-and-tui.md#native-avalonia-window)
+Close the main window to stop it and its secondary windows. Add `--mcp-port 0` to run the desktop
+MCP server on an available loopback port. The native control tools work from fresh snapshots of
+the active workspace. They exclude password inputs and approval actions. See [the user guide](../../site/docs/desktop-and-tui.md#native-avalonia-window)
 for the supported workflows and how to switch back.
 
 The native tests use the desktop styles and Skia through Avalonia.Headless. After the solution build,

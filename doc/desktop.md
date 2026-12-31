@@ -28,9 +28,19 @@ NeoAstra as described below. The Avalonia window calls the .NET services directl
 `NativeSessions` reads the workspace projection and pages the selected transcript. Each open
 session has a display subscription and a lease. Sends, queuing, cancellation and permission
 decisions go through their runtime owners. Draft prompts, unsaved edits and tab selection
-belong to the window. The project tools use the desktop file and Git services and the existing
+belong to a `WorkspacePane`. Each `NativeWindow` has one or two panes. A session is open in
+one tab across all windows. A move transfers the draft, cancels the old subscription and
+reconnects in the destination. The project tools use the desktop file and Git services and the existing
 pseudo-terminal host. On close the window cancels subscriptions and drains terminals before
 returning the host for disposal.
+
+`NativeDesktopHost` owns the scheduler, paired machines, server connections and the optional
+desktop MCP listener. `NativeServices` gives each workspace access to these shared services.
+New work uses a session starter scoped to the selected space. Both shells construct reviews
+and workflows through `DesktopWorkServices` and resolve external links with
+`DesktopDeepLinkHost.Create`. Native links open unsent drafts. Native MCP control IDs refer to
+the current snapshot of the active window and expire on the next snapshot. A modal dialog
+blocks workspace input. The original shell retains its own web tools and startup preferences.
 
 ## The host process
 
