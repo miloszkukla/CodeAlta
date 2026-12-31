@@ -410,6 +410,8 @@ public sealed partial class StatisticsQueries
         return await _store.ReadAsync(sql =>
         {
             // Keep the freshness marker and all the overview totals in the same committed read snapshot.
+            // The document session checks its revision and retries the whole read on conflict.
+            if (sql.Documents is not null) return BuildSummary(sql, query);
             sql.Execute("BEGIN");
             try { return BuildSummary(sql, query); }
             finally { sql.Execute("ROLLBACK"); }
