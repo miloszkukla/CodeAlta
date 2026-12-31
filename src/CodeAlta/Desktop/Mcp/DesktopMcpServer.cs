@@ -136,6 +136,8 @@ internal sealed class DesktopMcpServer : IAsyncDisposable
     /// </summary>
     internal McpPortRecord? Ports { get; init; }
 
+    internal string ServerInstructions { get; init; } = Instructions;
+
     /// <summary>Starts listening when the server is turned on. A failure is kept in <see cref="Status"/>.</summary>
     internal async Task StartAsync()
     {
@@ -306,7 +308,7 @@ internal sealed class DesktopMcpServer : IAsyncDisposable
         builder.Services.AddMcpServer(options =>
             {
                 options.ServerInfo = new Implementation { Name = "CodeAlta", Version = _version };
-                options.ServerInstructions = Instructions;
+                options.ServerInstructions = ServerInstructions;
             })
             .WithHttpTransport(options => options.Stateless = true)
             .WithListToolsHandler(ListToolsAsync)

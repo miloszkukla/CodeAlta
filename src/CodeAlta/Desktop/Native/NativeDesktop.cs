@@ -93,11 +93,11 @@ internal sealed class NativeDesktop(DesktopLaunchOptions options, CodeAltaSingle
                 window.OnFailed(DesktopApplication.StartFailure(failure, Path.Combine(options.DataRoot, "logs")));
         }
 
-        async Task ShowAsync(CodeAltaHost host, GlobalConfigService configuration, ProviderLoginService login, string epoch)
+        async Task ShowAsync(CodeAltaHost host, GlobalConfigService configuration, ProviderLoginService login, string epoch, NativeServices services)
         {
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                if (!token.IsCancellationRequested) window.OnReady(host, configuration, login, epoch);
+                if (!token.IsCancellationRequested) window.OnReady(host, configuration, login, epoch, services);
             });
             await _closed.Task.ConfigureAwait(false);
         }

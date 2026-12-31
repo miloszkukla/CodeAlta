@@ -6,9 +6,9 @@ using Avalonia.Media;
 
 namespace CodeAlta.Desktop.Native;
 
-internal sealed partial class NativeWindow
+internal sealed partial class WorkspacePane
 {
-    private Task<bool> ConfirmAsync(string title, string message, string action) =>
+    internal Task<bool> ConfirmAsync(string title, string message, string action) =>
         DialogAsync(title, new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, action);
 
     private Task<bool> DialogAsync(string title, Control content, string? action)
@@ -33,7 +33,7 @@ internal sealed partial class NativeWindow
         }
         dialog.Content = new StackPanel { Margin = new Thickness(20), Spacing = 18, Children = { content, buttons } };
         if (content is TextBox input) dialog.Opened += (_, _) => { input.Focus(); input.SelectAll(); };
-        return dialog.ShowDialog<bool>(this);
+        return dialog.ShowDialog<bool>(_window);
     }
 
     private void RenameSession(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
@@ -54,7 +54,7 @@ internal sealed partial class NativeWindow
             ShowError("Finish the turn and clear any unsent prompt before archiving.");
             return;
         }
-        if (!await ConfirmAsync("Archive session?", $"Hide “{session.Title}” from the session list? You can restore it in the standard desktop app.", "Archive")) return;
+        if (!await ConfirmAsync("Archive session?", $"Hide “{session.Title}” from the session list? You can restore it from Workspace → Archived sessions.", "Archive")) return;
         tab.Archiving = true;
         UpdateComposer(tab);
         try

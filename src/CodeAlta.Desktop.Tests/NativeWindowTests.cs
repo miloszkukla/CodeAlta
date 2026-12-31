@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -51,11 +52,11 @@ public sealed class NativeWindowTests
             try
             {
                 window.OnReady(host, new(), new(), "offline");
-                var prompt = window.FindControl<TextBox>("Prompt")!;
-                var send = window.FindControl<Button>("Send")!;
-                var history = window.FindControl<StackPanel>("Messages")!;
-                var error = window.FindControl<SelectableTextBlock>("Problem")!;
-                var startup = window.FindControl<SelectableTextBlock>("Startup")!;
+                var prompt = window.MainPane.FindControl<TextBox>("Prompt")!;
+                var send = window.MainPane.FindControl<Button>("Send")!;
+                var history = window.MainPane.FindControl<StackPanel>("Messages")!;
+                var error = window.MainPane.FindControl<SelectableTextBlock>("Problem")!;
+                var startup = window.MainPane.FindControl<SelectableTextBlock>("Startup")!;
                 async Task WaitAsync(Func<bool> done)
                 {
                     while (!done())
@@ -68,7 +69,7 @@ public sealed class NativeWindowTests
                 await WaitAsync(() => prompt.IsEffectivelyVisible && send.IsEnabled);
                 Assert.AreEqual(options.Prompt, prompt.Text);
                 Assert.AreEqual(0, provider.Turns.Count);
-                Assert.IsTrue(window.FindControl<StackPanel>("ProjectActions")!.IsEffectivelyVisible);
+                Assert.IsTrue(window.MainPane.FindControl<StackPanel>("ProjectActions")!.IsEffectivelyVisible);
                 using var start = window.CaptureRenderedFrame();
                 Assert.IsNotNull(start);
                 window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
@@ -79,22 +80,59 @@ public sealed class NativeWindowTests
                 using var result = window.CaptureRenderedFrame();
                 Assert.IsNotNull(result);
                 window.KeyPressQwerty(PhysicalKey.F, OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control);
-                var find = window.FindControl<TextBox>("FindText")!;
+                var find = window.MainPane.FindControl<TextBox>("FindText")!;
                 Assert.IsTrue(find.IsEffectivelyVisible);
                 find.Text = "DONE";
                 await WaitAsync(() => history.Children.Any(card => card.Classes.Contains("match")));
-                Assert.AreEqual("1 of 1", window.FindControl<TextBlock>("Matches")!.Text);
+                Assert.AreEqual("1 of 1", window.MainPane.FindControl<TextBlock>("Matches")!.Text);
                 window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
                 Assert.IsFalse(find.IsEffectivelyVisible);
-                var chats = window.FindControl<Button>("ChatsButton")!;
-                prompt.Text = "Keep this draft";
+                var chats = window.MainPane.FindControl<Button>("ChatsButton")!;
+                var ui = new NativeUiTools();
+                ui.Attach(window);
+                var snapshot = ui.Tools.Single(t => t.Name == "take_snapshot");
+                var fill = ui.Tools.Single(t => t.Name == "fill");
+                var tree = await snapshot.CallAsync(default, token);
+                Assert.IsFalse(tree.IsError, tree.Text);
+                var uid = tree.Text.Split('\n').Single(line => line.EndsWith(" TextBox Prompt", StringComparison.Ordinal)).Split(' ')[0][4..];
+                var arguments = JsonSerializer.SerializeToElement(new { uid, value = "Keep this draft" });
+                var modal = new Window();
+                var closed = modal.ShowDialog(window);
+                try
+                {
+                    Assert.IsTrue((await fill.CallAsync(arguments, token)).IsError);
+                    Assert.IsTrue(string.IsNullOrEmpty(prompt.Text));
+                }
+                finally
+                {
+                    modal.Close();
+                    await closed;
+                }
+                var change = await fill.CallAsync(arguments, token);
+                Assert.IsFalse(change.IsError, change.Text);
+                Assert.AreEqual("Keep this draft", prompt.Text);
+                await snapshot.CallAsync(default, token);
+                Assert.IsTrue((await fill.CallAsync(arguments, token)).IsError);
                 chats.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.IsTrue(string.IsNullOrEmpty(prompt.Text));
-                Assert.IsFalse(window.FindControl<StackPanel>("ProjectActions")!.IsVisible);
-                var explorer = window.FindControl<ListBox>("Explorer")!;
+                Assert.IsFalse(window.MainPane.FindControl<StackPanel>("ProjectActions")!.IsVisible);
+                var explorer = window.MainPane.FindControl<ListBox>("Explorer")!;
                 await WaitAsync(() => explorer.Items.OfType<WorkspaceRow>().Any(row => row.Session is not null));
                 explorer.SelectedItem = explorer.Items.OfType<WorkspaceRow>().First(row => row.Session is not null);
                 Assert.AreEqual("Keep this draft", prompt.Text);
+
+                await WaitAsync(() => window.MainPane.CanMoveCurrentTab);
+                window.MainPane.Split(true);
+                Assert.IsNotNull(window.Secondary);
+                Assert.AreEqual("Keep this draft", window.Secondary.FindControl<TextBox>("Prompt")!.Text);
+                Assert.AreEqual(1, window.AllPanes.SelectMany(p => p.SessionIds).Count());
+                await window.MergeAsync();
+                Assert.IsNull(window.Secondary);
+                Assert.AreEqual("Keep this draft", prompt.Text);
+                var child = window.NewWorkspace();
+                Assert.AreEqual(2, window.AllPanes.Count());
+                Assert.IsTrue(child.Ready);
+                Assert.AreEqual(1, provider.Turns.Count);
             }
             finally
             {

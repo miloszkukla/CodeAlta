@@ -203,7 +203,7 @@ internal static class DesktopCommandLine
 
         --avalonia keeps the terminal until the window closes. It uses the same profile and
         sessions as the default desktop. Close the other window first or use a separate
-        profile. It does not accept --exit, deep links, --mcp-host or --mcp-port.
+        profile. Use --mcp-port or --mcp-host to start its optional MCP server. Close the window to exit.
 
         --dev runs a second instance on the same profile. It shares configuration, providers,
         credentials, prompts, skills and projects, and keeps its own sessions under ~/.alta/dev.
@@ -224,7 +224,7 @@ internal static class DesktopCommandLine
 
         The default desktop runs an MCP server on this computer for the applications that drive it,
         at http://127.0.0.1:2582/mcp (port 2583 with --dev). Settings shows the address and turns
-        the server off. When opening the default desktop, you can say where it listens:
+        the server off. With either window you can say where it listens:
           --mcp-port <port>      The port; 0 takes a free one.
           --mcp-host <address>   localhost, an IP address or a host name of this computer, such
                                  as its Tailscale name. An address other computers can reach
@@ -309,10 +309,10 @@ internal static class DesktopCommandLine
         // application decides how it exits.
         if (!TryTakeStartOptions(ref args, out var automated, out var noScenes, out var mcpHost, out var mcpPort, out var avalonia)) return false;
         if (!TryParseStart(args, directoryExists, fileExists, home, out options, out error)) return false;
-        if (avalonia && (options!.ExitRunning || options.DeepLinkUrl is not null || mcpHost is not null || mcpPort is not null))
+        if (avalonia && options!.ExitRunning)
         {
             options = null;
-            error = "--avalonia does not accept --exit, codealta:// links, --mcp-host or --mcp-port.";
+            error = "Close the native window to exit. --avalonia does not accept --exit.";
             return false;
         }
         if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null || noScenes))

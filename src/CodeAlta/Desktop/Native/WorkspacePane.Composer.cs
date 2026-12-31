@@ -7,15 +7,17 @@ using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Native;
 
-internal sealed partial class NativeWindow
+internal sealed partial class WorkspacePane
 {
     // A draft does not create a durable session or claim a provider until the first send.
     private sealed class SessionTab(NativeProject? project, NativeSession? session)
     {
-        internal NativeProject? Project { get; } = project;
+        internal string? SpaceId { get; init; }
+        internal NativeProject? Project { get; set; } = project;
         internal NativeSession? Session { get; set; } = session;
         internal string? ProviderKey { get; set; } = session?.ProviderKey;
         internal string? Model { get; set; } = session?.Model;
+        internal OwnedSessionSelection? Prepared { get; set; }
         internal string Prompt { get; set; } = "";
         internal List<string> Files { get; } = [];
         internal Queue<(string Text, string[] Files)> Failed { get; } = new();
@@ -26,7 +28,9 @@ internal sealed partial class NativeWindow
         internal bool Archiving { get; set; }
         internal string? AnswerDraft { get; set; }
         internal bool HasDraft => Failed.Count != 0 || !string.IsNullOrWhiteSpace(Prompt) || Files.Count != 0;
-        internal bool NeedsConfirmation => HasDraft || Sending || Archiving || Conversation is { Busy: true } or { Request: not null };
+        internal int PendingReceipts { get; set; }
+        internal bool HasActiveWork => Sending || Archiving || PendingReceipts != 0 || Conversation is { Busy: true } or { Request: not null };
+        internal bool NeedsConfirmation => HasDraft || HasActiveWork;
         internal TextBlock? Caption { get; set; }
 
         internal void UpdateCaption()
@@ -57,7 +61,7 @@ internal sealed partial class NativeWindow
         try
         {
             var (providers, defaultKey) = tab.Session is null
-                ? _sessions.ForDraft(_workspace, tab.Project)
+                ? _sessions.ForDraft(_workspace, tab.Project, tab.SpaceId)
                 : (_workspace.Providers, _workspace.DefaultProviderKey);
             var key = tab.ProviderKey ?? defaultKey;
             var chosen = providers.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
@@ -131,6 +135,7 @@ internal sealed partial class NativeWindow
         Status.Text = tab.Sending ? "Sending…" : tab.Conversation?.Request is not null ? "Waiting for your input" :
             busy ? queued > 0 ? $"Working · {queued} queued" : "Working…" :
             !available ? "Open Providers to configure an account for this session." :
+            tab.Prepared is { } pending ? $"Next prompt · {pending.AgentPromptId} · {pending.ReasoningEffort?.ToString() ?? "Default effort"}" :
             tab.Session?.WorkingDirectory is { } path ? $"Ready · {path}" : "Ready";
         StatusDot.Fill = Brush.Parse(!available ? "#E8BE72" : busy ? "#90ADFF" : "#78D9B6");
     }
@@ -138,7 +143,7 @@ internal sealed partial class NativeWindow
     private void Attach(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
         if (_current is not { Sending: false, Archiving: false } tab) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new() { Title = "Attach files", AllowMultiple = true });
+        var files = await _window.StorageProvider.OpenFilePickerAsync(new() { Title = "Attach files", AllowMultiple = true });
         foreach (var item in files)
         {
             if (item.TryGetLocalPath() is { } path && !tab.Files.Contains(path)) tab.Files.Add(path);
@@ -177,7 +182,7 @@ internal sealed partial class NativeWindow
             var token = _lifetime.Token;
             if (tab.Session is null)
             {
-                tab.Session = await _sessions.CreateAsync(tab.Project?.Id, key, token);
+                tab.Session = await _sessions.CreateAsync(tab.Project?.Id, key, token, tab.SpaceId);
                 if (!_tabs.Contains(tab)) return;
                 RebuildTabs();
                 Watch(tab);
@@ -186,17 +191,26 @@ internal sealed partial class NativeWindow
             }
             var text = tab.Prompt;
             var files = tab.Files.ToArray();
-            var receipt = await _sessions.SendAsync(tab.Session.Id, text, string.IsNullOrWhiteSpace(tab.Model) ? null : tab.Model, token, files);
+            var receipt = await _sessions.SendAsync(tab.Session.Id, text, string.IsNullOrWhiteSpace(tab.Model) ? null : tab.Model, token, files, tab.Prepared);
+            tab.Prepared = null;
             tab.Prompt = "";
             tab.Files.Clear();
-            if (receipt is not null) _ = RunAsync(async () =>
+            if (receipt is not null)
             {
-                // Admission precedes provider setup. A rejected send must not replace a newer draft.
-                var result = await receipt.Completion.WaitAsync(token);
-                if (result.Outcome != OwnedSessionCommandOutcome.Failed || !_tabs.Contains(tab)) return;
-                tab.Failed.Enqueue((text, files));
-                if (_current == tab) UpdateComposer(tab);
-            });
+                // Keep the tab with its receipt even before the first busy notification arrives.
+                tab.PendingReceipts++;
+                _ = RunAsync(async () =>
+                {
+                    try
+                    {
+                        var result = await receipt.Completion.WaitAsync(token);
+                        if (result.Outcome != OwnedSessionCommandOutcome.Failed || !_tabs.Contains(tab)) return;
+                        tab.Failed.Enqueue((text, files));
+                        if (_current == tab) UpdateComposer(tab);
+                    }
+                    finally { tab.PendingReceipts--; }
+                });
+            }
             if (_current == tab)
             {
                 Prompt.Text = "";
@@ -231,7 +245,7 @@ internal sealed partial class NativeWindow
     private void ProvidersClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
         SavePrompt();
-        await new ProviderWindow(_config, _login, _epoch).ShowDialog(this);
+        await new ProviderWindow(_config, _login, _epoch).ShowDialog(_window);
         await ReloadAsync();
         if (_current is { } tab) SetProvider(tab);
     });

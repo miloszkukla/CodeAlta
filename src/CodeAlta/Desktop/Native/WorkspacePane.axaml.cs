@@ -10,8 +10,9 @@ using CodeAlta.Orchestration.Hosting;
 
 namespace CodeAlta.Desktop.Native;
 
-internal sealed partial class NativeWindow : Window
+internal sealed partial class WorkspacePane : UserControl
 {
+    private readonly NativeWindow _window;
     private readonly DesktopLaunchOptions _options;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly List<SessionTab> _tabs = [];
@@ -25,20 +26,27 @@ internal sealed partial class NativeWindow : Window
     private bool _changing;
     private int _revision;
 
-    internal NativeWindow(DesktopLaunchOptions options)
+    internal WorkspacePane(NativeWindow window, DesktopLaunchOptions options)
     {
+        _window = window;
         _options = options;
         InitializeComponent();
         Profile.Text = options.Developer ? "Developer" : options.Profile is null ? "Local" : "Profile";
         ToolTip.SetTip(Profile, options.CatalogRoot);
         Logo.Text = WelcomeLogo();
         Tools.CloseRequested += ShowChat;
+        GotFocus += (_, _) =>
+        {
+            if (Sidebar.IsKeyboardFocusWithin || _window.Active == this) return;
+            _window.Active = this;
+            _window.MainPane.RebuildExplorer();
+        };
         AddHandler(KeyDownEvent, Shortcut, RoutingStrategies.Tunnel);
     }
 
     private static string WelcomeLogo()
     {
-        using var font = typeof(NativeWindow).Assembly.GetManifestResourceStream("CodeAlta.Assets.3d.flf")!;
+        using var font = typeof(WorkspacePane).Assembly.GetManifestResourceStream("CodeAlta.Assets.3d.flf")!;
         using var reader = new StreamReader(font);
         // Match the web welcome screen's one-column spacing with the same embedded FIGlet asset.
         var lines = reader.ReadToEnd().ReplaceLineEndings("\n").Split('\n');
@@ -54,14 +62,27 @@ internal sealed partial class NativeWindow : Window
     internal void OnReady(CodeAltaHost host, GlobalConfigService configuration, ProviderLoginService login, string epoch)
     {
         _host = host;
-        _sessions = new(host);
+        _sessions = _window.Sessions;
+        Machines.IsEnabled = _window.Services?.Remote is not null;
+        Automations.IsEnabled = _window.Services is not null;
         _config = configuration;
         _login = login;
         _epoch = epoch;
+        if (_window.MainPane != this || _window.MainWindow != _window)
+        {
+            _workspace = _window.MainPane == this ? _window.MainWindow.MainPane._workspace : _window.MainPane._workspace;
+            Sidebar.IsVisible = _window.MainPane == this;
+            if (_window.SpaceId is { } inherited) Profile.Text = inherited;
+            Shell.IsVisible = true;
+            Splash.IsVisible = false;
+            return;
+        }
         _ = RunAsync(async () =>
         {
             await ReloadAsync();
             _lifetime.Token.ThrowIfCancellationRequested();
+            if (_window.SpaceId is { } initial)
+                Profile.Text = (await _host.SpaceCatalog.LoadAsync(_lifetime.Token)).FirstOrDefault(s => s.Id == initial)?.Name ?? initial;
             var folder = _options.Projects.FirstOrDefault();
             var project = folder is null ? null : await _sessions.OpenProjectAsync(folder, _lifetime.Token);
             if (project is not null && !_workspace.Projects.Any(p => p.Id == project.Id)) await ReloadAsync();
@@ -69,6 +90,7 @@ internal sealed partial class NativeWindow : Window
             Splash.IsVisible = false;
             Open(project, null);
             if (_options.Prompt is { } prompt) Prompt.Text = prompt;
+            if (_options.DeepLinkUrl is { } url) OpenLink(url);
         });
     }
 
@@ -80,19 +102,18 @@ internal sealed partial class NativeWindow : Window
         Loading.IsVisible = false;
     }
 
-    internal Task<bool> ConfirmCloseAsync()
+    internal bool NeedsConfirmation()
     {
         SavePrompt();
-        if (!Tools.HasUnsavedChanges && !Tools.HasRunningTerminals && !_tabs.Any(tab => tab.NeedsConfirmation))
-            return Task.FromResult(true);
-        return ConfirmAsync("Close CodeAlta?", "Closing stops running work and terminals and discards unsaved edits and prompts.", "Close");
+        return _remoteWindow?.HasUnsavedChanges == true || Tools.HasUnsavedChanges || Tools.HasRunningTerminals || _tabs.Any(tab => tab.NeedsConfirmation);
     }
 
     internal async Task OnStoppingAsync()
     {
         await _lifetime.CancelAsync();
         foreach (var tab in _tabs) tab.Cancel();
-        _host?.RuntimeService.SetShownSessions([]);
+
+        if (_remoteWindow is { } remote) await remote.ShutDownAsync();
         await Tools.ShutDownAsync();
         Splash.IsVisible = true;
         Shell.IsVisible = false;
@@ -126,12 +147,20 @@ internal sealed partial class NativeWindow : Window
         var revision = ++_revision;
         var data = await _sessions.LoadAsync(_lifetime.Token);
         if (revision != _revision || _lifetime.IsCancellationRequested) return;
+        foreach (var pane in _window.AllPanes) pane.UpdateWorkspace(data);
+    }
+
+    private void UpdateWorkspace(NativeWorkspace data)
+    {
         _workspace = data;
         foreach (var tab in _tabs)
         {
+            if (tab.Project is { } project && data.Projects.FirstOrDefault(p => p.Id == project.Id) is { } updated)
+                tab.Project = updated;
             if (tab.Session is { } session && data.Sessions.FirstOrDefault(s => s.Id == session.Id) is { } current)
                 tab.Session = current;
         }
+        if (_current?.Project is { } activeProject) Scope.Text = activeProject.Name;
         RebuildExplorer();
         RebuildTabs();
     }
@@ -151,39 +180,54 @@ internal sealed partial class NativeWindow : Window
         _changing = true;
         try
         {
-            var items = WorkspaceRow.Filter(_workspace, Search.Text, DateTimeOffset.Now).ToList();
+            var items = WorkspaceRow.Filter(_workspace.InSpace(_window.SpaceId), Search.Text, DateTimeOffset.Now).ToList();
             Explorer.ItemsSource = items;
-            Explorer.SelectedItem = items.FirstOrDefault(r => r.Project?.Id == _current?.Project?.Id && r.Session?.Id == _current?.Session?.Id);
+            var active = _window.Active._current;
+            ChatsButton.Classes.Set("chosen", active is { Project: null, Session: null });
+            Explorer.SelectedItem = items.FirstOrDefault(r => r.Project?.Id == active?.Project?.Id && r.Session?.Id == active?.Session?.Id);
         }
         finally { _changing = false; }
     }
 
     private void ExplorerSelected(object? sender, SelectionChangedEventArgs e)
     {
-        if (!_changing && Explorer.SelectedItem is WorkspaceRow row) Open(row.Project, row.Session);
+        if (!_changing && Explorer.SelectedItem is WorkspaceRow row)
+            _window.Active.Open(row.Project, row.Session);
     }
 
     private void OpenFolder(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
     {
-        var folders = await StorageProvider.OpenFolderPickerAsync(new() { Title = "Open project folder" });
+        var folders = await _window.StorageProvider.OpenFolderPickerAsync(new() { Title = "Open project folder" });
         if (folders.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
         var project = await _sessions.OpenProjectAsync(path, _lifetime.Token);
         Search.Text = "";
         await ReloadAsync();
-        Open(project, null);
+        _window.Active.Open(project, null);
     });
 
-    private void OpenChat(object? sender, RoutedEventArgs e) => Open(null, null);
+    private void OpenChat(object? sender, RoutedEventArgs e) => _window.Active.Open(null, null);
     private void NewSession(object? sender, RoutedEventArgs e) => Open(_current?.Project, null, newDraft: true);
 
-    private void Open(NativeProject? project, NativeSession? session, bool newDraft = false)
+    private void Open(NativeProject? project, NativeSession? session, bool newDraft = false, string? space = null)
     {
         SavePrompt();
+        if (session is not null)
+        {
+            foreach (var pane in _window.AllPanes)
+            {
+                if (pane._tabs.FirstOrDefault(t => t.Session?.Id == session.Id) is not { } existing) continue;
+                pane._window.Activate();
+                pane.Select(existing);
+                return;
+            }
+        }
+        space ??= _window.SpaceId;
+        if (space is not null && project is not null && !project.Spaces.Contains(space)) space = null;
         var tab = _tabs.LastOrDefault(t => t.Session?.Id == session?.Id && t.Project?.Id == project?.Id &&
-            (!newDraft || !t.NeedsConfirmation));
+            t.SpaceId == space && (!newDraft || !t.NeedsConfirmation));
         if (tab is null)
         {
-            tab = new SessionTab(project, session);
+            tab = new SessionTab(project, session) { SpaceId = space };
             _tabs.Add(tab);
         }
         Select(tab);
@@ -194,18 +238,18 @@ internal sealed partial class NativeWindow : Window
         SavePrompt();
         ShowChat();
         _current = tab;
+        _window.Active = this;
         ErrorBanner.IsVisible = false;
         ProjectActions.IsVisible = tab.Project is not null;
         SessionMenu.IsVisible = tab.Session is not null;
         Scope.Text = tab.Project?.Name ?? "Chats";
         ToolTip.SetTip(Scope, tab.Project?.Folder ?? "Chat without a project");
-        ChatsButton.Classes.Set("chosen", tab.Project is null && tab.Session is null);
         Prompt.Text = tab.Prompt;
         Prompt.CaretIndex = tab.Prompt.Length;
         SetProvider(tab);
         RenderAttachments(tab);
         RebuildTabs();
-        RebuildExplorer();
+        _window.MainPane.RebuildExplorer();
         ResetTranscript();
         RenderConversation(tab);
         if (tab.Session is not null && tab.Watch is null) Watch(tab);
@@ -215,7 +259,7 @@ internal sealed partial class NativeWindow : Window
     private void RebuildTabs()
     {
         Tabs.Children.Clear();
-        _host.RuntimeService.SetShownSessions(_tabs.Where(t => t.Session is not null).Select(t => t.Session!.Id));
+        _window.UpdateShownSessions();
         foreach (var tab in _tabs)
         {
             var name = tab.Session?.Title ?? $"New session · {tab.Project?.Name ?? "Chats"}";
@@ -243,7 +287,7 @@ internal sealed partial class NativeWindow : Window
     {
         SavePrompt();
         if (tab.Archiving) return;
-        if (tab.Sending || tab.Conversation is { Busy: true } or { Request: not null })
+        if (tab.HasActiveWork)
         {
             ShowError("Wait for the session to finish or stop it before closing this tab.");
             return;
@@ -291,12 +335,17 @@ internal sealed partial class NativeWindow : Window
         else if (e.Key == Key.Enter && Prompt.IsFocused && (e.KeyModifiers == KeyModifiers.None || e.KeyModifiers == command))
             SendClick(this, e);
         else if (e.Key == Key.Escape && Tools.IsVisible) ShowChat();
+        else if (e.Key == Key.F && e.KeyModifiers == (command | KeyModifiers.Shift)) SearchClick(this, e);
         else if (e.Key == Key.G && e.KeyModifiers == (command | KeyModifiers.Shift)) OpenTools("Git");
+        else if (e.Key == Key.Tab && e.KeyModifiers is KeyModifiers.Control or (KeyModifiers.Control | KeyModifiers.Shift))
+            Select(_tabs[(_tabs.IndexOf(_current) + (e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? -1 : 1) + _tabs.Count) % _tabs.Count]);
+        else if (e.Key == Key.N && e.KeyModifiers == (command | KeyModifiers.Shift)) NewWindow(this, e);
+        else if (e.Key == Key.OemBackslash && e.KeyModifiers == command) SplitRight(this, e);
         else if (e.KeyModifiers != command) return;
         else if (e.Key == Key.O) OpenFolder(this, e);
         else if (e.Key == Key.N) NewSession(this, e);
         else if (e.Key == Key.F && !Tools.IsVisible && _current.Session is not null) FindMessages(this, e);
-        else if (e.Key == Key.P) { Search.Focus(); Search.SelectAll(); }
+        else if (e.Key == Key.P) { _window.MainPane.Search.Focus(); _window.MainPane.Search.SelectAll(); }
         else if (e.Key == Key.W && !Tools.IsVisible) _ = RunAsync(() => CloseTabAsync(_current));
         else return;
         e.Handled = true;

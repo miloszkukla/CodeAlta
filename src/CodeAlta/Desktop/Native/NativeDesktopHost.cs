@@ -10,6 +10,7 @@ using CodeAlta.Catalog.WorkItems;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Desktop.Mcp;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
@@ -27,7 +28,7 @@ internal static class NativeDesktopHost
     // The callback borrows the services until the window closes. All their dependencies stay
     // alive until the host finishes, including when a close interrupts startup.
     internal static async Task RunAsync(DesktopLaunchOptions launch, CodeAltaSingleInstanceGuard lease,
-        Func<CodeAltaHost, GlobalConfigService, ProviderLoginService, string, Task> show, CancellationToken token, nint owner = 0)
+        Func<CodeAltaHost, GlobalConfigService, ProviderLoginService, string, NativeServices, Task> show, CancellationToken token, nint owner = 0)
     {
         token.ThrowIfCancellationRequested();
         var profile = CodeAltaInstanceProfile.Create(launch.CatalogRoot, launch.Developer);
@@ -56,6 +57,8 @@ internal static class NativeDesktopHost
         var projects = new ProjectCatalog(catalog);
         var settings = new PluginSettingsStore(catalog.ConfigPath,
             id => projects.GetByIdAsync(id).GetAwaiter().GetResult() is { Archived: false } project ? project.ProjectPath : null);
+        var ports = new McpPortRecord(isolated ? Path.Combine(launch.DataRoot, "mcp-ports") : McpPortRecord.DefaultFolder());
+        DesktopMcpServer? listening = null;
         await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
         {
             GlobalRoot = profile.GlobalRoot, StateRoot = profile.StateRoot, CurrentProjectPath = roots.Project,
@@ -71,7 +74,8 @@ internal static class NativeDesktopHost
             CredentialPrompts = !launch.Developer && !isolated, CredentialsDeveloperInstance = launch.Developer,
             UserPresenceVerifier = isolated ? null : Credentials.SystemUserPresence.ForThisSystem(() => owner),
             WaitForVaultProviders = true,
-            McpPorts = new McpPortRecord(isolated ? Path.Combine(launch.DataRoot, "mcp-ports") : McpPortRecord.DefaultFolder()),
+            McpPorts = ports,
+            ReservedLocalPorts = () => listening?.ListeningPort is { } port ? [port] : [],
             StartPlugins = !isolated, PluginSafeMode = DesktopPlugins.SafeMode,
             PluginEnvironment = FrozenDictionary<string, string?>.Empty,
             PluginFrontend = PluginFrontends.Desktop, PluginAuthoringProfile = PluginAuthoringProfile.Terminal,
@@ -99,17 +103,35 @@ internal static class NativeDesktopHost
         var bookmarks = new BookmarkService(host.ApplicationDatabase, new SessionJournalBookmarks(host.SessionViewCatalog.JournalStore.CreateSessionStore()));
         using var bookmarkLife = new DesktopBookmarks(bookmarks, retention, host.RuntimeService);
         await using var reminders = new ReminderService(host.WorkspaceReads, host.Commands, host.RuntimeService, epoch, retention);
+        var worktrees = new GitWorktreeService(host.CatalogOptions, store);
+        await using var scheduler = NativeServices.CreateScheduler(host, launch.Developer);
+        await using var remote = isolated ? null : new NativeRemote(host, epoch);
+        var fleet = remote?.Startup.Fleet;
+        var servers = remote?.Startup.Servers;
+        await using var placement = NativeServices.Place(scheduler, host, remote, launch.Developer);
+        var documentation = new ShippedDocumentation(new FileSystemPromptContentLocator().GetRoots(new()).ShippedUserGuideRoot);
+        await using var search = Search.DesktopSearch.Start(host, new Search.DesktopSearchRelay(),
+            DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation, launch.OtherToolsHome,
+            DesktopPlugins.BuiltInsFor(launch.Profile), null, line => LogManager.GetLogger("CodeAlta.Search").Info(line), mcpHome: launch.McpHome);
         var commands = DesktopAltaTools.Attach(host, reminders.Reminders, pluginAlta,
-            worktrees: new GitWorktreeService(host.CatalogOptions, store), workItems: items,
+            automations: new DesktopAltaAutomations(scheduler, host.ProjectCatalog, acceptsCommands: false, placement,
+                servers is null ? null : servers.WaitingRunsAsync),
+            worktrees: worktrees, workItems: items,
+            machineMoves: fleet?.Moves is { } moves ? new Fleet.DesktopAltaMachineMoves(moves, fleet, host) : null,
+            fleet: fleet is null ? null : new Fleet.DesktopAltaFleet(fleet, fleet.Moves?.MachineName ?? Environment.MachineName, DesktopCommandLine.Version)
+            {
+                Servers = servers, Moves = fleet.Moves, Automations = scheduler, Placement = placement, Host = host,
+            },
             commands: new AltaCommandReviewPolicy(AcceptsCommands: false),
-            documentation: new ShippedDocumentation(new FileSystemPromptContentLocator().GetRoots(new()).ShippedUserGuideRoot),
+            documentation: documentation,
             bookmarks: bookmarks, reviews: reviews, reviewPolicy: new RuntimeAltaReviewPolicy(host.RuntimeService),
             providers: new DesktopAltaProviderConfiguration(store, host.ModelProviderRegistry, profile.GlobalRoot, types, models, () => policies?.RefreshSoon()));
         await host.SpaceCatalog.SeedAsync(token).ConfigureAwait(false);
+        string? initialSpace = null;
         if (launch.Projects.Count != 0)
         {
             var warnings = new List<string>();
-            var opening = new DesktopProjectOpening((_, _) => { }, warnings.Add);
+            var opening = new DesktopProjectOpening((_, space) => initialSpace = space, warnings.Add);
             opening.Attach(async args => await commands.InvokeAsync(args, cancellationToken: token).ConfigureAwait(false));
             opening.Request(launch.Projects, launch.Spaces);
             await opening.Completion.ConfigureAwait(false);
@@ -138,11 +160,43 @@ internal static class NativeDesktopHost
         var login = new ProviderLoginService(store, config, profile.GlobalRoot, epoch, _ => policies?.RefreshSoon());
         var providers = new ModelCatalogService(host.ModelProviderRegistry, host.ModelProviderInitializationService, epoch,
             new DesktopDefaultProvider(host.CatalogOptions), models);
+        var ui = new NativeUiTools();
+        var tools = ui.Tools.Append(DesktopMcpTools.Alta(commands, roots.Project, ui.Refresh)).ToArray();
+        await using var mcp = new DesktopMcpServer(DesktopMcpEndpoint.For(launch), () => tools, profile.StateRoot,
+            DesktopCommandLine.Version, enabled: launch.McpHost is not null || launch.McpPort is not null)
+        {
+            Ports = ports,
+            ServerInstructions = "CodeAlta Avalonia desktop. Take a snapshot before using the native controls. Use alta with args [\"--help\"] for project and session commands.",
+        };
+        listening = mcp;
+        NativeWork ForSpace(string? spaceId)
+        {
+            var starter = new WorkItems.SessionStarter(host, worktrees, () => spaceId);
+            return new(new WorkItemsService(items, host.ProjectCatalog, new WorkItems.WorkItemRunner(starter, items), epoch),
+                new IssuesService(() => [.. host.PluginRuntime.ActivePlugins.Select(plugin => plugin.Instance).OfType<CodeAlta.Plugins.Abstractions.IIssueTrackerSource>()],
+                    host.ProjectCatalog, starter, epoch) { Views = new CodeAlta.Catalog.Issues.IssueViewStore() },
+                DesktopWorkServices.Reviews(host, reviews, commands, items, starter, epoch),
+                DesktopWorkServices.Workflows(host, commands, starter, epoch, () => spaceId));
+        }
+
+        search.AttachCommands(commands);
+        var services = new NativeServices(commands, remote, DesktopWorkServices.Search(host, search, epoch),
+            new AutomationsService(scheduler, host.ProjectCatalog, epoch, host.CodeModeScripts, placement)
+            {
+                PublishTargets = servers is null ? null : servers.PublishTargetsAsync,
+                TeamAutomations = servers is null ? null : servers.TeamAutomationsAsync,
+                OpenTeamAutomation = servers is null ? null : servers.OpenTeamAutomationAsync,
+            },
+            new BookmarksService(bookmarks, BookmarksService.Sessions(host.WorkspaceReads), epoch, host.RetentionProtection),
+            reminders, ForSpace, mcp, ui) { InitialSpaceId = initialSpace };
         try
         {
             token.ThrowIfCancellationRequested();
+            await mcp.StartAsync().ConfigureAwait(false);
+            scheduler.Start();
+            placement?.Start();
             _ = providers.StartInitialization(); // Joined by DrainAsync below, independent of loading the sessions.
-            await show(host, config, login, epoch).ConfigureAwait(false);
+            await show(host, config, login, epoch, services).ConfigureAwait(false);
         }
         finally
         {

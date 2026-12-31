@@ -8,7 +8,7 @@ using Avalonia.Threading;
 
 namespace CodeAlta.Desktop.Native;
 
-internal sealed partial class NativeWindow
+internal sealed partial class WorkspacePane
 {
     private NativeRequest? _request;
     private IReadOnlyList<NativeMessage> _rendered = [];
@@ -91,7 +91,7 @@ internal sealed partial class NativeWindow
 
     private void LoadEarlier(object? sender, RoutedEventArgs e)
     {
-        if (_current is not { Session: not null } tab) return;
+        if (_current is not { Session: not null } tab || tab.Conversation?.Request is not null) return;
         _prepend = true;
         Earlier.IsVisible = false;
         tab.HistoryLimit += 100;
@@ -117,7 +117,7 @@ internal sealed partial class NativeWindow
         UpdateComposer(tab);
         Welcome.IsVisible = tab.Session is null;
         History.IsVisible = !Welcome.IsVisible;
-        Earlier.IsVisible = conversation?.HasEarlier == true;
+        Earlier.IsVisible = conversation is { HasEarlier: true, Request: null };
         var firstChanged = 0;
         while (firstChanged < Math.Min(_rendered.Count, messages.Count) && _rendered[firstChanged] == messages[firstChanged])
             firstChanged++;
@@ -154,7 +154,7 @@ internal sealed partial class NativeWindow
         var copy = new Button { Content = "Copy", Classes = { "flat" }, FontSize = 12, Padding = new Thickness(6, 2) };
         copy.Click += (_, _) => _ = RunAsync(async () =>
         {
-            if (Clipboard is { } clipboard) await clipboard.SetTextAsync(message.Text);
+            if (_window.Clipboard is { } clipboard) await clipboard.SetTextAsync(message.Text);
         });
         DockPanel.SetDock(copy, Dock.Right);
         header.Children.Add(copy);
