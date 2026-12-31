@@ -685,6 +685,10 @@ internal sealed partial class GlobalConfigService
             return new("invalid", null, environmentProblem, null, null, 0);
         if (!TryReadModelRules(edit.ModelsHide, edit.ModelsShow, out var modelsHide, out var modelsShow, out var rulesProblem))
             return new("invalid", null, rulesProblem, null, null, 0);
+        // Providers() shortens long values. Preserve the full text if the field is unchanged.
+        string? Edited(string? previous, string? value) =>
+            edit.PreserveUneditedSettings && value == Bound(previous) ? previous : Optional(value);
+
         var original = Optional(request.OriginalKey);
         var renamedFrom = string.Equals(original, key, StringComparison.OrdinalIgnoreCase) ? null : original;
         IReadOnlyList<string> renamedSpaces = [];
@@ -699,16 +703,16 @@ internal sealed partial class GlobalConfigService
             definition.ProviderKey = key;
             definition.ProviderType = Optional(edit.Type) ?? definition.ProviderType;
             definition.Enabled = edit.Enabled;
-            definition.DisplayName = Optional(edit.DisplayName);
+            definition.DisplayName = Edited(definition.DisplayName, edit.DisplayName);
             definition.Icon = icon;
             definition.Color = color;
-            definition.Model = Optional(edit.Model);
-            definition.ReasoningEffort = Optional(edit.ReasoningEffort);
+            definition.Model = Edited(definition.Model, edit.Model);
+            definition.ReasoningEffort = Edited(definition.ReasoningEffort, edit.ReasoningEffort);
             definition.ContextSize = edit.ContextSize is > 0 ? edit.ContextSize : null;
             // Empty for no limit; a codex provider takes its default of the store then.
             definition.MaxConcurrentRequests = edit.MaxConcurrentRequests is > 0 ? edit.MaxConcurrentRequests : null;
-            definition.ApiUrl = Optional(edit.ApiUrl);
-            definition.ApiKeyEnv = Optional(edit.ApiKeyEnv);
+            definition.ApiUrl = Edited(definition.ApiUrl, edit.ApiUrl);
+            definition.ApiKeyEnv = Edited(definition.ApiKeyEnv, edit.ApiKeyEnv);
             // Only the CLI of Claude Code reads that variable by itself.
             definition.AnthropicApiKey = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? anthropicApiKey : null;
             definition.DisableClaudeMds = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType
@@ -718,10 +722,13 @@ internal sealed partial class GlobalConfigService
                 ? (edit.UseNativeMemory is { } useNativeMemory ? (useNativeMemory ? true : null) : definition.UseNativeMemory)
                 : null;
             definition.NativeSubagents = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? definition.NativeSubagents : null;
-            // So is its configuration folder: the account it runs with.
-            definition.ConfigDir = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? Optional(edit.ConfigDir) : null;
-            // And the variables it starts with: a token of the account, which a sandbox on macOS needs.
-            definition.Env = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? environment : null;
+            // Preserve the full configuration folder and environment when the editor only has
+            // the shortened values from Providers().
+            if (!edit.PreserveUneditedSettings || definition.ProviderType != ClaudeCodeModelProviderRuntime.ProviderType)
+            {
+                definition.ConfigDir = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? Optional(edit.ConfigDir) : null;
+                definition.Env = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? environment : null;
+            }
             // The settings of the TOML that only the anthropic type reads are kept for it, and left behind otherwise.
             definition.RefusalFallback = definition.ProviderType == "anthropic" ? definition.RefusalFallback : null;
             definition.PromptCacheTtl = definition.ProviderType == "anthropic" ? definition.PromptCacheTtl : null;
@@ -1671,6 +1678,9 @@ internal sealed record GlobalConfigProviderTypeDefaults(string Type, GlobalConfi
 internal sealed record GlobalConfigProviderEdit(string? Key, string? Type, bool Enabled, string? DisplayName, string? Model,
     string? ReasoningEffort, string? ApiUrl, string? ApiKeyEnv, string? ApiKey, bool ClearApiKey)
 {
+    // In-process editor without CLI settings. The desktop RPC contract still takes the full environment.
+    internal bool PreserveUneditedSettings { get; init; }
+
     /// <summary>The id of the brand icon of the provider; blank for the icon that goes with its key and type.</summary>
     public string? Icon { get; init; }
 
