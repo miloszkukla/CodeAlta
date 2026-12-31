@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -418,7 +419,7 @@ public static class ArtifactReview
         var path = Path.Combine(reviewFolder, ArtifactReviewComments.FileName);
         if (IsLinked(reviewFolder, path)) return new(null, ArtifactManifestState.Invalid, [new("review.link", "The comments of a review are a file of the artifact, not a link.")]);
         // Measured before it is read: a file of any size is not brought into memory to be refused.
-        if (new FileInfo(path) is { Exists: true, Length: > ArtifactReviewComments.MaximumBytes })
+        if (ProfileFile.Stat(path) is { Length: > ArtifactReviewComments.MaximumBytes })
             return new(null, ArtifactManifestState.Invalid, [new("review.size", $"The comments are larger than {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB.")]);
         return SafeFile.ReadAllBytes(path) is { } content
             ? Read(content) with { Revision = RevisionOf(content) }
@@ -427,7 +428,7 @@ public static class ArtifactReview
 
     // A link leads where the path does not say: what is read as the review of an artifact is in the artifact.
     private static bool IsLinked(string reviewFolder, string path)
-        => new DirectoryInfo(reviewFolder).LinkTarget is not null || new FileInfo(path).LinkTarget is not null;
+        => ArtifactEntry.Directory(reviewFolder).LinkTarget is not null || ArtifactEntry.File(path).LinkTarget is not null;
 
     /// <summary>
     /// Writes the comments of the review of an artifact folder, replacing the file whole, when the file is still the one
@@ -458,7 +459,7 @@ public static class ArtifactReview
         if (IsLinked(reviewFolder, path)) throw new InvalidDataException("The comments of a review are a file of the artifact, not a link.");
         var current = SafeFile.ReadAllBytes(path);
         if ((current is null ? string.Empty : RevisionOf(current)) != expectedRevision) return false;
-        Directory.CreateDirectory(reviewFolder);
+        ProfileDirectory.CreateDirectory(reviewFolder);
         SafeFile.WriteAllBytes(path, content);
         return true;
     }

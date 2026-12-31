@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
 using CodeAlta.Artifacts.Export;
 using CodeAlta.Browser.Tools;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Markdown;
 using CodeAlta.Plugins.Abstractions;
@@ -187,7 +188,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 if (seg.Header.Skip && !opts.IncludeSkipped) continue;
                 var slideHtml = $"generated/slides/{seg.SlideId}.html";
-                if (File.Exists(ArtifactPath.Combine(folder, slideHtml)))
+                if (ProfileFile.Exists(ArtifactPath.Combine(folder, slideHtml)))
                 {
                     var (_, bundleLosses, exceededBudget) = SlidesHtmlBundler.BundleHtml(folder, slideHtml);
                     losses.AddRange(bundleLosses);
@@ -655,7 +656,7 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
             {
                 var libEntry = zip.CreateEntry(libRel, CompressionLevel.Optimal);
                 using var es = libEntry.Open();
-                using var fs = File.OpenRead(libDiskPath);
+                using var fs = ProfileFile.Open(libDiskPath, FileMode.Open, FileAccess.Read);
                 fs.CopyTo(es);
             }
 
@@ -676,13 +677,13 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
                 if (!SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, rel, out var full))
                 {
                     var candidate = ArtifactPath.Combine(context.Folder, rel);
-                    if (!File.Exists(candidate))
+                    if (!ProfileFile.Exists(candidate))
                         problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{rel}` was not found.", rel));
                     else
                         problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{rel}` was skipped.", rel));
                     continue;
                 }
-                if (!File.Exists(full))
+                if (!ProfileFile.Exists(full))
                 {
                     problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{rel}` was not found.", rel));
                     continue;
@@ -690,7 +691,7 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
 
                 var assetEntry = zip.CreateEntry(rel, CompressionLevel.Optimal);
                 using var es = assetEntry.Open();
-                using var fs = File.OpenRead(full);
+                using var fs = ProfileFile.Open(full, FileMode.Open, FileAccess.Read);
                 fs.CopyTo(es);
             }
         }

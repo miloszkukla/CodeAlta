@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Artifacts;
@@ -164,10 +165,10 @@ public sealed class ArtifactCatalogIndex
         // The copies that came from outside are the folders of one folder, each named as it was installed.
         void LookInstalled(string installed, string scope, ProjectDescriptor? holder)
         {
-            if (!Directory.Exists(installed)) return;
-            foreach (var folder in Directory.EnumerateDirectories(installed))
+            if (!ProfileDirectory.Exists(installed)) return;
+            foreach (var folder in ProfileDirectory.EnumerateDirectories(installed))
             {
-                if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) Look(folder, scope, null, Path.GetFileName(folder), holder);
+                if (ProfileFile.Exists(Path.Combine(folder, ArtifactManifest.FileName))) Look(folder, scope, null, Path.GetFileName(folder), holder);
             }
         }
 
@@ -191,10 +192,10 @@ public sealed class ArtifactCatalogIndex
     // the row says of the project that holds it. Everything the row holds is read from these alone.
     private static string StampOf(string folder, string scope, string? subProjectId, string? key, ProjectDescriptor? repository)
     {
-        var manifest = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
+        var manifest = ArtifactEntry.File(Path.Combine(folder, ArtifactManifest.FileName));
         return string.Join('|',
             manifest.Exists ? $"{manifest.LastWriteTimeUtc.Ticks}:{manifest.Length}" : "missing",
-            Directory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder)) ? "code" : "page",
+            ProfileDirectory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder)) ? "code" : "page",
             scope, subProjectId, key, repository?.Id, repository?.DisplayName);
     }
 
@@ -215,7 +216,7 @@ public sealed class ArtifactCatalogIndex
         var manifest = read.Manifest;
         // That a trust may be needed, from what the stamp covers: a folder of code, or a manifest that asks for more than
         // a page. What exactly a trust would cover, and its hash, is computed from the files when the trust is asked.
-        var needsTrust = Directory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder))
+        var needsTrust = ProfileDirectory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder))
             || manifest is { Plugin: not null } or { Capabilities.Network.Count: > 0 } or { Capabilities.Downloads: true } or { Capabilities.Sessions: true };
         var problem = read.Problems.Count > 0 ? read.Problems[0] : null;
         return new()

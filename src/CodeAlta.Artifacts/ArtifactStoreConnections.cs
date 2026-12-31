@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Artifacts;
@@ -158,7 +159,7 @@ public sealed class ArtifactStoreConnections
     // Reads the file, changes it and writes it back, under the lock file: whoever else changes it waits.
     private async ValueTask ChangeAsync(Func<ArtifactStoreConnectionsFile, bool> change, CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
         await using var held = await LockFile.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
         // A file that is there and cannot be opened is not written over: the failure goes to the caller.
         var file = Read(out var damaged, forChange: true);
@@ -166,7 +167,7 @@ public sealed class ArtifactStoreConnections
         if (file.SchemaVersion > CurrentSchemaVersion) throw new InvalidOperationException(NewerMessage);
         if (!change(file)) return;
         // What is not a record is kept beside the new one: a person can still read what it held.
-        if (damaged) File.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
+        if (damaged) ProfileFile.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
         file.SchemaVersion = CurrentSchemaVersion;
         await SafeFile.WriteAllBytesAsync(_path, JsonSerializer.SerializeToUtf8Bytes(file, ArtifactStoreConnectionsJsonContext.Default.ArtifactStoreConnectionsFile), cancellationToken).ConfigureAwait(false);
     }
@@ -257,7 +258,7 @@ public sealed record ArtifactSourceNote
         try
         {
             // A note is a few lines: a file that is a link, or larger than any note, is none.
-            var file = new FileInfo(Path.Combine(folder, ArtifactPath.SourceFileName));
+            var file = ArtifactEntry.File(Path.Combine(folder, ArtifactPath.SourceFileName));
             if (!file.Exists || file.LinkTarget is not null || file.Length > MaximumBytes) return null;
             return SafeFile.ReadAllBytes(file.FullName) is { } content ? JsonSerializer.Deserialize(content, ArtifactStoreConnectionsJsonContext.Default.ArtifactSourceNote) : null;
         }

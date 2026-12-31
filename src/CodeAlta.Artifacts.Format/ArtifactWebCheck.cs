@@ -50,7 +50,7 @@ internal static partial class ArtifactWebCheck
         {
             if (emitted >= MaximumWebWarnings) break;
             var full = Path.Combine(root, relPath.Replace('/', Path.DirectorySeparatorChar));
-            var info = new FileInfo(full);
+            var info = ArtifactEntry.File(full);
             if (!info.Exists || info.Length > MaximumFileBytes || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
                 continue;
 

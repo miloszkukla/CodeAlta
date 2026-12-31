@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -80,14 +81,14 @@ public static class ArtifactAnalysis
             .ThenBy(static path => path, StringComparer.Ordinal);
         foreach (var path in paths)
         {
-            var file = new FileInfo(ArtifactPath.Combine(root, path));
+            var file = ArtifactEntry.File(ArtifactPath.Combine(root, path));
             if (file.Length > 4L * MaximumFileCharacters || data.Length >= MaximumCharacters)
             {
                 leftOut.Add(path);
                 continue;
             }
 
-            var content = File.ReadAllBytes(file.FullName);
+            var content = ProfileFile.ReadAllBytes(file.FullName);
             // A file with a zero byte is not text: a picture, a font. It is named, and not read.
             if (content.AsSpan().Contains((byte)0))
             {

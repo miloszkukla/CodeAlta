@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -117,7 +118,7 @@ public static class ArtifactBrowserPages
             if (document is not null) return ArtifactContent.Resolve(folder, document, plain: true) is { IsDocument: true } plain ? new(plain.Path, document) : null;
             // The entry is a document a page may load, as the manifest of an artifact that reads names it: nothing else is framed.
             var path = Path.Combine(folder, ArtifactManifest.FileName);
-            var read = File.Exists(path) && new FileInfo(path).Length <= ArtifactManifest.MaximumBytes ? ArtifactManifestFile.Read(File.ReadAllBytes(path)) : null;
+            var read = ProfileFile.Exists(path) && ProfileFile.Length(path) <= ArtifactManifest.MaximumBytes ? ArtifactManifestFile.Read(ProfileFile.ReadAllBytes(path)) : null;
             if (read is not { State: not ArtifactManifestState.Invalid, Manifest: { } manifest }
                 || ArtifactContent.Resolve(folder, manifest.Entry ?? ArtifactContent.IndexDocument) is not { } framed)
             {
@@ -200,7 +201,7 @@ public static class ArtifactBrowserPages
 
             // A browser that goes to a Markdown file is shown a page; a script that reads one gets its text, and so
             // does whoever asks for a text too large to be a page.
-            var size = new FileInfo(file.FullPath).Length;
+            var size = ProfileFile.Length(file.FullPath);
             var shown = ArtifactMarkdownPage.IsShown(file.Path, accept) && size <= ArtifactMarkdownPage.MaximumBytes;
             var contentType = shown ? ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument) : file.ContentType;
             // A question about a file reads none of it.
@@ -236,7 +237,7 @@ public static class ArtifactBrowserPages
         try
         {
             if (hostLibraries is null || ArtifactContent.ResolveHostLibrary(path, hostLibraries) is not { } file) return ArtifactPageFile.Of(404);
-            if (head) return new(200, file.ContentType, null, new FileInfo(file.FullPath).Length);
+            if (head) return new(200, file.ContentType, null, ProfileFile.Length(file.FullPath));
             return ArtifactContent.Read(hostLibraries, file) is { } bytes ? new(200, file.ContentType, bytes, bytes.Length) : ArtifactPageFile.Of(404);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.DesignSystem;
@@ -157,18 +158,18 @@ public static class DesignSystemExporters
                 {
                     // Source-preserving lossless bundle of all files under tokens/
                     var tokensDir = ArtifactPath.Combine(context.Folder, "tokens");
-                    if (Directory.Exists(tokensDir))
+                    if (ProfileDirectory.Exists(tokensDir))
                     {
-                        foreach (var full in Directory.GetFiles(tokensDir, "*.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+                        foreach (var full in ProfileDirectory.GetFiles(tokensDir, "*.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
                         {
-                            var info = new FileInfo(full);
+                            var info = ArtifactEntry.File(full);
                             if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                             var rel = Path.GetRelativePath(context.Folder, full).Replace('\\', '/');
                             if (!ArtifactPath.IsSafe(rel)) continue;
                             var entry = zip.CreateEntry(rel, CompressionLevel.Optimal);
                             entry.LastWriteTime = fixedTime;
                             await using var s = entry.Open();
-                            await s.WriteAsync(await File.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+                            await s.WriteAsync(await ProfileFile.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
                         }
                     }
                 }
@@ -187,12 +188,12 @@ public static class DesignSystemExporters
                         }
 
                         var full = ArtifactPath.Combine(context.Folder, asset.Path);
-                        var info = new FileInfo(full);
+                        var info = ArtifactEntry.File(full);
                         if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                         var entry = zip.CreateEntry(asset.Path, CompressionLevel.Optimal);
                         entry.LastWriteTime = fixedTime;
                         await using var s = entry.Open();
-                        await s.WriteAsync(await File.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+                        await s.WriteAsync(await ProfileFile.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
                     }
                 }
                 else
@@ -252,8 +253,8 @@ public static class DesignSystemExporters
             if (!model.ByMode.ContainsKey(mode)) mode = model.DefaultMode;
 
             var mdPath = ArtifactPath.Combine(context.Folder, DesignSystemMarkdown.FileName);
-            var existing = File.Exists(mdPath) && new FileInfo(mdPath).LinkTarget is null
-                ? await File.ReadAllTextAsync(mdPath, Utf8, cancellationToken).ConfigureAwait(false)
+            var existing = ProfileFile.Exists(mdPath) && ArtifactEntry.File(mdPath).LinkTarget is null
+                ? await ProfileFile.ReadAllTextAsync(mdPath, Utf8, cancellationToken).ConfigureAwait(false)
                 : $"# {context.Manifest.Card?.Title ?? "Design System"}\n";
 
             var selectedModel = new DesignSystemResolvedModel

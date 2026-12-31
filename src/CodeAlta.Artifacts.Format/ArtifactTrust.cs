@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -99,7 +100,7 @@ public static partial class ArtifactTrust
         Field(hash, "plugin.minHostApiVersion", manifest.Plugin?.MinHostApiVersion ?? string.Empty);
         foreach (var path in files)
         {
-            var content = File.ReadAllBytes(ArtifactPath.Combine(root, path));
+            var content = ProfileFile.ReadAllBytes(ArtifactPath.Combine(root, path));
             Field(hash, "file", path);
             Field(hash, "sha256", Convert.ToHexStringLower(SHA256.HashData(content)));
             if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
@@ -124,13 +125,13 @@ public static partial class ArtifactTrust
     // out (one a system adds by itself, such as `.DS_Store`) could be named by a source and built without being seen.
     private static void Unlisted(string root, string[] files, List<ArtifactProblem> problems)
     {
-        var plugin = new DirectoryInfo(Path.Combine(root, PluginFolder));
+        var plugin = ArtifactEntry.Directory(Path.Combine(root, PluginFolder));
         if (!plugin.Exists || plugin.LinkTarget is not null) return; // A link is a problem the content tree already told.
         var listed = files.ToHashSet(StringComparer.Ordinal);
         var reported = problems.Select(static problem => problem.Path).ToHashSet(StringComparer.Ordinal);
-        foreach (var entry in plugin.EnumerateFileSystemInfos("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None }))
+        foreach (var entry in plugin.Entries(recursive: true))
         {
-            if (entry is DirectoryInfo) continue;
+            if (entry.IsDirectory) continue;
             var path = PluginFolder + "/" + Path.GetRelativePath(plugin.FullName, entry.FullName).Replace('\\', '/');
             if (!listed.Contains(path) && reported.Add(path))
                 problems.Add(new("trust.unlisted", "A file under `plugin/` is not a file an artifact carries: remove it, so that everything a build could read is what the trust covers.", path));
@@ -297,18 +298,18 @@ public static partial class ArtifactTrust
 
     private static string[] ListOnDiskFilesUnderPlugin(string root)
     {
-        var pluginRoot = new DirectoryInfo(Path.Combine(root, PluginFolder));
+        var pluginRoot = ArtifactEntry.Directory(Path.Combine(root, PluginFolder));
         if (!pluginRoot.Exists || pluginRoot.LinkTarget is not null) return [];
         var results = new List<string>();
-        var pending = new Stack<DirectoryInfo>();
+        var pending = new Stack<ArtifactEntry>();
         pending.Push(pluginRoot);
         while (pending.Count > 0)
         {
             var current = pending.Pop();
-            IEnumerable<FileSystemInfo> entries;
+            IEnumerable<ArtifactEntry> entries;
             try
             {
-                entries = current.EnumerateFileSystemInfos("*", new EnumerationOptions { RecurseSubdirectories = false, AttributesToSkip = FileAttributes.None });
+                entries = current.Entries();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -318,8 +319,8 @@ public static partial class ArtifactTrust
             foreach (var entry in entries)
             {
                 if (entry.LinkTarget is not null) continue;
-                if (entry is DirectoryInfo directory) pending.Push(directory);
-                else if (entry is FileInfo file) results.Add(PluginFolder + "/" + Path.GetRelativePath(pluginRoot.FullName, file.FullName).Replace('\\', '/'));
+                if (entry.IsDirectory) pending.Push(entry);
+                else results.Add(PluginFolder + "/" + Path.GetRelativePath(pluginRoot.FullName, entry.FullName).Replace('\\', '/'));
             }
         }
 

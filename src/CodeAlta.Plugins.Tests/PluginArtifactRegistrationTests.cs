@@ -73,6 +73,7 @@ public sealed class PluginArtifactRegistrationTests
         // A plugin is compiled against it, and loads the copy of the host: the types of the contracts are the same types.
         CollectionAssert.Contains(PluginRootBuildFileGenerator.DefaultHostAssemblyNames.ToArray(), "CodeAlta.Artifacts.Format");
         CollectionAssert.Contains(PluginAssemblyLoader.DefaultHostSharedAssemblyNames.ToArray(), "CodeAlta.Artifacts.Format");
+        CollectionAssert.Contains(PluginAssemblyLoader.DefaultHostSharedAssemblyNames.ToArray(), "CodeAlta.Core");
     }
 
     private static PluginHostInfo HostInfo() => new()

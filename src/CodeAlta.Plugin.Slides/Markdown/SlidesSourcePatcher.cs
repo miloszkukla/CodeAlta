@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Slides.Markdown;
@@ -222,10 +223,10 @@ public static partial class SlidesSourcePatcher
         if (ast.SourceFiles.Keys.Any(k => string.Equals(k, targetRelativePath, StringComparison.OrdinalIgnoreCase)))
             throw new ArtifactOperationException("slides.includeExists", $"Target path `{targetRelativePath}` already exists in this deck.");
 
-        if (Directory.Exists(ast.ArtifactFolder))
+        if (ProfileDirectory.Exists(ast.ArtifactFolder))
         {
             var diskTarget = ArtifactPath.Combine(ast.ArtifactFolder, targetRelativePath);
-            if (File.Exists(diskTarget))
+            if (ProfileFile.Exists(diskTarget))
                 throw new ArtifactOperationException("slides.includeExists", $"Target path `{targetRelativePath}` already exists on disk; choose a new filename.");
         }
 

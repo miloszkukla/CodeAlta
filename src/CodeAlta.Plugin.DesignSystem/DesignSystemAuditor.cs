@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.DesignSystem;
 
@@ -203,7 +204,7 @@ public static partial class DesignSystemAuditor
         {
             foreach (var asset in assets.Assets)
             {
-                if (artifactFolder is not null && !File.Exists(Path.Combine(artifactFolder, asset.Path.Replace('/', Path.DirectorySeparatorChar))))
+                if (artifactFolder is not null && !ProfileFile.Exists(Path.Combine(artifactFolder, asset.Path.Replace('/', Path.DirectorySeparatorChar))))
                 {
                     diagnostics.Add(new("ds.asset.missing", "warning", $"Cataloged asset `{asset.Path}` is missing on disk; fallback stack will be used.", asset.Path));
                 }

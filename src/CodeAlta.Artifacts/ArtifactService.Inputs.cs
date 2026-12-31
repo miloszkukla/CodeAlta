@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Artifacts;
@@ -112,7 +113,7 @@ public sealed partial class ArtifactService
     public static string? ComputeMountedDigest(string consumerFolder, string mountPath)
     {
         var mountFull = ResolveMountDirectory(consumerFolder, mountPath);
-        if (!Directory.Exists(mountFull)) return null;
+        if (!ProfileDirectory.Exists(mountFull)) return null;
         var files = ReadMountedFiles(mountFull);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Span<byte> fileHash = stackalloc byte[SHA256.HashSizeInBytes];
@@ -257,10 +258,10 @@ public sealed partial class ArtifactService
         await ArtifactFolderChange.ApplyAsync(consumer, async (copy, token) =>
         {
             var mountDir = ResolveMountDirectory(copy, mountPath);
-            if (Directory.Exists(mountDir)) Directory.Delete(mountDir, recursive: true);
+            if (ProfileDirectory.Exists(mountDir)) ProfileDirectory.Delete(mountDir, recursive: true);
             var inputsRoot = Path.Combine(copy, ArtifactPath.InputsFolder);
-            if (Directory.Exists(inputsRoot) && !Directory.EnumerateFileSystemEntries(inputsRoot).Any())
-                Directory.Delete(inputsRoot);
+            if (ProfileDirectory.Exists(inputsRoot) && !ProfileDirectory.EnumerateFileSystemEntries(inputsRoot).Any())
+                ProfileDirectory.Delete(inputsRoot);
             WriteManifest(copy, updatedManifest);
             await consumerType.Contribution.Handler.OnInputsChangedAsync(new ArtifactTypeContext(copy, updatedManifest), token).ConfigureAwait(false);
             RefuseIfChangedSince(consumer, consumerSnapshot.Revision);
@@ -354,7 +355,7 @@ public sealed partial class ArtifactService
 
         var mountPath = $"{ArtifactPath.InputsFolder}/{mountKey}";
         var currentBinding = consumerManifest.Uses?.FirstOrDefault(b => string.Equals(b.Slot, slot.Slot, StringComparison.Ordinal) && string.Equals(b.EffectiveKey, mountKey, StringComparison.Ordinal));
-        var existingFiles = consumerFolder is not null && Directory.Exists(ResolveMountDirectory(consumerFolder, mountPath))
+        var existingFiles = consumerFolder is not null && ProfileDirectory.Exists(ResolveMountDirectory(consumerFolder, mountPath))
             ? ReadMountedFiles(ResolveMountDirectory(consumerFolder, mountPath))
             : new Dictionary<string, byte[]>(StringComparer.Ordinal);
 
@@ -544,13 +545,13 @@ public sealed partial class ArtifactService
         string consumerFolder, string mountPath, IReadOnlyList<ArtifactProjectedFile> files, CancellationToken cancellationToken)
     {
         var mountDir = ResolveMountDirectory(consumerFolder, mountPath);
-        if (Directory.Exists(mountDir)) Directory.Delete(mountDir, recursive: true);
-        Directory.CreateDirectory(mountDir);
+        if (ProfileDirectory.Exists(mountDir)) ProfileDirectory.Delete(mountDir, recursive: true);
+        ProfileDirectory.CreateDirectory(mountDir);
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var target = ArtifactPath.Combine(mountDir, file.RelativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(target)!);
             await SafeFile.WriteAllBytesAsync(target, file.Content, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -571,12 +572,12 @@ public sealed partial class ArtifactService
 
         void Walk(string directory, string prefix)
         {
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            foreach (var entry in ArtifactEntry.Directory(directory).Entries())
             {
                 if (entry.LinkTarget is not null) continue;
                 var rel = prefix + entry.Name;
-                if (entry is DirectoryInfo) Walk(entry.FullName, rel + "/");
-                else if (entry is FileInfo) result[rel] = File.ReadAllBytes(entry.FullName);
+                if (entry.IsDirectory) Walk(entry.FullName, rel + "/");
+                else result[rel] = ProfileFile.ReadAllBytes(entry.FullName);
             }
         }
     }
@@ -633,7 +634,7 @@ public sealed partial class ArtifactService
             if (binding.Lock?.Path is not { } mountPath || !ArtifactPath.IsSafe(mountPath.TrimEnd('/')) || !ArtifactPath.IsUnder(mountPath.TrimEnd('/'), ArtifactPath.InputsFolder))
                 continue;
             var mountDir = ResolveMountDirectory(folder, mountPath);
-            if (!Directory.Exists(mountDir))
+            if (!ProfileDirectory.Exists(mountDir))
             {
                 problems.Add(new("manifest.uses.missingMount",
                     $"Pinned input folder `{mountPath}` for slot `{binding.Slot}` is missing.",
@@ -686,7 +687,7 @@ public sealed partial class ArtifactService
             foreach (var (rel, content) in files)
             {
                 var dest = ArtifactPath.Combine(copy, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 await SafeFile.WriteAllBytesAsync(dest, content, token).ConfigureAwait(false);
             }
 

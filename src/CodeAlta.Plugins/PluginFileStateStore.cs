@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
@@ -67,8 +68,8 @@ internal sealed class PluginFileStateStore : IPluginStateStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!File.Exists(path)) return default;
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+            if (!ProfileFile.Exists(path)) return default;
+            await using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous);
             return await JsonSerializer.DeserializeAsync<T>(stream, _json, cancellationToken).ConfigureAwait(false);
         }
         catch (JsonException)
@@ -89,6 +90,14 @@ internal sealed class PluginFileStateStore : IPluginStateStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (ProfileDocuments.For(path) is { } documents)
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(value, _json);
+                cancellationToken.ThrowIfCancellationRequested();
+                documents.Commit([new(path, bytes, Json: true)]);
+                return;
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
@@ -118,7 +127,7 @@ internal sealed class PluginFileStateStore : IPluginStateStore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (File.Exists(path)) File.Delete(path);
+            if (ProfileFile.Exists(path)) ProfileFile.Delete(path);
         }
         finally
         {

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.DesignSystem;
 
@@ -113,7 +114,7 @@ public static partial class DesignSystemTokens
         };
 
         var resolverPath = ArtifactPath.Combine(artifactFolder, "tokens/theme.resolver.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(resolverPath)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(resolverPath)!);
         WriteCanonicalJson(resolverPath, doc);
     }
 
@@ -121,12 +122,12 @@ public static partial class DesignSystemTokens
     public static DesignSystemResolverFile LoadResolver(string artifactFolder, List<DesignSystemDiagnostic> diagnostics)
     {
         var resolverPath = ArtifactPath.Combine(artifactFolder, "tokens/theme.resolver.json");
-        var info = new FileInfo(resolverPath);
+        var info = ArtifactEntry.File(resolverPath);
         if (!info.Exists)
         {
             var modes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["light"] = [] };
             var darkPath = ArtifactPath.Combine(artifactFolder, "tokens/modes/dark.tokens.json");
-            if (File.Exists(darkPath))
+            if (ProfileFile.Exists(darkPath))
                 modes["dark"] = ["tokens/modes/dark.tokens.json"];
             return new DesignSystemResolverFile
             {
@@ -144,7 +145,7 @@ public static partial class DesignSystemTokens
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(resolverPath, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            using var doc = JsonDocument.Parse(ProfileFile.ReadAllText(resolverPath, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
@@ -350,10 +351,10 @@ public static partial class DesignSystemTokens
         var targetMode = string.IsNullOrWhiteSpace(mode) ? resolver.DefaultMode : mode.Trim();
         var relFile = ResolveTargetFileForMode(artifactFolder, resolver, targetMode);
         var fullPath = ArtifactPath.Combine(artifactFolder, relFile);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
 
-        var root = File.Exists(fullPath)
-            ? JsonNode.Parse(File.ReadAllText(fullPath, Encoding.UTF8)) as JsonObject ?? new JsonObject()
+        var root = ProfileFile.Exists(fullPath)
+            ? JsonNode.Parse(ProfileFile.ReadAllText(fullPath, Encoding.UTF8)) as JsonObject ?? new JsonObject()
             : new JsonObject();
 
         var segments = tokenPath.Split('.');
@@ -436,8 +437,8 @@ public static partial class DesignSystemTokens
         foreach (var rel in files)
         {
             var full = ArtifactPath.Combine(artifactFolder, rel);
-            if (!File.Exists(full)) continue;
-            if (JsonNode.Parse(File.ReadAllText(full, Encoding.UTF8)) is not JsonObject root) continue;
+            if (!ProfileFile.Exists(full)) continue;
+            if (JsonNode.Parse(ProfileFile.ReadAllText(full, Encoding.UTF8)) is not JsonObject root) continue;
             if (!RemoveNested(root, segments, 0)) continue;
             WriteCanonicalJson(full, root);
             changed.Add(rel);
@@ -467,8 +468,8 @@ public static partial class DesignSystemTokens
         foreach (var rel in files)
         {
             var full = ArtifactPath.Combine(artifactFolder, rel);
-            if (!File.Exists(full)) continue;
-            if (JsonNode.Parse(File.ReadAllText(full, Encoding.UTF8)) is not JsonObject root) continue;
+            if (!ProfileFile.Exists(full)) continue;
+            if (JsonNode.Parse(ProfileFile.ReadAllText(full, Encoding.UTF8)) is not JsonObject root) continue;
             var fileDirty = false;
 
             if (ExtractNested(root, oldPath.Split('.')) is { } moved)
@@ -511,10 +512,10 @@ public static partial class DesignSystemTokens
         }
 
         var full = ArtifactPath.Combine(artifactFolder, rel);
-        if (!File.Exists(full))
+        if (!ProfileFile.Exists(full))
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, "{}\n", new UTF8Encoding(false));
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
+            ProfileFile.WriteAllText(full, "{}\n", new UTF8Encoding(false));
         }
 
         return rel;
@@ -534,7 +535,7 @@ public static partial class DesignSystemTokens
         {
             var full = ArtifactPath.Combine(artifactFolder, rel);
             JsonObject? cloned = null;
-            if (File.Exists(full) && JsonNode.Parse(File.ReadAllText(full, Encoding.UTF8)) is JsonObject root)
+            if (ProfileFile.Exists(full) && JsonNode.Parse(ProfileFile.ReadAllText(full, Encoding.UTF8)) is JsonObject root)
             {
                 if (FindNested(root, segments) is JsonObject existing)
                     cloned = JsonNode.Parse(existing.ToJsonString()) as JsonObject;
@@ -556,7 +557,7 @@ public static partial class DesignSystemTokens
             if (!ArtifactPath.IsSafe(rel) || ArtifactPath.IsReserved(rel) || !ArtifactPath.IsUnder(rel, "tokens"))
                 throw new ArgumentException($"Unsafe token file path `{rel}`.");
             var full = ArtifactPath.Combine(artifactFolder, rel);
-            var root = File.Exists(full) && JsonNode.Parse(File.ReadAllText(full, Encoding.UTF8)) is JsonObject existingRoot
+            var root = ProfileFile.Exists(full) && JsonNode.Parse(ProfileFile.ReadAllText(full, Encoding.UTF8)) is JsonObject existingRoot
                 ? existingRoot
                 : new JsonObject();
             var dirty = false;
@@ -577,7 +578,7 @@ public static partial class DesignSystemTokens
 
             if (dirty)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(full)!);
                 WriteCanonicalJson(full, root);
                 changed.Add(rel);
             }
@@ -615,7 +616,7 @@ public static partial class DesignSystemTokens
         }
 
         var full = ArtifactPath.Combine(artifactFolder, relativePath);
-        if (!File.Exists(full))
+        if (!ProfileFile.Exists(full))
         {
             if (required) diagnostics.Add(new("ds.tokens.missingFile", "error", $"Token file `{relativePath}` was not found.", relativePath));
             return;
@@ -623,7 +624,7 @@ public static partial class DesignSystemTokens
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(full, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            using var doc = JsonDocument.Parse(ProfileFile.ReadAllText(full, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 diagnostics.Add(new("ds.tokens.invalidRoot", "error", $"Token file `{relativePath}` root must be a JSON object.", relativePath));
@@ -1106,7 +1107,7 @@ public static partial class DesignSystemTokens
     private static void WriteCanonicalJson(string fullPath, JsonObject root)
     {
         var text = root.ToJsonString(IndentedWriteOptions) + "\n";
-        File.WriteAllText(fullPath, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        ProfileFile.WriteAllText(fullPath, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
     [GeneratedRegex(@"^[a-z0-9][a-z0-9_-]{0,63}(\.[a-z0-9][a-z0-9_-]{0,63}){0,7}$")]

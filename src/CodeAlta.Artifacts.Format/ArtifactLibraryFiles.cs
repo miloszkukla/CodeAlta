@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Artifacts;
 
@@ -45,10 +46,10 @@ public static partial class ArtifactLibraryFiles
     public static bool IsCarried(string folder, string id)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        if (!IsId(id) || new DirectoryInfo(Path.Combine(folder, CarriedFolder)) is not { Exists: true, LinkTarget: null }) return false;
+        if (!IsId(id) || ArtifactEntry.Directory(Path.Combine(folder, CarriedFolder)) is not { Exists: true, LinkTarget: null }) return false;
         try
         {
-            return new DirectoryInfo(CarriedBy(folder, id)) is { Exists: true, LinkTarget: null } library && library.EnumerateFileSystemInfos().Any(static entry => !IsLeftOut(entry));
+            return ArtifactEntry.Directory(CarriedBy(folder, id)) is { Exists: true, LinkTarget: null } library && library.Entries().Any(static entry => !IsLeftOut(entry));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -74,22 +75,22 @@ public static partial class ArtifactLibraryFiles
     public static IReadOnlyDictionary<string, string>? Read(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        var root = new DirectoryInfo(folder);
+        var root = ArtifactEntry.Directory(folder);
         if (!root.Exists || root.LinkTarget is not null) return null;
         var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
         Walk(root, string.Empty);
         return files.Count == 0 ? null : files;
 
-        void Walk(DirectoryInfo directory, string prefix)
+        void Walk(ArtifactEntry directory, string prefix)
         {
-            foreach (var entry in directory.EnumerateFileSystemInfos())
+            foreach (var entry in directory.Entries())
             {
                 if (IsLeftOut(entry)) continue;
-                if (entry is DirectoryInfo inner) Walk(inner, prefix + entry.Name + "/");
+                if (entry is { IsDirectory: true } inner) Walk(inner, prefix + entry.Name + "/");
                 else
                 {
                     if (files.Count >= MaximumFiles) throw new InvalidDataException($"A library holds at most {MaximumFiles} files: '{folder}' is not read as one.");
-                    using var file = new FileStream(entry.FullName, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    using var file = ProfileFile.Open(entry.FullName, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                     files[prefix + entry.Name] = Convert.ToHexStringLower(SHA256.HashData(file));
                 }
             }
@@ -122,7 +123,7 @@ public static partial class ArtifactLibraryFiles
 
     // What is no file of a library: a link, and what a system or a tool leaves in a folder (a name that starts with a
     // dot, `Thumbs.db`, `desktop.ini`), which an artifact does not carry either.
-    private static bool IsLeftOut(FileSystemInfo entry)
+    private static bool IsLeftOut(ArtifactEntry entry)
         => entry.LinkTarget is not null || entry.Name.StartsWith('.') || entry.Name.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase)
             || entry.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase);
 
