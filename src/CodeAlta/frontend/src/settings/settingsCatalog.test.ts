@@ -50,6 +50,8 @@ test("the settings the window keeps are exactly those its bindings name", () => 
 
 test("what protects the user is read only for agents", () => {
   const protectedIds = ["permissions.default_mode", "permissions.created_sessions", "permissions.confirm_session_delete", "permissions.confirm_project_archive",
+    "sessions.prompt_suggestions", "sessions.prompt_suggestion_mode", "sessions.prompt_suggestion_model", "sessions.prompt_suggestion_effort",
+    "sessions.prompt_suggestion_models", "sessions.prompt_suggestion_excluded_models",
     "permissions.confirm_plugin_stop", "tools.disabled", "review.before_commit", "sandbox.all_sessions", "code_mode.mode", "mcp_host.server", "mcp_host.tailnet",
     "general.reconnect_remote_control", "general.deep_links", "storage.clear_scratchpad_on_startup", "storage.session_retention.enabled", "storage.session_retention.amount",
     "storage.session_retention.unit", "search.semantic", "search.model", "external_writing.attribution", "external_writing.instruction"];

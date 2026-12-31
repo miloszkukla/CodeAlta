@@ -157,6 +157,17 @@ internal static class DesktopSettingBindings
             value => PromptSuggestionSettings.ParseMode(value.GetString()) is { } mode ? Do(() => config.SaveGlobalPromptSuggestionMode(mode)) : "Unknown suggestion mode.");
         Add("sessions.prompt_suggestion_model", () => SettingValues.Of(config.LoadGlobalPromptSuggestionModel() ?? ""),
             value => PromptSuggestionSettings.GetModelError(value.GetString()) ?? Do(() => config.SaveGlobalPromptSuggestionModel(value.GetString())));
+        Add("sessions.prompt_suggestion_effort", () => SettingValues.Of(config.LoadGlobalPromptSuggestionSettings().EffortName is { Length: > 0 } effort ? effort : "default"),
+            value => Do(() => config.SaveGlobalPromptSuggestionSettings(null, null, null, value.GetString() == "default" ? "" : value.GetString(), null, null, null)));
+        Add("sessions.prompt_suggestion_models", () => SettingValues.Write(writer =>
+        {
+            writer.WriteStartObject();
+            foreach (var (provider, model) in config.LoadGlobalPromptSuggestionSettings().Models) writer.WriteString(provider, model);
+            writer.WriteEndObject();
+        }), null);
+        Add("sessions.prompt_suggestion_excluded_models", () => SettingValues.Of(config.LoadGlobalPromptSuggestionSettings().ExcludedModels),
+            value => Do(() => config.SaveGlobalPromptSuggestionSettings(null, null, null, null, null, null,
+                [.. value.EnumerateArray().Select(static item => item.GetString()!)])));
         Bool("sessions.claude_code_conversations", config.LoadGlobalClaudeCodeConversations, config.SaveGlobalClaudeCodeConversations);
         Bool("review.before_commit", config.LoadGlobalReviewBeforeCommit, config.SaveGlobalReviewBeforeCommit);
         Bool("commits.co_author", config.LoadGlobalCommitCoAuthor, config.SaveGlobalCommitCoAuthor);

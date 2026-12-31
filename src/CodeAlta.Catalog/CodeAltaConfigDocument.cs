@@ -303,6 +303,30 @@ public sealed class CodeAltaSessionSettingsDocument
     [JsonPropertyName("prompt_suggestion_model")]
     public string? PromptSuggestionModel { get; set; }
 
+    /// <summary>Gets or sets the reasoning effort for separate requests, or null for the provider default.</summary>
+    [JsonPropertyName("prompt_suggestion_effort")]
+    public string? PromptSuggestionEffort { get; set; }
+
+    /// <summary>Gets or sets the fraction of eligible replies that request a separate suggestion, from zero to one.</summary>
+    [JsonPropertyName("prompt_suggestion_sample_rate")]
+    public double? PromptSuggestionSampleRate { get; set; }
+
+    /// <summary>Gets or sets the sampling rate on an external turn imported when the session opens.</summary>
+    [JsonPropertyName("prompt_suggestion_catch_up_sample_rate")]
+    public double? PromptSuggestionCatchUpSampleRate { get; set; }
+
+    /// <summary>Gets or sets the prediction instructions version.</summary>
+    [JsonPropertyName("prompt_suggestion_prompt_version")]
+    public int? PromptSuggestionPromptVersion { get; set; }
+
+    /// <summary>Gets or sets the suggestion model for each provider that overrides the global choice.</summary>
+    [JsonPropertyName("prompt_suggestion_models")]
+    public Dictionary<string, string>? PromptSuggestionModels { get; set; }
+
+    /// <summary>Gets or sets the model IDs excluded from separate requests.</summary>
+    [JsonPropertyName("prompt_suggestion_excluded_models")]
+    public List<string>? PromptSuggestionExcludedModels { get; set; }
+
     /// <summary>
     /// Gets or sets whether the window lists the Claude Code conversations started in VS Code or a terminal that no
     /// session continues, to import them; true when absent.

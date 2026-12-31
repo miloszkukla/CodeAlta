@@ -32,8 +32,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             group,
             "A setting has an id: the key path of a setting of `config.toml` (`sessions.title` is `[sessions] title`), else named after its page of Settings (`general.keep_awake`, `appearance.theme`); a plugin's are `plugins.<id>.<key>`.",
             "`alta settings open <id>` shows a setting to the user: Settings opens on its page and the setting glows. Prefer it to describing where a setting is.",
-            "The settings are the user's. Change one only when the user asks for it. Agents read every setting but change only those listed with `agents: readWrite`: what protects the user (permissions, review before commit, sandbox, tools, Code Mode, the MCP server, deletions) is changed by the user alone, in the window. A list of items (providers, MCP servers, prompts, skills, plugins, spaces, windows) is changed with its own commands, named by `managedBy`.",
-            "Examples: `alta settings list title`; `alta settings get sessions.title`; `alta settings open appearance.theme`; `alta settings set sessions.prompt_suggestions off`.");
+            "The settings are the user's. Change one only when the user asks for it. Agents read every setting but change only those listed with `agents: readWrite`: what protects the user (permissions, prompt suggestions, review before commit, sandbox, tools, Code Mode, the MCP server, deletions) is changed by the user alone, in the window. A list of items (providers, MCP servers, prompts, skills, plugins, spaces, windows) is changed with its own commands, named by `managedBy`.",
+            "Examples: `alta settings list title`; `alta settings get sessions.title`; `alta settings open appearance.theme`; `alta settings set sessions.title first_prompt`.");
         return group;
     }
 

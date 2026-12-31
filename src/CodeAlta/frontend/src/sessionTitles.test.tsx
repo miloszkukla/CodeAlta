@@ -47,7 +47,8 @@ test("the card of the Claude Code conversations is named and explained in every 
 });
 
 test("the card of the prompt suggestions is named and explained in every language", () => {
-  for (const key of ["Prompt suggestions", "Suggest the next prompt", "After a turn, the model suggests what you may write next, in the empty prompt: Tab or → takes it.",
+  for (const key of ["Prompt suggestions", "Suggest the next prompt", "After a reply, a suggestion can appear in the empty prompt. Press Tab, → or Enter to edit it without sending.",
+    "Tab, → or Enter takes the suggestion", "Reasoning effort", "Provider overrides", "Excluded models",
     "Suggestion mode", "With the reply", "Separate request", "A separate request sends recent messages to the same provider after the reply and may incur extra charges.",
     "Suggestion model", "Session model", "Enter a model ID from the same provider or leave blank to use the session model."] as const) {
     assert.ok(key in messages, key);

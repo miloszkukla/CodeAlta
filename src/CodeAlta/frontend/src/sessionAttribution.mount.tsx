@@ -13,7 +13,8 @@ const defaultExternalWritingInstruction = "When you write in an external system 
 // What the host holds; an empty text is the one of CodeAlta.
 const held = { coAuthor: true, coAuthorTrailer: defaultCoAuthorTrailer, externalWriting: true, externalWritingInstruction: defaultExternalWritingInstruction };
 const state = { saved: [] as GlobalConfigSaveAttributionSettingsRequest[] };
-const suggestions = { status: "ok", enabled: true, mode: "inline", model: null as string | null, message: null };
+const suggestions = { status: "ok", enabled: true, mode: "inline", model: null as string | null, message: null,
+  effort: "", models: [] as { providerKey: string; model: string }[], excludedModels: [] as string[] };
 const suggestionChanges: GlobalConfigSavePromptSuggestionSettingsRequest[] = [];
 const reply = (status = "ok", message: string | null = null): GlobalConfigAttributionSettingsResponse =>
   ({ status, ...held, defaultCoAuthorTrailer, defaultExternalWritingInstruction, message });
@@ -28,6 +29,12 @@ const api = {
     if (request.enabled != null) suggestions.enabled = request.enabled;
     if (request.mode != null) suggestions.mode = request.mode;
     if (request.model != null) suggestions.model = request.model || null;
+    if (request.effort != null) suggestions.effort = request.effort;
+    if (request.excludedModels != null) suggestions.excludedModels = [...request.excludedModels];
+    if (request.providerKey && request.providerModel != null) {
+      suggestions.models = suggestions.models.filter(({ providerKey }) => providerKey !== request.providerKey);
+      if (request.providerModel) suggestions.models.push({ providerKey: request.providerKey, model: request.providerModel });
+    }
     return { ...suggestions };
   },
   attributionSettings: async () => reply(),

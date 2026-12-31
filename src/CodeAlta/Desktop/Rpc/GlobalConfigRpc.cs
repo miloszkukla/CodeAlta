@@ -343,7 +343,8 @@ internal sealed partial class GlobalConfigService
                 var mode = Catalog.PromptSuggestionSettings.ParseMode(request.Mode);
                 if (request.Mode is not null && mode is null)
                     return GlobalConfigPromptSuggestionSettingsResponse.Of("invalid", _store.LoadGlobalPromptSuggestionSettings());
-                _store.SaveGlobalPromptSuggestionSettings(request.Enabled, mode, request.Model);
+                _store.SaveGlobalPromptSuggestionSettings(request.Enabled, mode, request.Model, request.Effort,
+                    request.ProviderKey, request.ProviderModel, request.ExcludedModels);
             }
             catch (ArgumentException exception)
             {
@@ -1455,7 +1456,15 @@ internal sealed record GlobalConfigAttributionSettingsResponse(string Status, bo
 /// <param name="Enabled">Whether the model suggests the next prompt at the end of a turn.</param>
 /// <param name="Mode">How to generate a suggestion, <c>inline</c> or <c>separate</c>.</param>
 /// <param name="Model">The model ID for a separate request, empty to use the session model.</param>
-internal sealed record GlobalConfigSavePromptSuggestionSettingsRequest(string? ExpectedEpoch, bool? Enabled, string? Mode = null, string? Model = null);
+/// <param name="Effort">The reasoning effort, empty for the provider default.</param>
+/// <param name="ProviderKey">The key of a provider to override.</param>
+/// <param name="ProviderModel">The model for that provider, empty to clear its override.</param>
+/// <param name="ExcludedModels">Model IDs to skip, empty to clear the list.</param>
+internal sealed record GlobalConfigSavePromptSuggestionSettingsRequest(string? ExpectedEpoch, bool? Enabled, string? Mode = null,
+    string? Model = null, string? Effort = null, string? ProviderKey = null, string? ProviderModel = null, IReadOnlyList<string>? ExcludedModels = null);
+
+/// <summary>One provider-specific model for separate suggestions.</summary>
+internal sealed record GlobalConfigPromptSuggestionModel(string ProviderKey, string Model);
 
 /// <param name="Status"><c>ok</c>, <c>unavailable</c>, <c>stale_epoch</c>, <c>invalid</c> or <c>write_failed</c>.</param>
 /// <param name="Enabled">Whether the model suggests the next prompt at the end of a turn.</param>
@@ -1463,11 +1472,25 @@ internal sealed record GlobalConfigSavePromptSuggestionSettingsRequest(string? E
 /// <param name="Model">The model ID for a separate request, null to use the session model.</param>
 internal sealed record GlobalConfigPromptSuggestionSettingsResponse(string Status, bool Enabled, string Mode = "inline", string? Model = null)
 {
+    /// <summary>Gets the effort for a separate request, empty for the provider default.</summary>
+    public string Effort { get; init; } = "";
+
+    /// <summary>Gets provider-specific model overrides.</summary>
+    public IReadOnlyList<GlobalConfigPromptSuggestionModel> Models { get; init; } = [];
+
+    /// <summary>Gets the model IDs excluded from separate requests.</summary>
+    public IReadOnlyList<string> ExcludedModels { get; init; } = [];
+
     /// <summary>Gets why the choices were refused, for <c>invalid</c>.</summary>
     public string? Message { get; init; }
 
     internal static GlobalConfigPromptSuggestionSettingsResponse Of(string status, PromptSuggestionSettings settings)
-        => new(status, settings.Enabled, PromptSuggestionSettings.NameOf(settings.Mode), settings.Model);
+        => new(status, settings.Enabled, PromptSuggestionSettings.NameOf(settings.Mode), settings.Model)
+        {
+            Effort = settings.EffortName,
+            Models = settings.Models.IsEmpty ? [] : [.. settings.Models.Select(static pair => new GlobalConfigPromptSuggestionModel(pair.Key, pair.Value))],
+            ExcludedModels = settings.ExcludedModels.IsEmpty ? Array.Empty<string>() : settings.ExcludedModels,
+        };
 }
 
 /// <param name="ExpectedEpoch">The host epoch the page was loaded with.</param>

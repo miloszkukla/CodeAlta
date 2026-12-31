@@ -1,6 +1,7 @@
 import { Card, HTMLSelect, InputGroup, Switch } from "@blueprintjs/core";
 import { globalConfig, type GlobalConfigSavePromptSuggestionSettingsRequest } from "#neoastra";
 import { AttributionFields, type AttributionChange } from "./AttributionFields";
+import { SeparateSuggestionFields } from "./SeparateSuggestionFields";
 import { SettingsField as Field } from "./SettingsField";
 import { SettingsFileLocations } from "./SettingsFileLocation";
 import { useSettingsFiles, type SettingsFilesApi } from "./settingsFiles";
@@ -50,8 +51,9 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
   const files = useSettingsFiles({ page: "config", epoch, projectId: null, revision: listing, onOpened: onOpenFile, setNotice, api: filesApi });
   const choice = sessionTitleChoice(listing?.mode);
   const suggestions = listing?.promptSuggestions;
-  const saveSuggestion = (change: Partial<Pick<GlobalConfigSavePromptSuggestionSettingsRequest, "enabled" | "mode" | "model">>) =>
-    void mutate(() => api.savePromptSuggestionSettings({ expectedEpoch: epoch, enabled: null, mode: null, model: null, ...change },
+  const saveSuggestion = (change: Partial<Omit<GlobalConfigSavePromptSuggestionSettingsRequest, "expectedEpoch">>) =>
+    mutate(() => api.savePromptSuggestionSettings({ expectedEpoch: epoch, enabled: null, mode: null, model: null,
+      effort: null, providerKey: null, providerModel: null, excludedModels: null, ...change },
       { timeoutMilliseconds: 30_000 }), "Saved.");
   // Saves one attribution choice; the others stay as the file has them.
   const saveAttribution = (change: AttributionChange) =>
@@ -81,7 +83,7 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
       {suggestions && <Card className="appearance-settings" aria-labelledby="settings-session-suggestions-title">
         <h2 id="settings-session-suggestions-title">{t("Prompt suggestions")}</h2>
         <Field setting="sessions.prompt_suggestions" label={t("Suggest the next prompt")} htmlFor="settings-prompt-suggestions"
-          notice={<p className="settings-field-help">{t("After a turn, the model suggests what you may write next, in the empty prompt: Tab or → takes it.")}</p>}>
+          notice={<p className="settings-field-help">{t("After a reply, a suggestion can appear in the empty prompt. Press Tab, → or Enter to edit it without sending.")}</p>}>
           <Switch id="settings-prompt-suggestions" className="settings-checkbox" checked={suggestions.enabled} disabled={busy}
             onChange={event => saveSuggestion({ enabled: event.currentTarget.checked })} />
         </Field>
@@ -110,6 +112,8 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
               event.currentTarget.blur();
             }} />
         </Field>}
+        {suggestions.mode === "separate" && suggestions.models && <SeparateSuggestionFields suggestions={suggestions}
+          disabled={busy || !suggestions.enabled} save={saveSuggestion} />}
       </Card>}
       {listing && listing.beforeCommit !== null && <Card className="appearance-settings" aria-labelledby="settings-session-review-title">
         <h2 id="settings-session-review-title">{t("Reviews")}</h2>

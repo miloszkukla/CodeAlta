@@ -1330,6 +1330,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(GlobalConfigSaveAttributionSettingsRequest))]
 [JsonSerializable(typeof(GlobalConfigAttributionSettingsResponse))]
 [JsonSerializable(typeof(GlobalConfigSavePromptSuggestionSettingsRequest))]
+[JsonSerializable(typeof(GlobalConfigPromptSuggestionModel))]
 [JsonSerializable(typeof(GlobalConfigPromptSuggestionSettingsResponse))]
 [JsonSerializable(typeof(GlobalConfigSaveClaudeCodeConversationSettingsRequest))]
 [JsonSerializable(typeof(GlobalConfigClaudeCodeConversationSettingsResponse))]

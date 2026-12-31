@@ -136,6 +136,20 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public async Task PromptSuggestions_AgentCannotEnableOrResetEvenIfSeparateModeIsAlreadySaved()
+    {
+        using var fixture = Fixture.Create("[sessions]\nprompt_suggestions = false\nprompt_suggestion_mode = 'separate'\n");
+        const string id = "sessions.prompt_suggestions";
+        var before = File.ReadAllText(fixture.ConfigPath);
+        Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync(id, Value("true"), null, Agent, CancellationToken.None)).Status);
+        Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync(id, null, null, Agent, CancellationToken.None)).Status);
+        Assert.AreEqual(before, File.ReadAllText(fixture.ConfigPath));
+        Assert.IsFalse((await fixture.Settings.GetAsync(id, null, CancellationToken.None)).Value!.Value.GetBoolean());
+        var reset = await fixture.Settings.SetAsync(id, null, null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.IsTrue(reset.Value!.Value.GetBoolean());
+    }
+
+    [TestMethod]
     public async Task PromptSuggestionGeneration_OnlyTheUserCanChooseASeparateRequestOrModel()
     {
         using var fixture = Fixture.Create();
@@ -143,6 +157,7 @@ public sealed class DesktopSettingsTests
         {
             ("sessions.prompt_suggestion_mode", "\"separate\"", "inline"),
             ("sessions.prompt_suggestion_model", "\"fast-model\"", ""),
+            ("sessions.prompt_suggestion_effort", "\"low\"", "default"),
         })
         {
             var refused = await fixture.Settings.SetAsync(id, Value(value), null, Agent, CancellationToken.None);
@@ -153,6 +168,14 @@ public sealed class DesktopSettingsTests
             var reset = await fixture.Settings.SetAsync(id, null, null, AltaSettingOrigin.Window, CancellationToken.None);
             Assert.AreEqual(original, reset.Value!.Value.GetString(), id);
         }
+
+        const string exclusions = "sessions.prompt_suggestion_excluded_models";
+        var values = Value("[\"large\"]");
+        Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync(exclusions, values, null, Agent, CancellationToken.None)).Status);
+        var saved = await fixture.Settings.SetAsync(exclusions, values, null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual("large", saved.Value!.Value[0].GetString());
+        var cleared = await fixture.Settings.SetAsync(exclusions, null, null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(0, cleared.Value!.Value.GetArrayLength());
     }
 
     [TestMethod]

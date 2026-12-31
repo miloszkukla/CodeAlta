@@ -90,6 +90,73 @@ public sealed class CodeAltaConfigOverlayTests
     }
 
     [TestMethod]
+    public void PromptSuggestions_UseTheProviderOverrideThenTheGlobalModelAndKeepIndependentChoices()
+    {
+        using var fixture = new Fixture("""
+            [sessions]
+            prompt_suggestions = false
+            prompt_suggestion_mode = "separate"
+            prompt_suggestion_model = "fallback"
+            prompt_suggestion_effort = "low"
+            prompt_suggestion_sample_rate = 0.25
+            prompt_suggestion_catch_up_sample_rate = 0.05
+            prompt_suggestion_prompt_version = 2
+            prompt_suggestion_excluded_models = ["large", " LARGE ", "slow"]
+
+            [sessions.prompt_suggestion_models]
+            codex = "fast"
+            local = "small"
+            """, strict: true);
+        var store = fixture.Store;
+        Assert.IsTrue(store.ValidateEffectiveGlobalConfig().IsValid);
+        var first = store.LoadGlobalPromptSuggestionSettings();
+        Assert.IsFalse(first.Enabled);
+        Assert.AreEqual(PromptSuggestionMode.Separate, first.Mode);
+        Assert.AreEqual(CodeAlta.Agent.AgentReasoningEffort.Low, first.Effort);
+        Assert.AreEqual(0.25, first.SampleRate);
+        Assert.AreEqual("fast", first.ModelFor("Codex"));
+        Assert.AreEqual("fallback", first.ModelFor("other"));
+        Assert.IsTrue(first.IsExcluded("LARGE"));
+        Assert.IsFalse(first.IsExcluded("small"));
+        Assert.AreEqual(2, first.ExcludedModels.Length);
+        Assert.AreEqual(first, store.LoadGlobalPromptSuggestionSettings(), "Reading a new snapshot preserves value equality.");
+
+        store.SaveGlobalPromptSuggestionSettings(null, null, null, null, "CODEX", "tiny", null);
+        var second = store.LoadGlobalPromptSuggestionSettings();
+        Assert.AreNotEqual(first, second, "Changing an override invalidates in-flight predictions.");
+        Assert.AreEqual("tiny", second.ModelFor("codex"));
+        Assert.AreEqual("small", second.ModelFor("local"));
+        Assert.IsFalse(second.Enabled);
+        Assert.AreEqual(0.25, second.SampleRate);
+        store.SaveGlobalPromptSuggestionSettings(null, null, "", "", "codex", "", []);
+        var cleared = store.LoadGlobalPromptSuggestionSettings();
+        Assert.IsFalse(cleared.Enabled);
+        Assert.IsNull(cleared.ModelFor("codex"));
+        Assert.AreEqual("small", cleared.ModelFor("local"));
+        Assert.IsNull(cleared.Effort);
+        Assert.IsTrue(cleared.ExcludedModels.IsEmpty);
+        Assert.AreEqual(0.25, cleared.SampleRate);
+        Assert.AreEqual(0.05, cleared.CatchUpSampleRate);
+        Assert.AreEqual(2, cleared.PromptVersion);
+    }
+
+    [TestMethod]
+    [DataRow("prompt_suggestion_effort = 'unknown'")]
+    [DataRow("prompt_suggestion_effort = 'persistent'")]
+    [DataRow("prompt_suggestion_models = { codex = '' }")]
+    [DataRow("prompt_suggestion_excluded_models = [' ']")]
+    [DataRow("prompt_suggestion_sample_rate = -0.1")]
+    [DataRow("prompt_suggestion_sample_rate = 1.1")]
+    [DataRow("prompt_suggestion_catch_up_sample_rate = -1.0")]
+    [DataRow("prompt_suggestion_prompt_version = 0")]
+    public void PromptSuggestions_InvalidPredictionChoicesStayInlineAndRespectTheMasterSwitch(string setting)
+    {
+        using var fixture = new Fixture($"[sessions]\nprompt_suggestions = false\nprompt_suggestion_mode = 'separate'\n{setting}\n");
+        Assert.IsFalse(fixture.Store.ValidateEffectiveGlobalConfig().IsValid);
+        Assert.AreEqual(PromptSuggestionSettings.Default with { Enabled = false }, fixture.Store.LoadGlobalPromptSuggestionSettings());
+    }
+
+    [TestMethod]
     public void AModeOverlay_DoesNotEnableSuggestionsOrLeakIntoASave()
     {
         using var fixture = new Fixture("[sessions]\nprompt_suggestions = false\n", strict: true,
@@ -123,6 +190,8 @@ public sealed class CodeAltaConfigOverlayTests
         File.WriteAllText(store.ConfigPath, "[sessions]\nprompt_suggestion_mode = 'separate'\nprompt_suggestion_model = \"two\\nlines\"\n");
         Assert.IsFalse(store.ValidateEffectiveGlobalConfig().IsValid);
         Assert.AreEqual(PromptSuggestionSettings.Default, store.LoadGlobalPromptSuggestionSettings());
+        store.SaveGlobalPromptSuggestions(false);
+        Assert.IsFalse(store.LoadGlobalPromptSuggestions(), "A malformed model ID must not prevent switching suggestions off.");
     }
 
     [TestMethod]

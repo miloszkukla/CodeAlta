@@ -80,15 +80,15 @@ public sealed class AltaSettingsCommandsTests
     public async Task Set_ChangesWhatAgentsMayChange_AndSaysWhoChangedIt()
     {
         using var fixture = Fixture.Create();
-        var changed = Records(await fixture.OkAsync(Agent, "settings", "set", "sessions.prompt_suggestions", "off")).Single(static line => Type(line) == "alta.settings.changed");
+        var changed = Records(await fixture.OkAsync(Agent, "settings", "set", "commits.co_author", "off")).Single(static line => Type(line) == "alta.settings.changed");
         Assert.IsFalse(changed.GetProperty("value").GetBoolean());
         Assert.IsTrue(changed.GetProperty("previous").GetBoolean());
-        Assert.AreEqual("next prompt", changed.GetProperty("applies").GetString());
-        Assert.AreEqual("alta settings set sessions.prompt_suggestions true", changed.GetProperty("undo").GetString());
+        Assert.AreEqual("alta settings set commits.co_author true", changed.GetProperty("undo").GetString());
         var origin = fixture.Settings.Origins.Single();
         Assert.AreEqual((AltaSettingOrigins.Agent, "session-1"), (origin.Kind, origin.SessionId));
 
-        await fixture.OkAsync(Agent, "settings", "set", "sessions.title", "first_prompt");
+        var title = Records(await fixture.OkAsync(Agent, "settings", "set", "sessions.title", "first_prompt")).Single(static line => Type(line) == "alta.settings.changed");
+        Assert.AreEqual("next prompt", title.GetProperty("applies").GetString());
         Assert.AreEqual("first_prompt", fixture.Settings.Values["sessions.title"].GetString());
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingValue", Agent, "settings", "set", "appearance.code_font", "--stdin");
         var font = await fixture.Dispatcher.InvokeAsync(["settings", "set", "appearance.code_font", "--stdin"], stdin: "[\"Cascadia Code\"]", caller: Agent);
@@ -103,6 +103,8 @@ public sealed class AltaSettingsCommandsTests
         var refused = await fixture.FailsAsync(AltaExitCodes.PolicyDenied, "settings.readOnly", Agent, "settings", "set", "permissions.default_mode", "default");
         StringAssert.Contains(refused.GetProperty("message").GetString(), "alta settings open permissions.default_mode");
         Assert.IsFalse(fixture.Settings.Values.ContainsKey("permissions.default_mode"), "nothing changed");
+        await fixture.FailsAsync(AltaExitCodes.PolicyDenied, "settings.readOnly", Agent, "settings", "set", "sessions.prompt_suggestions", "on");
+        await fixture.FailsAsync(AltaExitCodes.PolicyDenied, "settings.readOnly", Agent, "settings", "reset", "sessions.prompt_suggestions");
         await fixture.FailsAsync(AltaExitCodes.Unsupported, "settings.managedByCommand", Agent, "settings", "set", "mcp.servers", "x");
         await fixture.FailsAsync(AltaExitCodes.Unsupported, "settings.complex", Agent, "settings", "set", "models.tiers", "x");
         await fixture.FailsAsync(AltaExitCodes.Unsupported, "settings.pageOnly", Agent, "settings", "set", "speech.model", "x");
@@ -189,7 +191,8 @@ public sealed class AltaSettingsCommandsTests
             Setting("appearance.theme", "Theme", "appearance", "Personalization › Appearance", AltaSettingKinds.Choice, AltaSettingAccess.ReadWrite, "\"dark\"", "dark", "light", "system") with { Owner = "window" },
             Setting("appearance.code_font", "Code font", "appearance", "Personalization › Appearance", AltaSettingKinds.List, AltaSettingAccess.ReadWrite, "[]") with { Owner = "window" },
             Setting("sessions.title", "Title of a session you did not name", "sessions", "Agent & models › Sessions", AltaSettingKinds.Choice, AltaSettingAccess.ReadWrite, "\"model\"", "first_prompt", "last_message", "model") with { Applies = "nextPrompt" },
-            Setting("sessions.prompt_suggestions", "Suggest the next prompt", "sessions", "Agent & models › Sessions", AltaSettingKinds.Boolean, AltaSettingAccess.ReadWrite, "true") with { Applies = "nextPrompt" },
+            Setting("sessions.prompt_suggestions", "Suggest the next prompt", "sessions", "Agent & models › Sessions", AltaSettingKinds.Boolean, AltaSettingAccess.Read, "true") with { Applies = "nextPrompt" },
+            Setting("commits.co_author", "Add CodeAlta as co-author", "sessions", "Agent & models › Sessions", AltaSettingKinds.Boolean, AltaSettingAccess.ReadWrite, "true"),
             Setting("permissions.default_mode", "Default mode", "permissions", "Agent & models › Permissions", AltaSettingKinds.Choice, AltaSettingAccess.Read, "\"bypassPermissions\"", "bypassPermissions", "default"),
             Setting("speech.model", "Model", "speech", "Personalization › Speech", AltaSettingKinds.Choice, AltaSettingAccess.ReadWrite, "\"parakeet\"") with { Writable = false },
             Setting("models.tiers", "Model tiers", "models", "Agent & models › Models", AltaSettingKinds.Complex, AltaSettingAccess.Read, null),

@@ -1240,6 +1240,33 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task PromptSuggestions_EditProviderModelsEffortAndExclusionsWithoutEnablingRequests()
+    {
+        await using var fixture = new Fixture();
+        var service = fixture.Service;
+        var saved = service.SavePromptSuggestionSettings(new(Epoch, false, "separate", "fallback", Effort: "low",
+            ProviderKey: "codex", ProviderModel: "fast", ExcludedModels: ["slow", "large"]));
+        Assert.AreEqual("ok", saved.Status, saved.Message);
+        Assert.IsFalse(saved.Enabled);
+        Assert.AreEqual("low", saved.Effort);
+        Assert.AreEqual(new GlobalConfigPromptSuggestionModel("codex", "fast"), saved.Models.Single());
+        CollectionAssert.AreEqual(new[] { "large", "slow" }, saved.ExcludedModels.ToArray());
+
+        Assert.AreEqual("invalid", service.SavePromptSuggestionSettings(new(Epoch, true, Effort: "bogus")).Status);
+        Assert.AreEqual("invalid", service.SavePromptSuggestionSettings(new(Epoch, true, ProviderKey: "codex")).Status);
+        Assert.AreEqual("invalid", service.SavePromptSuggestionSettings(new(Epoch, true, ProviderKey: "bad.key", ProviderModel: "fast")).Status);
+        Assert.AreEqual("invalid", service.SavePromptSuggestionSettings(new(Epoch, true, ExcludedModels: [""])).Status);
+        var kept = service.PromptSuggestionSettings(new(Epoch));
+        Assert.IsFalse(kept.Enabled);
+        Assert.AreEqual("low", kept.Effort);
+        Assert.AreEqual(saved.Models.Single(), kept.Models.Single());
+        CollectionAssert.AreEqual(saved.ExcludedModels.ToArray(), kept.ExcludedModels.ToArray());
+
+        var cleared = service.SavePromptSuggestionSettings(new(Epoch, null, Effort: "", ProviderKey: "codex", ProviderModel: "", ExcludedModels: []));
+        Assert.AreEqual(new GlobalConfigPromptSuggestionSettingsResponse("ok", false, "separate", "fallback"), cleared);
+    }
+
+    [TestMethod]
     public async Task PromptSuggestions_ChangeTheModeAndModelIndependently_AndRejectInvalidChanges()
     {
         await using var fixture = new Fixture();

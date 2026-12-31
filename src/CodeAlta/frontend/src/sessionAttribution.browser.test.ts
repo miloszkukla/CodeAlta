@@ -79,6 +79,36 @@ test("separate suggestions show a cost warning and remember their model across c
   }, options);
 });
 
+test("separate suggestions have independent effort, provider overrides and exclusions", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const mode = "document.querySelector('#settings-prompt-suggestion-mode')";
+    const effort = "document.querySelector('#settings-prompt-suggestion-effort')";
+    const remove = "button[aria-label='Remove codex']";
+    await page.until(`${mode}?.value === 'inline'`, "inline mode");
+    assert.equal(await page.evaluate("document.body.textContent.includes('Tab, → or Enter to edit it without sending')"), true);
+    await page.evaluate(`${mode}.value = 'separate'; ${mode}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.until(`${effort}?.value === '' && !${effort}.disabled`, "provider default effort");
+    await page.evaluate(`${effort}.value = 'low'; ${effort}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.until(`${effort}.value === 'low' && !${effort}.disabled`, "effort saved");
+    await page.click("#settings-prompt-suggestion-provider");
+    await page.type("codex");
+    await page.click("#settings-prompt-suggestion-provider-model");
+    await page.type("fast");
+    await page.click(".suggestion-provider button");
+    await page.until(`!!document.querySelector("${remove}") && !${effort}.disabled`, "provider override saved");
+    await page.click("#settings-prompt-suggestion-excluded-models");
+    await page.type("large");
+    await page.key("Enter", 13);
+    await page.until(`attributionFixture.suggestionChanges.at(-1)?.excludedModels?.[0] === 'large' && !${effort}.disabled`, "excluded model saved");
+    await page.click(remove);
+    await page.until(`!document.querySelector("${remove}") && !${effort}.disabled`, "override removed");
+    assert.deepEqual(await page.evaluate("attributionFixture.suggestionChanges.map(({ effort, providerKey, providerModel, excludedModels }) => [effort, providerKey, providerModel, excludedModels])"), [
+      [null, null, null, null], ["low", null, null, null], [null, "codex", "fast", null], [null, null, null, ["large"]], [null, "codex", "", null],
+    ]);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("a space inherits, customizes a copy with the same confirmations, and can go back to global", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     const source = "document.querySelector('#space-work-attribution')";

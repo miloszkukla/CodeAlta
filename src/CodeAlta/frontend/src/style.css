@@ -1093,6 +1093,8 @@ dialog.mcp-app-window[open] > .app-window > .app-window-body > .mcp-app-frame { 
 .settings-field > .notice { grid-column: 1 / -1; margin: 0; color: var(--muted); line-height: 1.5; }
 /* What a preference carries below its control, over the whole width of the row. */
 .settings-field > .settings-field-wide { grid-column: 1 / -1; min-width: 0; }
+.suggestion-provider { display: flex; flex-wrap: wrap; gap: 6px; }
+.suggestion-provider .bp6-input-group { flex: 1 1 120px; min-width: 0; }
 /* A text in Markdown, such as the instruction about what agents write elsewhere: an editor as wide as the card. */
 .attribution-instruction > .settings-field-label { grid-column: 1 / -1; }
 .attribution-markdown { display: grid; gap: 8px; }

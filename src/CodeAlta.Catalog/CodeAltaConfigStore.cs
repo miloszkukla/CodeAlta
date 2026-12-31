@@ -2071,22 +2071,16 @@ public sealed partial class CodeAltaConfigStore
     }
 
     /// <summary>Reads the prompt suggestion choices from one version of the user's configuration file.</summary>
-    /// <returns>The choices, defaulting to inline suggestions when the file is absent or unreadable.</returns>
+    /// <returns>The choices, inline by default. An unreadable file disables suggestions until it is fixed.</returns>
     public PromptSuggestionSettings LoadGlobalPromptSuggestionSettings()
     {
         try
         {
-            var sessions = ReadSharedGlobalDocument().Sessions;
-            var enabled = sessions?.PromptSuggestions != false;
-            // Do not make an extra request with an unintended model if a hand-written override is invalid.
-            if (PromptSuggestionSettings.GetModelError(sessions?.PromptSuggestionModel) is not null)
-                return PromptSuggestionSettings.Default with { Enabled = enabled };
-            var mode = PromptSuggestionSettings.ParseMode(sessions?.PromptSuggestionMode) ?? PromptSuggestionMode.Inline;
-            return new(enabled, mode, sessions?.PromptSuggestionModel);
+            return PromptSuggestionSettings.Read(ReadSharedGlobalDocument().Sessions);
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {
-            return PromptSuggestionSettings.Default;
+            return PromptSuggestionSettings.Default with { Enabled = false };
         }
     }
 
@@ -2100,15 +2094,15 @@ public sealed partial class CodeAltaConfigStore
     public string? LoadGlobalPromptSuggestionModel() => LoadGlobalPromptSuggestionSettings().Model;
 
     /// <summary>Turns prompt suggestions on or off while keeping the user's mode and model.</summary>
-    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings" path="/exception"/>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings(bool?,PromptSuggestionMode?,string)" path="/exception"/>
     public void SaveGlobalPromptSuggestions(bool enabled) => SaveGlobalPromptSuggestionSettings(enabled, null, null);
 
     /// <summary>Saves the mode without changing the model or turning suggestions on or off.</summary>
-    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings" path="/exception"/>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings(bool?,PromptSuggestionMode?,string)" path="/exception"/>
     public void SaveGlobalPromptSuggestionMode(PromptSuggestionMode mode) => SaveGlobalPromptSuggestionSettings(null, mode, null);
 
     /// <summary>Saves the model for separate suggestions. A blank or null value restores the session model.</summary>
-    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings" path="/exception"/>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings(bool?,PromptSuggestionMode?,string)" path="/exception"/>
     public void SaveGlobalPromptSuggestionModel(string? model) => SaveGlobalPromptSuggestionSettings(null, null, model ?? string.Empty);
 
     /// <summary>Changes one or more prompt suggestion settings under the file lock. Null leaves a setting unchanged.</summary>
@@ -2122,10 +2116,25 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only or ignores the user's file.</exception>
     public void SaveGlobalPromptSuggestionSettings(bool? enabled, PromptSuggestionMode? mode, string? model)
+        => SaveGlobalPromptSuggestionSettings(enabled, mode, model, null, null, null, null);
+
+    /// <summary>Changes suggestion settings atomically. Null values preserve the corresponding entries.</summary>
+    /// <param name="enabled">Whether to offer suggestions.</param>
+    /// <param name="mode">How to generate them.</param>
+    /// <param name="model">The global model ID, empty to use the session model.</param>
+    /// <param name="effort">The reasoning effort, empty for the provider default.</param>
+    /// <param name="providerKey">A provider whose override to change.</param>
+    /// <param name="providerModel">The override for that provider, empty to remove it.</param>
+    /// <param name="excludedModels">Model IDs to skip, empty to clear the list.</param>
+    /// <inheritdoc cref="SaveGlobalPromptSuggestionSettings(bool?,PromptSuggestionMode?,string)" path="/exception"/>
+    public void SaveGlobalPromptSuggestionSettings(bool? enabled, PromptSuggestionMode? mode, string? model, string? effort,
+        string? providerKey, string? providerModel, IReadOnlyList<string>? excludedModels)
     {
         ThrowIfReadOnly();
         ThrowIfUserConfigIgnored();
-        if (enabled is null && mode is null && model is null) return;
+        if ((providerKey is null) != (providerModel is null) || providerKey is not null && !PromptSuggestionSettings.ValidProvider(providerKey))
+            throw new ArgumentException("Supply a provider key and model ID together. An empty model ID removes the override.");
+        if (enabled is null && mode is null && model is null && effort is null && providerKey is null && excludedModels is null) return;
         if (PromptSuggestionSettings.GetModelError(model) is { } error) throw new ArgumentException(error, nameof(model));
         var modeName = mode is { } choice ? PromptSuggestionSettings.NameOf(choice) : null;
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
@@ -2134,6 +2143,19 @@ public sealed partial class CodeAltaConfigStore
         if (enabled is not null) sessions.PromptSuggestions = enabled;
         if (modeName is not null) sessions.PromptSuggestionMode = modeName;
         if (model is not null) sessions.PromptSuggestionModel = model;
+        if (effort is not null) sessions.PromptSuggestionEffort = NormalizeModel(effort);
+        if (excludedModels is not null) sessions.PromptSuggestionExcludedModels = [.. excludedModels];
+        if (providerKey is not null)
+        {
+            var models = sessions.PromptSuggestionModels ??= new(StringComparer.OrdinalIgnoreCase);
+            var key = models.Keys.FirstOrDefault(name => string.Equals(name, providerKey, StringComparison.OrdinalIgnoreCase)) ?? providerKey;
+            if (string.IsNullOrWhiteSpace(providerModel)) models.Remove(key);
+            else models[key] = providerModel.Trim();
+        }
+
+        // An invalid hand-written prediction setting must not prevent the user from switching suggestions off.
+        var onlyDisabling = enabled == false && mode is null && model is null && effort is null && providerKey is null && excludedModels is null;
+        if (!onlyDisabling && PromptSuggestionSettings.GetError(sessions) is { } problem) throw new ArgumentException(problem);
         Save(_options.ConfigPath, document);
     }
 
@@ -2936,9 +2958,7 @@ public sealed partial class CodeAltaConfigStore
         NormalizeDocument(document);
         _ = Storage.StorageSettings.Read(document.Storage);
         _ = Speech.SpeechSettings.Read(document.Speech);
-        if (document.Sessions?.PromptSuggestionMode is { } mode && PromptSuggestionSettings.ParseMode(mode) is null)
-            throw new InvalidDataException("sessions.prompt_suggestion_mode must be inline or separate.");
-        if (PromptSuggestionSettings.GetModelError(document.Sessions?.PromptSuggestionModel) is { } error)
+        if (document.Sessions is { } sessions && PromptSuggestionSettings.GetError(sessions) is { } error)
             throw new InvalidDataException(error);
         _ = Network.ProxySettings.Read(document.Network?.Proxy);
         _ = Search.SearchSettings.Read(document.Search, validateBudget: true);
@@ -3344,10 +3364,23 @@ public sealed partial class CodeAltaConfigStore
             if (PromptSuggestionSettings.ParseMode(sessions.PromptSuggestionMode) is { } mode)
                 sessions.PromptSuggestionMode = mode == PromptSuggestionMode.Inline ? null : PromptSuggestionSettings.NameOf(mode);
             sessions.PromptSuggestionModel = NormalizeModel(sessions.PromptSuggestionModel);
+            sessions.PromptSuggestionEffort = NormalizeModel(sessions.PromptSuggestionEffort)?.ToLowerInvariant();
+            if (sessions.PromptSuggestionSampleRate == 1) sessions.PromptSuggestionSampleRate = null;
+            if (sessions.PromptSuggestionPromptVersion == 1) sessions.PromptSuggestionPromptVersion = null;
+            if (sessions.PromptSuggestionModels is { } overrides)
+            {
+                if (overrides.Count == 0) sessions.PromptSuggestionModels = null;
+                else foreach (var key in overrides.Keys) overrides[key] = overrides[key].Trim();
+            }
+            if (sessions.PromptSuggestionExcludedModels is { } excluded)
+                sessions.PromptSuggestionExcludedModels = excluded.Count == 0 ? null
+                    : [.. excluded.Select(static id => id.Trim()).Distinct(StringComparer.OrdinalIgnoreCase)];
             // The default is to list the Claude Code conversations: the absence of the setting.
             if (sessions.ClaudeCodeConversations is not false) sessions.ClaudeCodeConversations = null;
             if (sessions.ArchivePolicies is { Count: 0 }) sessions.ArchivePolicies = null;
             if (sessions is { Title: null, PromptSuggestions: null, PromptSuggestionMode: null, PromptSuggestionModel: null,
+                PromptSuggestionEffort: null, PromptSuggestionSampleRate: null, PromptSuggestionCatchUpSampleRate: null,
+                PromptSuggestionPromptVersion: null, PromptSuggestionModels: null, PromptSuggestionExcludedModels: null,
                 ClaudeCodeConversations: null, ArchivePolicies: null })
             {
                 document.Sessions = null;
