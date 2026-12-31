@@ -889,7 +889,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private async ValueTask EnsureReadyAsync(CancellationToken cancellationToken)
     {
         if (_documents is not null)
-            throw new NotSupportedException("SQLite callbacks require file system storage. Use the document API of the selected provider.");
+            throw new NotSupportedException("Only plugins can use SQL callbacks with document storage. Application stores must use the document API.");
 
         if (Volatile.Read(ref _ready) && File.Exists(DatabasePath))
         {
