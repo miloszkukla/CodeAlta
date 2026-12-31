@@ -29,8 +29,8 @@ public sealed class CliApplicationDataTests
             Assert.IsNotNull(held);
             var busy = await root.RunAsync(provider, ["alta", "--no-plugins", "bookmark", "add", "--session", session]);
             Assert.AreNotEqual(0, busy.ExitCode);
-            StringAssert.Contains(busy.Stderr, "session.inUse");
-            StringAssert.Contains(busy.Stderr, "CodeAlta Desktop");
+            StringAssert.Contains(busy.Stdout, "session.inUse");
+            StringAssert.Contains(busy.Stdout, "CodeAlta Desktop");
         }
 
         var added = await root.RunAsync(provider,
