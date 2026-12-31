@@ -243,8 +243,11 @@ Keep a server's local keys with its deployment. A shared profile name does not c
 between machines.
 
 To keep history, enable **Revisions** for the relevant collections in RavenDB Studio and choose retention
-limits. Revisions can retain deleted content and attachment bytes. For the application database, restore
-the schema and rows together from a consistent database backup.
+limits. Revisions can retain deleted content and attachment bytes. Updating a binary item can create
+multiple revisions in one save. Keep enough history for those intermediate versions. For recovery, pick a
+revision where the `content` attachment matches the document's length and SHA-256, or download the
+historical attachment separately. Restore application database schemas and rows together from a
+consistent database backup.
 
 ## Network proxy
 
