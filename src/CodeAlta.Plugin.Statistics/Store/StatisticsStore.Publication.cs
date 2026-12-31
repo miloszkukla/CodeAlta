@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.History;
 
 namespace CodeAlta.Plugin.Statistics.Store;
@@ -26,6 +27,15 @@ internal sealed partial class StatisticsStore
         => ReadAsync<IReadOnlyDictionary<string, string>>(sql =>
         {
             var revisions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (sql.Documents is { } docs)
+            {
+                foreach (var row in docs.Rows("journal"))
+                {
+                    revisions[row.Text("session_id")] = string.Create(CultureInfo.InvariantCulture,
+                        $"{row.Number("read_offset")}:{row.Number("facts_version")}:{row.Number("floor_q")}:{row.Number("first_line_hash")}:{row.Number("deleted")}:p{PublicationVersion}");
+                }
+                return revisions;
+            }
             foreach (var (id, revision) in sql.Query(
                 $"SELECT session_id, read_offset, facts_version, floor_q, first_line_hash, deleted FROM {Table("journal")}",
                 static reader => (reader.GetString(0), string.Create(CultureInfo.InvariantCulture,
@@ -53,6 +63,19 @@ internal sealed partial class StatisticsStore
             {
                 var keys = family.Keys;
                 var measures = family.Measures;
+                if (sql.Documents is { } docs)
+                {
+                    var records = docs.Rows(family.Name + "_q", new ProfileFilter("session_id", sessionId),
+                        new ProfileFilter("q", floor, ProfileComparison.AtLeast));
+                    foreach (var row in StatisticsDocuments.OrderRows(records, family.KeyColumns(RollupLevel.Quarter)))
+                    {
+                        if (measures.All(m => row.Number(m.Name) == 0)) continue;
+                        rows.Add(new StatisticsFactRow(family.Name, row.Number("q"),
+                            keys.Select(k => KeyValuePair.Create(k.Name, k.IsText ? row.Text(k.Name) : row.Number(k.Name).ToString(CultureInfo.InvariantCulture))).ToArray(),
+                            measures.Select(m => KeyValuePair.Create(m.Name, row.Number(m.Name))).ToArray()));
+                    }
+                    continue;
+                }
                 var columns = string.Join(", ", keys.Select(static key => key.Name).Concat(measures.Select(static measure => measure.Name)));
                 var order = string.Join(", ", new[] { "q" }.Concat(keys.Select(static key => key.Name)));
                 // A row a later correction took back to zero (a run's start moved from its alias to the model its request named) says nothing:

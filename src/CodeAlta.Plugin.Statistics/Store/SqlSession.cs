@@ -9,7 +9,13 @@ namespace CodeAlta.Plugin.Statistics.Store;
 /// <remarks>Not thread-safe; it lives as long as one read or one write of the store.</remarks>
 internal sealed class SqlSession : IDisposable
 {
-    private readonly SqliteConnection _connection;
+    private readonly SqliteConnection? _connection;
+    private SqliteConnection Connection => _connection ?? throw new InvalidOperationException("SQL is unavailable for document storage.");
+
+    internal StatisticsDocuments? Documents { get; }
+
+    internal SqlSession(StatisticsDocuments documents) => Documents = documents;
+
     private readonly Dictionary<string, SqliteCommand> _commands = new(StringComparer.Ordinal);
 
     /// <summary>Initializes a session over a connection.</summary>
@@ -31,7 +37,7 @@ internal sealed class SqlSession : IDisposable
     /// <param name="sql">The statement or statements.</param>
     public void ExecuteScript(string sql)
     {
-        using var command = _connection.CreateCommand();
+        using var command = Connection.CreateCommand();
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }
@@ -86,7 +92,7 @@ internal sealed class SqlSession : IDisposable
     {
         if (!_commands.TryGetValue(sql, out var command))
         {
-            command = _connection.CreateCommand();
+            command = Connection.CreateCommand();
             command.CommandText = sql;
             for (var index = 0; index < values.Length; index++)
             {

@@ -1,5 +1,6 @@
 using CodeAlta.Tui.App;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Tui.Models;
 using CodeAlta.Tui.Presentation.Editing;
 using CodeAlta.Tui.Presentation.Prompting;
@@ -87,7 +88,7 @@ internal sealed class FileEditorWorkspaceCoordinator : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(document);
 
         var resolvedPath = document.FullPath;
-        if (!File.Exists(resolvedPath))
+        if (!ProfileFile.Exists(resolvedPath))
         {
             _setStatus(SR.T("Cannot open missing file '{0}'.", resolvedPath), false, StatusTone.Warning);
             return Task.CompletedTask;
@@ -100,7 +101,7 @@ internal sealed class FileEditorWorkspaceCoordinator : IAsyncDisposable
         DateTimeOffset? lastWriteTimeUtc = null;
         try
         {
-            lastWriteTimeUtc = new DateTimeOffset(File.GetLastWriteTimeUtc(resolvedPath), TimeSpan.Zero);
+            lastWriteTimeUtc = new DateTimeOffset(ProfileFile.GetLastWriteTimeUtc(resolvedPath), TimeSpan.Zero);
         }
         catch (IOException)
         {

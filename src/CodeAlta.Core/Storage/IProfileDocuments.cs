@@ -25,8 +25,23 @@ public interface IProfileDocuments
     /// <summary>Reads the current document, or null when it does not exist.</summary>
     ProfileDocument? Get(string path);
 
+    /// <summary>Loads documents by ID in input order. Missing items have a null result.</summary>
+    IReadOnlyList<ProfileDocument?> GetMany(IReadOnlyList<string> paths) => paths.Select(Get).ToArray();
+
     /// <summary>Lists all documents below a directory prefix, recursively. The prefix ends in a separator.</summary>
     IReadOnlyList<ProfileDocument> List(string prefix);
+
+    /// <summary>Returns JSON documents matching every predicate beneath a directory prefix.</summary>
+    IReadOnlyList<ProfileDocument> Query(string prefix, params ProfileFilter[] filters)
+    {
+        foreach (var filter in filters) filter.Validate();
+        if (filters.Length == 0) return List(prefix);
+        return List(prefix).Where(item =>
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(item.Content);
+            return filters.All(filter => filter.Matches(json.RootElement));
+        }).ToArray();
+    }
 
     /// <summary>Applies the whole batch atomically. Returns the new versions in request order, null for deletes.</summary>
     IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes);

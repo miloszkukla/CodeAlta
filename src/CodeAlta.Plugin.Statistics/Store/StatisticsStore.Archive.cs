@@ -1,6 +1,7 @@
 using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Facts;
 
 namespace CodeAlta.Plugin.Statistics.Store;
@@ -98,12 +99,16 @@ internal sealed partial class StatisticsStore
 
     private StatisticsArchivePayload ExportArchive(SqlSession sql, string sessionId, SessionStatisticsSource? source)
     {
-        var journal = sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).Single();
+        var journal = sql.Documents is { } documents
+            ? ReadJournal(documents.Get("journal", sessionId) ?? throw new InvalidDataException("The Statistics journal is missing."))
+            : sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).Single();
         var tables = new List<ArchiveTable>();
         foreach (var (name, columns) in ArchiveTables())
         {
             var filter = name == "project" ? $"project_ref IN (SELECT project_ref FROM {Table("session")} WHERE session_id=@p0)" : "session_id=@p0";
-            var rows = sql.Query($"SELECT {string.Join(',', columns)} FROM {Table(name)} WHERE {filter} ORDER BY {string.Join(',', columns)}", reader =>
+            var rows = sql.Documents is { } docs
+                ? ExportDocuments(docs, name, columns, sessionId)
+                : sql.Query($"SELECT {string.Join(',', columns)} FROM {Table(name)} WHERE {filter} ORDER BY {string.Join(',', columns)}", reader =>
             {
                 var cells = new ArchiveCell[columns.Length];
                 for (var index = 0; index < cells.Length; index++)
@@ -140,6 +145,19 @@ internal sealed partial class StatisticsStore
             RecordedMetrics = journal.FactsVersion == SessionFactsState.CurrentVersion ? CurrentMetrics() : [],
             Tables = [.. tables],
         };
+    }
+
+    private static List<ArchiveCell[]> ExportDocuments(StatisticsDocuments docs, string name, string[] columns, string sessionId)
+    {
+        IEnumerable<StatisticsRow> rows = name == "project"
+            ? docs.Get("session", sessionId)?["project_ref"] is string key && docs.Get("project", key) is { } project ? [project] : []
+            : docs.Rows(name, new ProfileFilter("session_id", sessionId));
+        return StatisticsDocuments.OrderRows(rows, columns).Select(row => columns.Select(field => row[field] switch
+        {
+            string text => new ArchiveCell(Text: text),
+            long number => new ArchiveCell(number),
+            _ => new ArchiveCell(),
+        }).ToArray()).ToList();
     }
 
     private static void ValidatePayload(StatisticsArchivePayload payload, string sessionId, SessionStatisticsSource? source)
@@ -204,9 +222,14 @@ internal sealed partial class StatisticsStore
         if (archives.Count == 0) return;
         await WriteAsync(sql =>
         {
-            var journals = sql.Query($"SELECT session_id, deleted FROM {Table("journal")}", static reader => (Id: reader.GetString(0), Deleted: reader.GetInt64(1) != 0))
+            var journals = sql.Documents is { } docs
+                ? docs.Rows("journal").ToDictionary(r => r.Text("session_id"), r => r.Number("deleted") != 0, StringComparer.Ordinal)
+                : sql.Query($"SELECT session_id, deleted FROM {Table("journal")}", static reader => (Id: reader.GetString(0), Deleted: reader.GetInt64(1) != 0))
                 .ToDictionary(static row => row.Id, static row => row.Deleted, StringComparer.Ordinal);
-            var marks = sql.Query($"SELECT session_id, generation, effective, row_counts FROM {Table("archive")}",
+            var marks = sql.Documents is { } records
+                ? records.Rows("archive").Select(r => (Id: r.Text("session_id"), Generation: r.Text("generation"),
+                    Effective: r.Number("effective") != 0, RowCounts: r["row_counts"] as string)).ToDictionary(r => r.Id, StringComparer.Ordinal)
+                : sql.Query($"SELECT session_id, generation, effective, row_counts FROM {Table("archive")}",
                     static reader => (Id: reader.GetString(0), Generation: reader.GetString(1), Effective: reader.GetInt64(2) != 0, RowCounts: reader.IsDBNull(3) ? null : reader.GetString(3)))
                 .ToDictionary(static row => row.Id, StringComparer.Ordinal);
             Dictionary<string, Dictionary<string, long>>? counts = null;
@@ -228,7 +251,13 @@ internal sealed partial class StatisticsStore
                     if (HoldsRows(entry.SessionId, rows, counts ??= CountArchivedRows(sql)))
                     {
                         // A mark written before the counts were kept gets them: the next start reads nothing.
-                        if (mark.RowCounts is null) sql.Execute($"UPDATE {Table("archive")} SET row_counts=@p1 WHERE session_id=@p0", entry.SessionId, rows);
+                        if (mark.RowCounts is null && sql.Documents is { } store)
+                        {
+                            var saved = store.Get("archive", entry.SessionId)!;
+                            saved["row_counts"] = rows;
+                            store.Put("archive", saved);
+                        }
+                        else if (mark.RowCounts is null) sql.Execute($"UPDATE {Table("archive")} SET row_counts=@p1 WHERE session_id=@p0", entry.SessionId, rows);
                         continue;
                     }
                 }
@@ -245,7 +274,9 @@ internal sealed partial class StatisticsStore
         foreach (var (name, _) in ArchiveTables())
         {
             if (name == "project") continue;
-            counts[name] = sql.Query($"SELECT session_id, COUNT(*) FROM {Table(name)} WHERE session_id IN (SELECT session_id FROM {Table("archive")} WHERE effective=1) GROUP BY session_id",
+            counts[name] = sql.Documents is { } docs
+                ? docs.Rows(name).GroupBy(row => row.Text("session_id")).ToDictionary(g => g.Key, g => g.LongCount(), StringComparer.Ordinal)
+                : sql.Query($"SELECT session_id, COUNT(*) FROM {Table(name)} WHERE session_id IN (SELECT session_id FROM {Table("archive")} WHERE effective=1) GROUP BY session_id",
                     static reader => (Id: reader.GetString(0), Count: reader.GetInt64(1)))
                 .ToDictionary(static row => row.Id, static row => row.Count, StringComparer.Ordinal);
         }
@@ -277,13 +308,16 @@ internal sealed partial class StatisticsStore
     {
         var quarters = new HashSet<int>();
         RemoveSession(sql, entry.SessionId, quarters);
-        sql.Execute($"DELETE FROM {Table("session")} WHERE session_id=@p0", entry.SessionId);
+        if (sql.Documents is { } records) records.Delete("session", entry.SessionId);
+        else sql.Execute($"DELETE FROM {Table("session")} WHERE session_id=@p0", entry.SessionId);
         foreach (var table in payload.Tables)
         {
             var insert = $"INSERT OR REPLACE INTO {Table(table.Name)} ({string.Join(',', table.Columns)}) VALUES ({string.Join(',', table.Columns.Select((_, index) => "@p" + index))})";
             foreach (var row in table.Rows)
             {
-                sql.Execute(insert, row.Select(cell => cell.Value).ToArray());
+                var values = row.Select(cell => cell.Value).ToArray();
+                if (sql.Documents is { } docs) docs.Put(table.Name, StatisticsRow.From(table.Columns, values));
+                else sql.Execute(insert, values);
                 if (table.Name.EndsWith("_q", StringComparison.Ordinal))
                 {
                     quarters.Add(checked((int)row[1].Number!.Value));
@@ -293,24 +327,48 @@ internal sealed partial class StatisticsStore
 
         // No reducer checkpoint is archived. A returning journal MUST be read from zero and replace, never append to these facts.
         // Replaying an already effective generation on startup does not make its data fresher, including the legacy fallback.
-        long? updatedMilliseconds = unchanged ? sql.ScalarLong($"SELECT updated_ms FROM {Table("journal")} WHERE session_id=@p0", entry.SessionId) : null;
+        long? updatedMilliseconds = unchanged
+            ? sql.Documents is { } documents ? documents.Get("journal", entry.SessionId)?.Number("updated_ms")
+                : sql.ScalarLong($"SELECT updated_ms FROM {Table("journal")} WHERE session_id=@p0", entry.SessionId) : null;
         WriteJournal(sql, new ApplyRequest { SessionId = entry.SessionId, Batch = new FactBatch(entry.SessionId), Cursor = JournalCursor.Start,
             FactsVersion = payload.FactsVersion, FileLength = payload.SourceLength, FloorQuarter = payload.FloorQuarter }, updatedMilliseconds);
-        sql.Execute($"UPDATE {Table("journal")} SET deleted=1 WHERE session_id=@p0", entry.SessionId);
+        if (sql.Documents is { } store)
+        {
+            var journal = store.Get("journal", entry.SessionId)!;
+            journal["deleted"] = 1;
+            store.Put("journal", journal);
+        }
+        else sql.Execute($"UPDATE {Table("journal")} SET deleted=1 WHERE session_id=@p0", entry.SessionId);
         ProtectArchive(sql, entry, payload, effective: true);
         RecomputeRollups(sql, quarters);
         if (!unchanged) RecordDataUpdate(sql);
     }
 
     private void ProtectArchive(SqlSession sql, StatisticsArchiveEntry entry, StatisticsArchivePayload payload, bool effective)
-        => sql.Execute($"INSERT OR REPLACE INTO {Table("archive")} (session_id,generation,facts_version,full_source,recorded_metrics,effective,source_seen,row_counts) VALUES (@p0,@p1,@p2,@p3,@p4,@p5,0,@p6)",
+    {
+        if (sql.Documents is { } docs)
+        {
+            docs.Put("archive", new StatisticsRow
+            {
+                ["session_id"] = entry.SessionId, ["generation"] = entry.Generation, ["facts_version"] = payload.FactsVersion,
+                ["full_source"] = payload.FullSourceVerified ? 1 : 0, ["recorded_metrics"] = string.Join('\n', payload.RecordedMetrics),
+                ["effective"] = effective ? 1 : 0, ["source_seen"] = 0, ["row_counts"] = RowCounts(payload),
+            });
+            return;
+        }
+        sql.Execute($"INSERT OR REPLACE INTO {Table("archive")} (session_id,generation,facts_version,full_source,recorded_metrics,effective,source_seen,row_counts) VALUES (@p0,@p1,@p2,@p3,@p4,@p5,0,@p6)",
             entry.SessionId, entry.Generation, (long)payload.FactsVersion, payload.FullSourceVerified ? 1L : 0L, string.Join('\n', payload.RecordedMetrics), effective ? 1L : 0L, RowCounts(payload));
+    }
 
     internal ValueTask<bool> IsArchivedProjectionAsync(string sessionId, CancellationToken token)
-        => ReadAsync(sql => sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0 AND effective=1", sessionId) != 0, token);
+        => ReadAsync(sql => sql.Documents is { } docs
+            ? docs.Get("archive", sessionId)?.Number("effective") == 1
+            : sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0 AND effective=1", sessionId) != 0, token);
 
     internal ValueTask<bool> HasArchivedGenerationAsync(string sessionId, CancellationToken token)
-        => ReadAsync(sql => sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0", sessionId) != 0, token);
+        => ReadAsync(sql => sql.Documents is { } docs
+            ? docs.Get("archive", sessionId) is not null
+            : sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0", sessionId) != 0, token);
 
     // Returns whether a session was saved: the archives read before are then out of date.
     private async ValueTask<bool> PreserveDeletedAsync(CancellationToken token, bool existingOnly = false, IReadOnlyList<SavedArchive>? read = null)
@@ -319,7 +377,9 @@ internal sealed partial class StatisticsStore
         var rows = await ListJournalsAsync(token).ConfigureAwait(false);
         var archives = (read ?? await ReadArchivesAsync(token).ConfigureAwait(false)).ToDictionary(archive => archive.Entry.SessionId, StringComparer.OrdinalIgnoreCase);
         // Saving a session below leaves the effective marks of the others as they are.
-        var effective = await ReadAsync(sql => sql.Query($"SELECT session_id FROM {Table("archive")} WHERE effective=1", static reader => reader.GetString(0)).ToHashSet(StringComparer.Ordinal), token).ConfigureAwait(false);
+        var effective = await ReadAsync(sql => sql.Documents is { } docs
+            ? docs.Rows("archive", new ProfileFilter("effective", 1)).Select(r => r.Text("session_id")).ToHashSet(StringComparer.Ordinal)
+            : sql.Query($"SELECT session_id FROM {Table("archive")} WHERE effective=1", static reader => reader.GetString(0)).ToHashSet(StringComparer.Ordinal), token).ConfigureAwait(false);
         foreach (var row in rows.Values.Where(row => row.Deleted))
         {
             if (existingOnly && !archives.ContainsKey(row.SessionId))
@@ -334,7 +394,9 @@ internal sealed partial class StatisticsStore
 
             if (archives.TryGetValue(row.SessionId, out var previous))
             {
-                var sourceSeen = await ReadAsync(sql => sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0 AND generation=@p1 AND source_seen=1", row.SessionId, previous.Entry.Generation) != 0, token).ConfigureAwait(false);
+                var sourceSeen = await ReadAsync(sql => sql.Documents is { } docs
+            ? docs.Get("archive", row.SessionId) is { } mark && mark.Text("generation") == previous.Entry.Generation && mark.Number("source_seen") == 1
+            : sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0 AND generation=@p1 AND source_seen=1", row.SessionId, previous.Entry.Generation) != 0, token).ConfigureAwait(false);
                 if (!sourceSeen)
                 {
                     // A backup can contain older live facts. Only a source observed after this exact durable generation

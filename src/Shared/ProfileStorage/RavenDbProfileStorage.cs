@@ -78,7 +78,7 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
                && (path.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".lease", StringComparison.OrdinalIgnoreCase)));
 
     private static bool ServerItem(string path)
-        => !Local(path) && path.Split('/')[0] is "altaserver.sqlite3" or "backups"
+        => !Local(path) && path.Split('/')[0] is "altaserver.sqlite3" or "coordinator" or "backups"
             or "devtunnel.json" or "instance-id" or ".codealta-folder";
 
     private static bool ProjectItem(string path)
@@ -127,10 +127,11 @@ internal sealed class RavenDbProfileStorage(Func<string, string?> getVariable, b
             ["ui-state.yaml" or "automations.json" or "work_items.json" or "work_tag_proposals.json"
                 or "saved_statistics_after_deleted_sessions.initialized" or ".codealta-folder"] => true,
             ["data"] or ["data", "alta.sqlite3" or "search.sqlite3" or "backups" or ".codealta-folder", ..] => true,
-            ["sessions", "traces", ..] => false,
+            ["sessions", "traces", ..] or ["fleet", "moves", "bundles", ..]
+                or ["scratchpad", "scripts" or "codemode" or "sandbox", ..] => false,
             ["sessions" or "saved_statistics_after_deleted_sessions" or "saved_prompts" or "scratchpad"
                 or "reviews" or "browser-tabs" or "codemode", ..] => true,
-            ["browser", "downloads" or "files", ..] or ["threads", "internal", ..] => true,
+            ["threads", "internal", ..] => true,
             ["fleet"] or ["fleet", ".codealta-folder" or "moves" or "agents" or "assigned-automations.json" or "assigned-automations.toml"
                 or "placed-automations.json" or "automation-version-numbers.json" or "pending-automation-removals.json" or "pooled-automations.json"
                 or "automation-claims.json" or "automation-policy.json" or "session-defaults.json" or "session-worktrees.json"

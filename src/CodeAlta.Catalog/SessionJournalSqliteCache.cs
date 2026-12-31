@@ -10,7 +10,7 @@ using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog;
 
-internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
+internal sealed partial class SessionJournalSqliteCache : IAgentSessionProjectionCache
 {
     private const string Owner = "session_cache";
     private const string TablePrefix = "session_projection_cache";
@@ -71,6 +71,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     private const string RowsWrittenMetadataKey = "session_projection_cache_rows_written";
 
     private readonly ApplicationDatabase _database;
+    private readonly DocumentCache? _documentCache;
     private readonly SemaphoreSlim _schemaGate = new(initialCount: 1, maxCount: 1);
     // The view of each journal (its header and its last view state) as last read whole, with the stamp it was read at: an
     // upsert that continues that journal (AgentSessionCacheProjection.ContinuesFrom) keeps it instead of reading it again.
@@ -106,6 +107,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     {
         ArgumentNullException.ThrowIfNull(database);
         _database = database;
+        if (database.Documents is not null) _documentCache = new(this, database);
         JournalIndex = new SessionJournalIndexStore(database);
     }
 
@@ -139,6 +141,16 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (_documentCache is { } documentsCache)
+        {
+            var scan = await Task.Run(() => documentsCache.ScanAsync(context, cancellationToken), cancellationToken).ConfigureAwait(false);
+            foreach (var session in scan.Sessions)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return session;
+            }
+            yield break;
+        }
 
         await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
         if (await IsCacheCompleteAsync(cancellationToken).ConfigureAwait(false))
@@ -199,6 +211,8 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(context);
+        if (_documentCache is { } documentsCache)
+            return await Task.Run(() => documentsCache.GetAsync(sessionId, context, cancellationToken), cancellationToken).ConfigureAwait(false);
 
         await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
         var rows = await TryQuerySessionRowsAsync(sessionId, cancellationToken).ConfigureAwait(false);
@@ -233,6 +247,8 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         {
             return result;
         }
+        if (_documentCache is { } documentsCache)
+            return await Task.Run(() => documentsCache.GetManyAsync(ids, context, cancellationToken), cancellationToken).ConfigureAwait(false);
 
         await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
         var rows = await TryReadAsync<IReadOnlyList<SqliteSessionProjectionRow>?>(
@@ -340,6 +356,11 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 
         // The journal is read before the write starts: the queue of writers is not held while a file is read.
         var hydrated = await HydrateSessionViewDataAsync(projection, cancellationToken).ConfigureAwait(false);
+        if (_documentCache is { } documentsCache)
+        {
+            await Task.Run(() => documentsCache.Publish(hydrated), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await QueueUpsert(hydrated).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -521,6 +542,11 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         {
             if (string.Equals(view.SessionId, sessionId.Trim(), StringComparison.OrdinalIgnoreCase)) _views.TryRemove(key, out _);
         }
+        if (_documentCache is { } documentsCache)
+        {
+            await Task.Run(() => documentsCache.Remove(sessionId), cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         await WriteAsync(
                 [sessionId],
@@ -543,6 +569,11 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (_documentCache is { } documentsCache)
+        {
+            var scan = await Task.Run(() => documentsCache.ScanAsync(context, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return scan.Changes;
+        }
 
         // The rows are read from tables that are whole, and the tables are remembered: when they are made again
         // while the journals are compared with these rows, the rows that were found up to date are gone, and the
@@ -624,6 +655,11 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(journalPath);
         ArgumentNullException.ThrowIfNull(header);
+        if (_documentCache is { } documentsCache)
+        {
+            await Task.Run(() => documentsCache.Header(sessionId, journalPath, header, headerJson, before, after), cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         await WriteAsync(
                 [sessionId],
@@ -675,6 +711,11 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         ArgumentException.ThrowIfNullOrWhiteSpace(write.SessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(write.JournalPath);
         ArgumentNullException.ThrowIfNull(write.State);
+        if (_documentCache is { } documentsCache)
+        {
+            await Task.Run(() => documentsCache.State(write), cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         await WriteAsync(
                 [write.SessionId],
@@ -761,6 +802,8 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     internal async Task<SessionViewStateRow?> TryReadSessionStateRowAsync(string sessionId, CancellationToken cancellationToken, bool withState = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (_documentCache is { } documentsCache)
+            return await CatalogDocuments.TryAsync(() => documentsCache.ReadView(sessionId, withState), cancellationToken).ConfigureAwait(false);
         return await TryReadAsync<SessionViewStateRow?>(
                 async (connection, token) =>
                 {
@@ -799,6 +842,11 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     internal async Task FillLocalStateAsync(string sessionId, string journalPath, AgentSessionCacheFileStamp stamp, SessionViewLocalState? state,
         string stateJson, CancellationToken cancellationToken)
     {
+        if (_documentCache is { } documentsCache)
+        {
+            await Task.Run(() => documentsCache.Fill(sessionId, journalPath, stamp, state, stateJson), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         try
         {
             await WriteAsync(

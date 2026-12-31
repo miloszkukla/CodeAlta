@@ -32,7 +32,4 @@
     <EmbeddedResource Include="PullRequests\default.pr.md" LogicalName="CodeAlta.Catalog.PullRequests.default.pr.md" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Include="..\Shared\DocumentDatabase\*.cs" Link="Storage\%(Filename)%(Extension)" />
-  </ItemGroup>
 </Project>

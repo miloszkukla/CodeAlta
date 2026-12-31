@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Jira;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.CommandLine;
@@ -44,6 +45,28 @@ public sealed partial class JiraPluginTests
         Assert.IsNull(JiraSettings.Parse("[plugins]\n"));
         Assert.IsNull(JiraSettings.Parse("not toml ["));
         Assert.IsNull(JiraSettings.Read(Path.Combine(Path.GetTempPath(), "codealta-no-such-project-" + Guid.NewGuid().ToString("N"))));
+    }
+
+    [TestMethod]
+    public void Settings_ReadTheSelectedProjectDocumentsIncludingLocalOverrides()
+    {
+        var project = Directory.CreateTempSubdirectory("codealta-jira-docs-");
+        try
+        {
+            var root = Path.Combine(project.FullName, ".alta");
+            using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+            ProfileFile.WriteAllText(JiraSettings.ConfigPath(project.FullName), "[plugins.jira]\nsite = \"old.atlassian.net\"\nproject = \"OLD\"");
+            Assert.AreEqual("OLD", JiraSettings.Read(project.FullName)!.Project);
+            ProfileFile.WriteAllText(JiraSettings.TeamPath(project.FullName), "[jira]\nsite = \"example.atlassian.net\"\nproject = \"NEW\"");
+            ProfileFile.WriteAllText(JiraSettings.LocalPath(project.FullName), "[jira]\nemail = \"me@example.com\"");
+            var settings = JiraSettings.Read(project.FullName)!;
+            Assert.AreEqual(("NEW", "me@example.com"), (settings.Project, settings.Email));
+            Assert.IsFalse(Directory.Exists(root));
+        }
+        finally
+        {
+            project.Delete(recursive: true);
+        }
     }
 
     [TestMethod]

@@ -11,7 +11,6 @@ using CodeAlta.Server.Identity;
 using CodeAlta.Server.Identity.SignIn;
 using CodeAlta.Server.Services;
 using CodeAlta.Server.Storage;
-using CodeAlta.Server.Storage.Sqlite;
 using CodeAlta.Server.Telemetry;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -219,12 +218,12 @@ public sealed class CoordinatorServer : IAsyncDisposable
     /// <param name="destinationPath">The file to write; it must not exist.</param>
     /// <param name="cancellationToken">Cancels the copy.</param>
     /// <returns>A task that completes once the copy is written.</returns>
-    /// <exception cref="NotSupportedException">The store is not the SQLite one.</exception>
+    /// <exception cref="NotSupportedException">The store does not support backups.</exception>
     /// <exception cref="IOException">The destination exists.</exception>
     public Task BackupDatabaseAsync(string destinationPath, CancellationToken cancellationToken = default)
-        => _store is SqliteCoordinatorStore sqlite
-            ? sqlite.BackupAsync(destinationPath, cancellationToken)
-            : throw new NotSupportedException("Only the SQLite store is copied by the server.");
+        => _store is IServerStore storage
+            ? storage.BackupAsync(destinationPath, cancellationToken)
+            : throw new NotSupportedException("The store does not support backups.");
 
     /// <summary>Gets the services of the server.</summary>
     internal IServiceProvider Services => _app.Services;
@@ -247,7 +246,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
         Directory.CreateDirectory(paths.DataRoot);
         var dataRootLock = AcquireLock(paths);
         IDisposable? profileStorage = null;
-        SqliteCoordinatorStore? store = null;
+        IServerStore? store = null;
         ServerMetrics? metrics = null;
         ServerTelemetry? telemetry = null;
         X509Certificate2? certificate = null;
@@ -255,7 +254,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
         {
             profileStorage = ProfileStorage.Open(paths.DataRoot, options.EnvironmentVariable);
             var sealer = ServerSecretSealer.Create(paths.KeysRoot);
-            store = new SqliteCoordinatorStore(new SqliteCoordinatorStoreOptions
+            store = IServerStore.Open(new CoordinatorStoreOptions
             {
                 DatabasePath = paths.DatabasePath,
                 TimeProvider = options.TimeProvider,
@@ -423,7 +422,7 @@ public sealed class CoordinatorServer : IAsyncDisposable
             nameof(options));
     }
 
-    private static WebApplication Build(CoordinatorServerOptions options, IReadOnlyList<string> urls, SqliteCoordinatorStore store, SetupCodeStore codes, ServerTelemetry telemetry,
+    private static WebApplication Build(CoordinatorServerOptions options, IReadOnlyList<string> urls, IServerStore store, SetupCodeStore codes, ServerTelemetry telemetry,
         X509Certificate2? certificate)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory, Args = [] });

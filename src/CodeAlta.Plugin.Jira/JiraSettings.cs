@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins.Abstractions;
 using Tomlyn;
 using Tomlyn.Model;
@@ -322,14 +323,14 @@ public sealed record JiraSettings(string Site, string Project)
         // Check the actual checkout (including linked worktrees and projects below a repository root).
         // A tracked link to an otherwise untracked file or directory is not user-local either.
         trustProblem = null;
-        if (!File.Exists(LocalPath(projectPath))) return default;
+        if (!ProfileFile.Exists(LocalPath(projectPath))) return default;
         trustProblem = LocalTrustNote;
         try
         {
             var project = PhysicalPath.Resolve(Path.GetFullPath(projectPath));
             var path = LocalPath(project);
             for (var entry = path; entry != project; entry = Path.GetDirectoryName(entry)!)
-                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) return default;
+                if ((!ProfileFile.IsRemote(entry) || Path.Exists(entry)) && (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) return default;
             if (GitWorktreeService.FindCheckoutRoot(Path.GetDirectoryName(path)) is { } root)
             {
                 var relative = Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
@@ -348,7 +349,7 @@ public sealed record JiraSettings(string Site, string Project)
 
     private static IssuesLayer ReadLayer(string path)
     {
-        if (!File.Exists(path)) return default;
+        if (!ProfileFile.Exists(path)) return default;
         try
         {
             return Layer(ReadShared(path), path);
@@ -421,7 +422,7 @@ public sealed record JiraSettings(string Site, string Project)
         string toml;
         try
         {
-            if (!File.Exists(path)) return false;
+            if (!ProfileFile.Exists(path)) return false;
             toml = ReadShared(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -479,7 +480,7 @@ public sealed record JiraSettings(string Site, string Project)
     {
         try
         {
-            return File.Exists(path) ? ReadShared(path) : null;
+            return ProfileFile.Exists(path) ? ReadShared(path) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -490,7 +491,7 @@ public sealed record JiraSettings(string Site, string Project)
     // Read so that a writer is never refused meanwhile: the views of the Issues tab are saved in the same files.
     private static string ReadShared(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd();
     }

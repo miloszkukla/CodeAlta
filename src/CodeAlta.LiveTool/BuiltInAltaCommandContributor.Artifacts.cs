@@ -4,6 +4,7 @@ using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
@@ -988,11 +989,11 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async Task<List<ArtifactTarget>> ListArtifactTargetsAsync(AltaCommandContext context, ArtifactCaller caller)
     {
         var targets = new List<ArtifactTarget>();
-        if (caller.ScratchRoot is { } scratch && Directory.Exists(scratch))
+        if (caller.ScratchRoot is { } scratch && ProfileDirectory.Exists(scratch))
         {
-            foreach (var folder in Directory.EnumerateDirectories(scratch).Order(StringComparer.Ordinal))
+            foreach (var folder in ProfileDirectory.EnumerateDirectories(scratch).Order(StringComparer.Ordinal))
             {
-                if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
+                if (ProfileFile.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
                     targets.Add(new(NormalizePath(folder), Path.GetFileName(folder), null, null, null, caller.Project?.ProjectPath, Scratch: true));
             }
         }
@@ -1037,10 +1038,10 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         void AddInstalled(string installed, ProjectDescriptor? holder)
         {
-            if (!Directory.Exists(installed)) return;
-            foreach (var folder in Directory.EnumerateDirectories(installed).Order(StringComparer.Ordinal))
+            if (!ProfileDirectory.Exists(installed)) return;
+            foreach (var folder in ProfileDirectory.EnumerateDirectories(installed).Order(StringComparer.Ordinal))
             {
-                if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName)) || targets.Any(target => SameArtifactFolder(target.Folder, folder))) continue;
+                if (!ProfileFile.Exists(Path.Combine(folder, ArtifactManifest.FileName)) || targets.Any(target => SameArtifactFolder(target.Folder, folder))) continue;
                 targets.Add(new(NormalizePath(folder), Path.GetFileName(folder), null, null, holder, NormalizePath(folder), Installed: true));
             }
         }
@@ -1066,7 +1067,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             // Not a path: a name.
         }
 
-        if (path is not null && File.Exists(Path.Combine(path, ArtifactManifest.FileName)))
+        if (path is not null && ProfileFile.Exists(Path.Combine(path, ArtifactManifest.FileName)))
         {
             if (targets.FirstOrDefault(target => SameArtifactFolder(target.Folder, path)) is { } declared) return (declared, caller, AltaExitCodes.Success);
             // What another session keeps apart is that session's: a session neither reads it nor copies it.
@@ -1268,8 +1269,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (manifest?.Provenance?.UpdatedAt is { } recorded) return recorded;
         try
         {
-            var manifestFile = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
-            if (manifestFile.Exists) return new DateTimeOffset(manifestFile.LastWriteTimeUtc, TimeSpan.Zero);
+            if (ProfileFile.Stat(Path.Combine(folder, ArtifactManifest.FileName)) is { } manifestFile)
+                return new DateTimeOffset(manifestFile.LastWriteTimeUtc, TimeSpan.Zero);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -1645,7 +1646,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 {
                     try
                     {
-                        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(target.Folder, ArtifactManifest.FileName), context.CancellationToken).ConfigureAwait(false));
+                        using var document = JsonDocument.Parse(await ProfileFile.ReadAllBytesAsync(Path.Combine(target.Folder, ArtifactManifest.FileName), context.CancellationToken).ConfigureAwait(false));
                         record["manifest"] = document.RootElement.Clone();
                     }
                     catch (JsonException)
@@ -1829,7 +1830,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (inputExit != AltaExitCodes.Success) return inputExit;
         var (resolvedUses, usesExit) = await ResolveCreateUsesAsync(context, options.Uses, CommandPath).ConfigureAwait(false);
         if (usesExit != AltaExitCodes.Success) return usesExit;
-        var existed = Directory.Exists(folder);
+        var existed = ProfileDirectory.Exists(folder);
         ArtifactSnapshot artifact;
         try
         {
@@ -1867,7 +1868,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask RemoveCreatedArtifactAsync(ArtifactService artifacts, string folder, bool existed)
     {
         await artifacts.DeleteAsync(folder, CancellationToken.None).ConfigureAwait(false);
-        if (existed) Directory.CreateDirectory(folder);
+        if (existed) ProfileDirectory.CreateDirectory(folder);
     }
 
     private static async ValueTask<int> HandleArtifactKeepAsync(AltaCommandContext context, string? reference, ArtifactCreateOptions options)
@@ -2125,7 +2126,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var folder = NormalizePath(Path.Combine(root.Installed, name));
-        return Directory.Exists(folder) || File.Exists(folder)
+        return ProfileDirectory.Exists(folder) || ProfileFile.Exists(folder)
             ? (null, UsageError(context, "artifact.nameTaken", $"An artifact is already installed as `{name}` there: give another name with --name.", commandPath))
             : (new(folder, name, root.Installed, root.Repository, root.Global), AltaExitCodes.Success);
     }
@@ -2174,7 +2175,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         ArtifactSnapshot artifact)
     {
         var ignore = Path.Combine(place.Installed, ".gitignore");
-        if (!place.Global && !File.Exists(ignore)) await File.WriteAllTextAsync(ignore, "*\n", context.CancellationToken).ConfigureAwait(false);
+        if (!place.Global && !ProfileFile.IsRemote(ignore) && !File.Exists(ignore)) await File.WriteAllTextAsync(ignore, "*\n", context.CancellationToken).ConfigureAwait(false);
         var record = ArtifactDetailRecord(context, type, new ArtifactTarget(place.Folder, place.Name, null, null, place.Repository, place.Folder, Installed: true), artifact);
         record["trust"] = TrustName(artifacts.GetTrust(place.Folder, ofProject: false).State);
         record["next"] = "It came from outside: its page is shown, and its code, if it has any, runs only once the user trusted it in the CodeAlta window.";

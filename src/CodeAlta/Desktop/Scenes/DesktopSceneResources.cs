@@ -132,11 +132,8 @@ internal sealed class DesktopSceneResources : INeoResourceProvider
         try
         {
             LinkFreePath.Check(asset.TrustedScopeRoot, asset.FullPath);
-            if (!ProfileFile.Exists(asset.FullPath)) return NeoResourceResponse.Empty(404, "Not Found");
-
             var maxBytes = SceneRasterInspector.MaxBytesFor(asset.Role);
-            var info = new FileInfo(asset.FullPath);
-            if (info.Length > maxBytes) return NeoResourceResponse.Empty(404, "Not Found");
+            if (ProfileFile.Stat(asset.FullPath) is not { } info || info.Length > maxBytes) return NeoResourceResponse.Empty(404, "Not Found");
 
             if (head) return NeoResourceResponse.FromBytes(default, asset.ContentType, ResponseHeaders);
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Store;
 
@@ -63,7 +64,7 @@ public sealed partial class StatisticsQueries
     private Dictionary<int, long> ReadHistogram(SqlSession sql, ResolvedQuery query, BucketPlan single, HistogramMeasure measure, string? subject)
     {
         var counts = new Dictionary<int, long>();
-        foreach (var row in Aggregate(sql, query, single, FactTables.Histograms, ["SUM(f.n)"], ["step"], $"f.measure = {(int)measure}", restrict: subject is null ? null : [("subject", [subject])]))
+        foreach (var row in Aggregate(sql, query, single, FactTables.Histograms, [SumOf("n")], ["step"], OneOf("measure", (int)measure), restrict: subject is null ? null : [("subject", [subject])]))
         {
             counts[int.Parse(row.Keys[0], CultureInfo.InvariantCulture)] = counts.GetValueOrDefault(int.Parse(row.Keys[0], CultureInfo.InvariantCulture)) + (long)row.Values[0];
         }
@@ -75,7 +76,7 @@ public sealed partial class StatisticsQueries
     {
         var result = new Dictionary<string, PercentileSet>(StringComparer.Ordinal);
         var perKey = new Dictionary<string, Dictionary<int, long>>(StringComparer.Ordinal);
-        foreach (var row in Aggregate(sql, query, single, FactTables.Histograms, ["SUM(f.n)"], perSubject ? ["subject", "step"] : ["step"], $"f.measure = {(int)measure}", restrict: subject is null ? null : [("subject", [subject])]))
+        foreach (var row in Aggregate(sql, query, single, FactTables.Histograms, [SumOf("n")], perSubject ? ["subject", "step"] : ["step"], OneOf("measure", (int)measure), restrict: subject is null ? null : [("subject", [subject])]))
         {
             var key = perSubject ? row.Keys[0] : string.Empty;
             var step = int.Parse(row.Keys[^1], CultureInfo.InvariantCulture);
@@ -143,8 +144,8 @@ public sealed partial class StatisticsQueries
     private CalendarResult BuildCalendar(SqlSession sql, ResolvedQuery query)
     {
         var plan = query.Plan;
-        var activity = Aggregate(sql, query, plan, FactTables.Activity, ["SUM(f.active_ms)", "SUM(f.runs_started)"], []);
-        var prompts = Aggregate(sql, query, plan, FactTables.Content, ["SUM(f.count)"], [], "f.kind = 0 AND f.sender = 1");
+        var activity = Aggregate(sql, query, plan, FactTables.Activity, [SumOf("active_ms"), SumOf("runs_started")], []);
+        var prompts = Aggregate(sql, query, plan, FactTables.Content, [SumOf("count")], [], YourPrompts());
         var time = new double[plan.Buckets.Count];
         var runs = new long[plan.Buckets.Count];
         var yours = new long[plan.Buckets.Count];
@@ -186,7 +187,7 @@ public sealed partial class StatisticsQueries
     private WeekHourResult BuildWeekHour(SqlSession sql, ResolvedQuery query)
     {
         var plan = BucketPlan.WeekHour(query.Range, query.WeekStart, Days);
-        var rows = Aggregate(sql, query, plan, FactTables.Activity, ["SUM(f.active_ms)", "SUM(f.runs_started)"], []);
+        var rows = Aggregate(sql, query, plan, FactTables.Activity, [SumOf("active_ms"), SumOf("runs_started")], []);
         var time = Enumerable.Range(0, 7).Select(static _ => new double[24]).ToArray();
         var runs = Enumerable.Range(0, 7).Select(static _ => new double[24]).ToArray();
         foreach (var row in rows)
@@ -224,7 +225,7 @@ public sealed partial class StatisticsQueries
         }
 
         var records = new List<RecordEntry>();
-        var quarters = query.ProjectRefs is not null || query.SessionIds is not null;
+        var quarters = sql.Documents is not null || query.ProjectRefs is not null || query.SessionIds is not null;
         var args = new List<object?>();
         string Arg(object? value)
         {
@@ -245,7 +246,9 @@ public sealed partial class StatisticsQueries
             where.Append(sessions.Count == 0 ? " AND 0" : " AND e.session_id IN (" + string.Join(", ", sessions.Select(id => Arg(id))) + ")");
         }
 
-        var extremes = sql.Query(
+        var extremes = sql.Documents is { } documents
+            ? DocumentExtremes(documents, query, lower, upper)
+            : sql.Query(
             $"SELECT e.measure, e.subject, e.value, e.session_id, e.run_id, e.at_ms FROM {table}{where} ORDER BY e.value DESC, e.at_ms ASC",
             static reader => (Measure: (ExtremeMeasure)reader.GetInt64(0), Subject: reader.GetString(1), Value: reader.GetInt64(2), Session: reader.GetString(3), Run: reader.IsDBNull(4) ? null : reader.GetString(4), At: reader.GetInt64(5)),
             [.. args]);
@@ -276,14 +279,14 @@ public sealed partial class StatisticsQueries
         Add("widestScriptRun", ExtremeMeasure.WidestScriptRun, "count", 1, 1);
 
         var dayPlan = BucketPlan.Create(query.Range, StatisticsFrequency.Day, query.WeekStart, Days);
-        var activity = Aggregate(sql, query, dayPlan, FactTables.Activity, ["SUM(f.active_ms)", "SUM(f.runs_started)"], []);
+        var activity = Aggregate(sql, query, dayPlan, FactTables.Activity, [SumOf("active_ms"), SumOf("runs_started")], []);
         if (activity.Count > 0)
         {
             var busiest = activity.OrderByDescending(static row => row.Values[0]).ThenBy(static row => row.Bucket).First();
             records.Add(new RecordEntry("busiestDay", string.Empty, busiest.Values[0], "ms", null, null, dayPlan.Buckets[busiest.Bucket].Label));
         }
 
-        var yours = Aggregate(sql, query, dayPlan, FactTables.Content, ["SUM(f.count)"], [], "f.kind = 0 AND f.sender = 1").Where(static row => row.Values[0] > 0).Select(static row => row.Bucket).Order().ToList();
+        var yours = Aggregate(sql, query, dayPlan, FactTables.Content, [SumOf("count")], [], YourPrompts()).Where(static row => row.Values[0] > 0).Select(static row => row.Bucket).Order().ToList();
         if (yours.Count > 0)
         {
             int best = 1, current = 1, bestEnd = yours[0];
@@ -324,7 +327,7 @@ public sealed partial class StatisticsQueries
     private HealthResult BuildHealth(SqlSession sql, ResolvedQuery query)
     {
         var plan = query.Plan;
-        var activity = Aggregate(sql, query, plan, FactTables.Activity, ["SUM(f.errors)", "SUM(f.runs_interrupted)", "SUM(f.runs_started)", "SUM(f.compactions)", "SUM(f.compaction_tokens_before)", "SUM(f.compaction_tokens_after)"], []);
+        var activity = Aggregate(sql, query, plan, FactTables.Activity, [SumOf("errors"), SumOf("runs_interrupted"), SumOf("runs_started"), SumOf("compactions"), SumOf("compaction_tokens_before"), SumOf("compaction_tokens_after")], []);
         var errors = new double[plan.Buckets.Count];
         var interrupted = new double[plan.Buckets.Count];
         var compactions = new double[plan.Buckets.Count];
@@ -341,12 +344,12 @@ public sealed partial class StatisticsQueries
 
         var failed = ToolRows(sql, query, null, out _, out _, int.MaxValue).Where(static row => row.Failures > 0).OrderByDescending(static row => row.Failures).Take(10).ToList();
         var single = BucketPlan.Single(query.Range, query.WeekStart, Days);
-        var triggers = Aggregate(sql, query, single, FactTables.Details, ["SUM(f.n)"], ["name"], $"f.list = {(int)DetailList.CompactionTrigger}")
+        var triggers = Aggregate(sql, query, single, FactTables.Details, [SumOf("n")], ["name"], OneOf("list", (int)DetailList.CompactionTrigger))
             .Where(static row => row.Values[0] != 0)
             .Select(static row => new KeyValuePair<string, long>(row.Keys[0], (long)row.Values[0]))
             .OrderByDescending(static pair => pair.Value)
             .ToList();
-        var context = Aggregate(sql, query, single, FactTables.Usage, ["SUM(f.context_fill_ppm_sum)", "SUM(f.context_samples)", "MAX(f.context_fill_ppm_max)"], ["provider", "model"])
+        var context = Aggregate(sql, query, single, FactTables.Usage, [SumOf("context_fill_ppm_sum"), SumOf("context_samples"), MaximumOf("context_fill_ppm_max")], ["provider", "model"])
             .Where(static row => row.Values[1] > 0)
             .Select(static row => new ContextFillRow(row.Keys[0], row.Keys[1], row.Values[0] / row.Values[1] / 1e6, row.Values[2] / 1e6, (long)row.Values[1]))
             .OrderByDescending(static row => row.Highest)
@@ -382,19 +385,25 @@ public sealed partial class StatisticsQueries
         var ids = scope.Ids;
         query.SessionIds = ids;
         var rootRow = SessionEntries(sql, query, [id], "recent", 1, out _).FirstOrDefault()
-            ?? sql.Query(
+            ?? (sql.Documents is { } documents ? DocumentRoot(documents, query, id) : sql.Query(
                 $"SELECT session_id, title, project_ref, provider, parent_session_id, COALESCE(last_ms, 0), deleted, folder_key FROM {P}session WHERE session_id = @p0",
                 reader =>
                 {
                     var project = query.SessionProjects.Resolve(reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(7) ? null : reader.GetString(7));
                     return new SessionEntry(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), project, project is null ? null : query.ProjectName(project), reader.IsDBNull(3) ? null : reader.GetString(3), null, reader.IsDBNull(4) ? null : reader.GetString(4), 0, 0, 0, 0, [], 0, null, reader.GetInt64(6) != 0);
                 },
-                id).First();
+                id).First());
         var children = withChildren && ids.Count > 1
             ? SessionEntries(sql, query, [.. ids.Where(other => other != id)], "recent", MaxLimit, out _)
             : [];
         var summary = BuildSummary(sql, query);
-        var runs = sql.Query(
+        var runs = sql.Documents is { } runDocuments
+            ? runDocuments.Rows("run", new ProfileFilter("session_id", id))
+                .OrderByDescending(row => row.Number("start_ms")).Take(50)
+                .Select(row => new RunEntry(row.Text("run_id"), Instant(row.Number("start_ms")), RunDuration(row),
+                    ((RunOutcome)row.Number("outcome")).ToString().ToLowerInvariant(), ((PromptSender)row.Number("sender")).ToString().ToLowerInvariant(),
+                    row.Number("requests"), row.Number("tool_calls"), row.Number("input_tokens"), row.Number("output_tokens"), row.Text("model"))).ToList()
+            : sql.Query(
             $"SELECT run_id, start_ms, end_ms - skipped_ms, outcome, sender, requests, tool_calls, input_tokens, output_tokens, model FROM {P}run WHERE session_id = @p0 ORDER BY start_ms DESC LIMIT 50",
             static reader => new RunEntry(
                 reader.GetString(0),
@@ -421,7 +430,9 @@ public sealed partial class StatisticsQueries
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         var titles = await _store.ReadAsync(
-            sql => sql.Query($"SELECT title FROM {P}session WHERE session_id = @p0", static reader => reader.IsDBNull(0) ? null : reader.GetString(0), sessionId),
+            sql => sql.Documents is { } documents
+                ? new List<string?> { documents.Get("session", sessionId)?["title"] as string }
+                : sql.Query($"SELECT title FROM {P}session WHERE session_id = @p0", static reader => reader.IsDBNull(0) ? null : reader.GetString(0), sessionId),
             cancellationToken).ConfigureAwait(false);
         return titles.FirstOrDefault(static title => !string.IsNullOrWhiteSpace(title));
     }

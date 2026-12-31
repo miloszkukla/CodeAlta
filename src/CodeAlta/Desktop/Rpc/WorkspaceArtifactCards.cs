@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -40,8 +41,7 @@ internal sealed partial class WorkspaceArtifactCards
         Known? card;
         try
         {
-            var file = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
-            if (!file.Exists)
+            if (ProfileFile.Stat(Path.Combine(folder, ArtifactManifest.FileName)) is not { } file)
             {
                 _known.TryRemove(folder, out _);
                 return default;
@@ -50,10 +50,10 @@ internal sealed partial class WorkspaceArtifactCards
             // A file written a moment ago is read each time and not kept: two writes of one length may share the date a
             // file system keeps, and what is kept of the first would stand for the second.
             var settling = DateTime.UtcNow - file.LastWriteTimeUtc < Settling;
-            if (settling || !_known.TryGetValue(folder, out card) || card.Length != file.Length || card.Written != file.LastWriteTimeUtc)
+            if (settling || !_known.TryGetValue(folder, out card) || card.Length != file.Length || card.Written != file.LastWriteTimeUtc || card.Version != file.Version)
             {
                 var manifest = ArtifactService.ReadManifest(folder).Manifest;
-                card = new(file.Length, file.LastWriteTimeUtc, manifest?.Type, NameOf(manifest?.Card?.Icon), ColorOf(manifest?.Card?.Color));
+                card = new(file.Length, file.LastWriteTimeUtc, file.Version, manifest?.Type, NameOf(manifest?.Card?.Icon), ColorOf(manifest?.Card?.Color));
                 if (settling)
                 {
                     _known.TryRemove(folder, out _);
@@ -83,5 +83,5 @@ internal sealed partial class WorkspaceArtifactCards
     [GeneratedRegex(@"^[a-z0-9]+(-[a-z0-9]+)*$")]
     private static partial Regex IconName();
 
-    private sealed record Known(long Length, DateTime Written, string? Type, string? Icon, string? Color);
+    private sealed record Known(long Length, DateTime Written, string Version, string? Type, string? Icon, string? Color);
 }

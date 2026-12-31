@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.WorkItems;
+using CodeAlta.Core.Storage;
 using CodeAlta.Desktop.WorkItems;
 using CodeAlta.Orchestration.Hosting;
 using NeoAstra.Rpc;
@@ -432,7 +433,7 @@ internal sealed class WorkItemsService
     // When the file of an item was last written; null when it cannot be read.
     private static DateTimeOffset? Updated(string path)
     {
-        try { return File.Exists(path) ? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero) : null; }
+        try { return ProfileFile.Stat(path) is { } file ? new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero) : null; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 

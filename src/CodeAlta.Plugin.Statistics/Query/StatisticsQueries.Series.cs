@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Store;
 
@@ -7,68 +8,68 @@ namespace CodeAlta.Plugin.Statistics.Query;
 
 public sealed partial class StatisticsQueries
 {
-    private sealed record MetricDef(string Name, FactTable Family, string Aggregate, string Unit, string? Where = null, double Scale = 1d, bool PerUnit = false);
+    private sealed record MetricDef(string Name, FactTable Family, FactMeasure Aggregate, string Unit, FactCondition? Where = null, double Scale = 1d, bool PerUnit = false);
 
     private static readonly FrozenDictionary<string, MetricDef> Metrics = new MetricDef[]
     {
-        new("runs", FactTables.Activity, "SUM(f.runs_started)", "count"),
-        new("runs-completed", FactTables.Activity, "SUM(f.runs_completed)", "count"),
-        new("runs-failed", FactTables.Activity, "SUM(f.runs_failed)", "count"),
-        new("runs-interrupted", FactTables.Activity, "SUM(f.runs_interrupted)", "count"),
-        new("active-time", FactTables.Activity, "SUM(f.active_ms)", "ms"),
-        new("errors", FactTables.Activity, "SUM(f.errors)", "count"),
-        new("compactions", FactTables.Activity, "SUM(f.compactions)", "count"),
-        new("requests", FactTables.Usage, "SUM(f.requests)", "count"),
-        new("tokens", FactTables.Usage, "SUM(f.input_tokens + f.output_tokens)", "tokens"),
-        new("input-tokens", FactTables.Usage, "SUM(f.input_tokens)", "tokens"),
-        new("fresh-input-tokens", FactTables.Usage, "SUM(f.fresh_input_tokens)", "tokens"),
-        new("cache-read-tokens", FactTables.Usage, "SUM(f.cache_read_tokens)", "tokens"),
-        new("cache-write-tokens", FactTables.Usage, "SUM(f.cache_write_tokens)", "tokens"),
-        new("output-tokens", FactTables.Usage, "SUM(f.output_tokens)", "tokens"),
-        new("reasoning-tokens", FactTables.Usage, "SUM(f.reasoning_tokens)", "tokens"),
+        new("runs", FactTables.Activity, SumOf("runs_started"), "count"),
+        new("runs-completed", FactTables.Activity, SumOf("runs_completed"), "count"),
+        new("runs-failed", FactTables.Activity, SumOf("runs_failed"), "count"),
+        new("runs-interrupted", FactTables.Activity, SumOf("runs_interrupted"), "count"),
+        new("active-time", FactTables.Activity, SumOf("active_ms"), "ms"),
+        new("errors", FactTables.Activity, SumOf("errors"), "count"),
+        new("compactions", FactTables.Activity, SumOf("compactions"), "count"),
+        new("requests", FactTables.Usage, SumOf("requests"), "count"),
+        new("tokens", FactTables.Usage, SumOf("input_tokens", "output_tokens"), "tokens"),
+        new("input-tokens", FactTables.Usage, SumOf("input_tokens"), "tokens"),
+        new("fresh-input-tokens", FactTables.Usage, SumOf("fresh_input_tokens"), "tokens"),
+        new("cache-read-tokens", FactTables.Usage, SumOf("cache_read_tokens"), "tokens"),
+        new("cache-write-tokens", FactTables.Usage, SumOf("cache_write_tokens"), "tokens"),
+        new("output-tokens", FactTables.Usage, SumOf("output_tokens"), "tokens"),
+        new("reasoning-tokens", FactTables.Usage, SumOf("reasoning_tokens"), "tokens"),
 
         // Exclude unsampled rows in both periods before ranking/limiting, just as `context-fill` excludes unsampled groups.
-        new("context-samples", FactTables.Usage, "SUM(f.context_samples)", "count", Where: "f.context_samples > 0"),
-        new("tool-calls", FactTables.Tools, "SUM(f.calls)", "count"),
-        new("tool-failures", FactTables.Tools, "SUM(f.failures)", "count"),
-        new("tool-calls-canceled", FactTables.Tools, "SUM(f.canceled)", "count"),
-        new("tool-time", FactTables.Tools, "SUM(f.duration_ms_total)", "ms"),
-        new("tool-bytes-in", FactTables.Tools, "SUM(f.bytes_in)", "bytes"),
-        new("tool-bytes-out", FactTables.Tools, "SUM(f.bytes_out)", "bytes"),
-        new("files-read", FactTables.Tools, "SUM(f.files_read)", "count"),
-        new("files-changed", FactTables.Tools, "SUM(f.files_changed)", "count"),
-        new("lines-added", FactTables.Tools, "SUM(f.lines_added)", "lines"),
-        new("lines-removed", FactTables.Tools, "SUM(f.lines_removed)", "lines"),
-        new("prompts", FactTables.Content, "SUM(f.count)", "count", Where: "f.kind = 0"),
-        new("your-prompts", FactTables.Content, "SUM(f.count)", "count", Where: "f.kind = 0 AND f.sender = 1"),
-        new("prompt-chars", FactTables.Content, "SUM(f.chars)", "count", Where: "f.kind = 0"),
-        new("prompt-words", FactTables.Content, "SUM(f.words)", "count", Where: "f.kind = 0"),
-        new("prompt-files", FactTables.Content, "SUM(f.files)", "count", Where: "f.kind = 0"),
-        new("prompt-directories", FactTables.Content, "SUM(f.directories)", "count", Where: "f.kind = 0"),
-        new("prompt-images", FactTables.Content, "SUM(f.images)", "count", Where: "f.kind = 0"),
-        new("prompt-skills", FactTables.Content, "SUM(f.skills)", "count", Where: "f.kind = 0"),
-        new("answers", FactTables.Content, "SUM(f.count)", "count", Where: "f.kind = 1"),
-        new("answer-chars", FactTables.Content, "SUM(f.chars)", "count", Where: "f.kind = 1"),
-        new("answer-words", FactTables.Content, "SUM(f.words)", "count", Where: "f.kind = 1"),
+        new("context-samples", FactTables.Usage, SumOf("context_samples"), "count", Where: SampledContext()),
+        new("tool-calls", FactTables.Tools, SumOf("calls"), "count"),
+        new("tool-failures", FactTables.Tools, SumOf("failures"), "count"),
+        new("tool-calls-canceled", FactTables.Tools, SumOf("canceled"), "count"),
+        new("tool-time", FactTables.Tools, SumOf("duration_ms_total"), "ms"),
+        new("tool-bytes-in", FactTables.Tools, SumOf("bytes_in"), "bytes"),
+        new("tool-bytes-out", FactTables.Tools, SumOf("bytes_out"), "bytes"),
+        new("files-read", FactTables.Tools, SumOf("files_read"), "count"),
+        new("files-changed", FactTables.Tools, SumOf("files_changed"), "count"),
+        new("lines-added", FactTables.Tools, SumOf("lines_added"), "lines"),
+        new("lines-removed", FactTables.Tools, SumOf("lines_removed"), "lines"),
+        new("prompts", FactTables.Content, SumOf("count"), "count", Where: OneOf("kind", 0)),
+        new("your-prompts", FactTables.Content, SumOf("count"), "count", Where: YourPrompts()),
+        new("prompt-chars", FactTables.Content, SumOf("chars"), "count", Where: OneOf("kind", 0)),
+        new("prompt-words", FactTables.Content, SumOf("words"), "count", Where: OneOf("kind", 0)),
+        new("prompt-files", FactTables.Content, SumOf("files"), "count", Where: OneOf("kind", 0)),
+        new("prompt-directories", FactTables.Content, SumOf("directories"), "count", Where: OneOf("kind", 0)),
+        new("prompt-images", FactTables.Content, SumOf("images"), "count", Where: OneOf("kind", 0)),
+        new("prompt-skills", FactTables.Content, SumOf("skills"), "count", Where: OneOf("kind", 0)),
+        new("answers", FactTables.Content, SumOf("count"), "count", Where: OneOf("kind", 1)),
+        new("answer-chars", FactTables.Content, SumOf("chars"), "count", Where: OneOf("kind", 1)),
+        new("answer-words", FactTables.Content, SumOf("words"), "count", Where: OneOf("kind", 1)),
 
         // The reasonings a model showed, and the summaries of the ones it did not: what was written, not the tokens it cost.
-        new("reasonings", FactTables.Content, "SUM(f.count)", "count", Where: "f.kind IN (2, 3)"),
-        new("reasoning-chars", FactTables.Content, "SUM(f.chars)", "count", Where: "f.kind IN (2, 3)"),
-        new("instructions", FactTables.Content, "SUM(f.count)", "count", Where: "f.kind = 4"),
-        new("instruction-chars", FactTables.Content, "SUM(f.chars)", "count", Where: "f.kind = 4"),
-        new("instruction-tokens", FactTables.Content, "SUM(f.approx_tokens)", "tokens", Where: "f.kind = 4"),
-        new("cost", FactTables.Cost, "SUM(f.total_micro)", "cost", Scale: 1e-6, PerUnit: true),
+        new("reasonings", FactTables.Content, SumOf("count"), "count", Where: OneOf("kind", 2, 3)),
+        new("reasoning-chars", FactTables.Content, SumOf("chars"), "count", Where: OneOf("kind", 2, 3)),
+        new("instructions", FactTables.Content, SumOf("count"), "count", Where: OneOf("kind", 4)),
+        new("instruction-chars", FactTables.Content, SumOf("chars"), "count", Where: OneOf("kind", 4)),
+        new("instruction-tokens", FactTables.Content, SumOf("approx_tokens"), "tokens", Where: OneOf("kind", 4)),
+        new("cost", FactTables.Cost, SumOf("total_micro"), "cost", Scale: 1e-6, PerUnit: true),
 
         // The runs of scripts of Code Mode: a run is counted when it starts, what it did when it ends.
-        new("script-calls", FactTables.Tools, "SUM(f.script_calls)", "count"),
-        new("script-runs", FactTables.Scripts, "SUM(f.runs_started)", "count"),
-        new("script-runs-completed", FactTables.Scripts, "SUM(f.runs_completed)", "count"),
-        new("script-runs-failed", FactTables.Scripts, "SUM(f.runs_failed)", "count"),
-        new("script-runs-cancelled", FactTables.Scripts, "SUM(f.runs_cancelled)", "count"),
-        new("script-runs-interrupted", FactTables.Scripts, "SUM(f.runs_interrupted)", "count"),
-        new("script-time", FactTables.Scripts, "SUM(f.duration_ms)", "ms"),
-        new("script-wait-time", FactTables.Scripts, "SUM(f.wait_ms)", "ms"),
-        new("script-sessions", FactTables.Scripts, "SUM(f.sessions_started)", "count"),
+        new("script-calls", FactTables.Tools, SumOf("script_calls"), "count"),
+        new("script-runs", FactTables.Scripts, SumOf("runs_started"), "count"),
+        new("script-runs-completed", FactTables.Scripts, SumOf("runs_completed"), "count"),
+        new("script-runs-failed", FactTables.Scripts, SumOf("runs_failed"), "count"),
+        new("script-runs-cancelled", FactTables.Scripts, SumOf("runs_cancelled"), "count"),
+        new("script-runs-interrupted", FactTables.Scripts, SumOf("runs_interrupted"), "count"),
+        new("script-time", FactTables.Scripts, SumOf("duration_ms"), "ms"),
+        new("script-wait-time", FactTables.Scripts, SumOf("wait_ms"), "ms"),
+        new("script-sessions", FactTables.Scripts, SumOf("sessions_started"), "count"),
     }.ToFrozenDictionary(static metric => metric.Name, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -238,7 +239,11 @@ public sealed partial class StatisticsQueries
             }
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (quarter, session, project) in sql.Query(builder.ToString(), static reader => ((int)reader.GetInt64(0), reader.GetString(1), reader.GetString(2)), [.. args]))
+            foreach (var (quarter, session, project) in sql.Documents is { } documents
+                ? DocumentFacts(documents, query, plan.Range, FactTables.Activity, applyOrigin: false, join: true)
+                    .Where(pair => pair.Fact.Number("active_ms") > 0 || pair.Fact.Number("runs_started") > 0)
+                    .Select(pair => ((int)pair.Fact.Number("q"), pair.Fact.Text("session_id"), SessionGroup(query, group ?? "project", pair.Session))).ToList()
+                : sql.Query(builder.ToString(), static reader => ((int)reader.GetInt64(0), reader.GetString(1), reader.GetString(2)), [.. args]))
             {
                 var bucket = plan.OfQuarter(quarter);
                 if (bucket < 0 || !seen.Add(bucket.ToString(CultureInfo.InvariantCulture) + "|" + session))
@@ -283,7 +288,12 @@ public sealed partial class StatisticsQueries
             startBuilder.Append(started.Count == 0 ? " AND 0" : " AND s.session_id IN (" + string.Join(", ", started.Select(id => StartArg(id))) + ")");
         }
 
-        foreach (var (firstMs, project) in sql.Query(startBuilder.ToString(), static reader => (reader.GetInt64(0), reader.GetString(1)), [.. startArgs]))
+        foreach (var (firstMs, project) in sql.Documents is { } startedDocuments
+            ? startedDocuments.Rows("session", new ProfileFilter("first_ms", lower * QuarterHour.Milliseconds, ProfileComparison.AtLeast),
+                    new ProfileFilter("first_ms", upper * QuarterHour.Milliseconds, ProfileComparison.Less))
+                .Where(row => EqualText(row.Text("provider"), filter.Provider) && InScope(query, row.Text("session_id"), row))
+                .Select(row => (row.Number("first_ms"), SessionGroup(query, group ?? "project", row))).ToList()
+            : sql.Query(startBuilder.ToString(), static reader => (reader.GetInt64(0), reader.GetString(1)), [.. startArgs]))
         {
             var bucket = plan.OfQuarter((int)Math.Floor(firstMs / (double)QuarterHour.Milliseconds));
             if (bucket >= 0)
@@ -425,7 +435,7 @@ public sealed partial class StatisticsQueries
             return values;
         }
 
-        (List<AggRow> Current, List<AggRow>? Previous) Read(FactTable family, string[] aggregates, string? where = null, string[]? groups = null)
+        (List<AggRow> Current, List<AggRow>? Previous) Read(FactTable family, FactMeasure[] aggregates, FactCondition? where = null, string[]? groups = null)
             => (Aggregate(sql, query, query.Plan, family, aggregates, groups ?? [], where),
                 query.ComparePlan is { } plan ? Aggregate(sql, query, plan, family, aggregates, groups ?? [], where) : null);
 
@@ -435,7 +445,7 @@ public sealed partial class StatisticsQueries
         var activeTotalBefore = query.ComparePlan is { } before ? DistinctActiveSessions(sql, query, before) : (double?)null;
         tiles.Add(new SummaryTile("sessions", "count", activeTotal, activeTotalBefore, Change(activeTotal, activeTotalBefore), Series(active, 0, query.Plan)));
 
-        var activity = Read(FactTables.Activity, ["SUM(f.runs_started)", "SUM(f.active_ms)", "SUM(f.errors)", "SUM(f.compactions)"]);
+        var activity = Read(FactTables.Activity, [SumOf("runs_started"), SumOf("active_ms"), SumOf("errors"), SumOf("compactions")]);
         if (query.Filter.Origin is { Length: > 0 })
         {
             // Who sent the prompt of a run is known by the table of runs: the tile counts the runs of the origin.
@@ -447,17 +457,17 @@ public sealed partial class StatisticsQueries
         }
         Add("active-time", "ms", Series(activity.Current, 1, query.Plan), activity.Previous is null ? null : Series(activity.Previous, 1, query.ComparePlan!));
 
-        var prompts = Read(FactTables.Content, ["SUM(f.count)"], "f.kind = 0 AND f.sender = 1");
+        var prompts = Read(FactTables.Content, [SumOf("count")], YourPrompts());
         Add("your-prompts", "count", Series(prompts.Current, 0, query.Plan), prompts.Previous is null ? null : Series(prompts.Previous, 0, query.ComparePlan!));
 
-        var usage = Read(FactTables.Usage, ["SUM(f.requests)", "SUM(f.input_tokens + f.output_tokens)", "SUM(f.input_tokens)", "SUM(f.output_tokens)", "SUM(f.fresh_input_tokens)", "SUM(f.cache_read_tokens)", "SUM(f.cache_write_tokens)", "SUM(f.reasoning_tokens)"]);
+        var usage = Read(FactTables.Usage, [SumOf("requests"), SumOf("input_tokens", "output_tokens"), SumOf("input_tokens"), SumOf("output_tokens"), SumOf("fresh_input_tokens"), SumOf("cache_read_tokens"), SumOf("cache_write_tokens"), SumOf("reasoning_tokens")]);
         string[] usageIds = ["requests", "tokens", "input-tokens", "output-tokens", "fresh-input-tokens", "cache-read-tokens", "cache-write-tokens", "reasoning-tokens"];
         for (var index = 0; index < usageIds.Length; index++)
         {
             Add(usageIds[index], index == 0 ? "count" : "tokens", Series(usage.Current, index, query.Plan), usage.Previous is null ? null : Series(usage.Previous, index, query.ComparePlan!));
         }
 
-        var tools = Read(FactTables.Tools, ["SUM(f.calls)", "SUM(f.failures)", "SUM(f.lines_added)", "SUM(f.lines_removed)", "SUM(f.files_changed)"]);
+        var tools = Read(FactTables.Tools, [SumOf("calls"), SumOf("failures"), SumOf("lines_added"), SumOf("lines_removed"), SumOf("files_changed")]);
         string[] toolIds = ["tool-calls", "tool-failures", "lines-added", "lines-removed", "files-changed"];
         string[] toolUnits = ["count", "count", "lines", "lines", "count"];
         for (var index = 0; index < toolIds.Length; index++)
@@ -468,11 +478,11 @@ public sealed partial class StatisticsQueries
         Add("errors", "count", Series(activity.Current, 2, query.Plan), activity.Previous is null ? null : Series(activity.Previous, 2, query.ComparePlan!));
         Add("compactions", "count", Series(activity.Current, 3, query.Plan), activity.Previous is null ? null : Series(activity.Previous, 3, query.ComparePlan!));
 
-        var scripts = Read(FactTables.Scripts, ["SUM(f.runs_started)"]);
+        var scripts = Read(FactTables.Scripts, [SumOf("runs_started")]);
         Add("script-runs", "count", Series(scripts.Current, 0, query.Plan), scripts.Previous is null ? null : Series(scripts.Previous, 0, query.ComparePlan!));
 
         // Costs never add up across units: a tile for each unit that has a cost.
-        var cost = Read(FactTables.Cost, ["SUM(f.total_micro)"], null, ["unit"]);
+        var cost = Read(FactTables.Cost, [SumOf("total_micro")], null, ["unit"]);
         var costs = new List<SummaryTile>();
         foreach (var unit in cost.Current.Select(static row => row.Keys[0]).Concat(cost.Previous?.Select(static row => row.Keys[0]) ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {

@@ -5,7 +5,6 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
-using CodeAlta.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Server.Storage.Sqlite;
@@ -47,7 +46,7 @@ public sealed class SqliteCoordinatorStoreOptions
 /// another and none needs a retry; reads open pooled connections of their own and never wait for the writer. WAL does
 /// not work on a network file system: the database belongs on a local disk.
 /// </remarks>
-public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomationStore
+public sealed partial class SqliteCoordinatorStore : IServerStore
 {
     private const string MigrationResourcePrefix = "CodeAlta.Server.Storage.Sqlite.Migrations.";
     private const string FactsStream = "facts";
@@ -59,7 +58,6 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
     private readonly TimeProvider _time;
     private readonly string _writeConnectionString;
     private readonly string _readConnectionString;
-    private readonly DocumentDatabase? _documents;
     private readonly Channel<WriteItem> _writes;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private SqliteConnection? _writer;
@@ -78,7 +76,6 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
         _options = options;
         _time = options.TimeProvider;
         DatabasePath = Path.GetFullPath(options.DatabasePath);
-        _documents = DocumentDatabase.For(DatabasePath, reuseQueries: true);
         _writeConnectionString = new SqliteConnectionStringBuilder { DataSource = DatabasePath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString();
         _readConnectionString = new SqliteConnectionStringBuilder { DataSource = DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = true }.ToString();
         _writes = Channel.CreateBounded<WriteItem>(new BoundedChannelOptions(Math.Max(1, options.WriteQueueCapacity))
@@ -109,19 +106,8 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
             if (_writeLoop is not null || _readyReadOnly) return;
             if (_options.ReadOnly)
             {
-                if (!(_documents?.Exists ?? File.Exists(DatabasePath))) throw new FileNotFoundException("The database of the server does not exist.", DatabasePath);
+                if (!File.Exists(DatabasePath)) throw new FileNotFoundException("The database of the server does not exist.", DatabasePath);
                 _readyReadOnly = true;
-                return;
-            }
-
-            if (_documents is not null)
-            {
-                var operation = _documents.Open();
-                using var connection = operation.Connection;
-                Migrate(connection);
-                SealSecretsKeptInClear(connection);
-                operation.Commit();
-                _writeLoop = Task.Factory.StartNew(WriteLoopAsync, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                 return;
             }
 
@@ -166,19 +152,12 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        destinationPath = Path.GetFullPath(destinationPath);
-        if (_documents is not null && CodeAlta.Core.Storage.ProfileDocuments.For(destinationPath) is not null)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            _documents.CopyTo(destinationPath);
-            return;
-        }
         if (File.Exists(destinationPath)) throw new IOException($"The backup '{destinationPath}' exists already.");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
         await Task.Run(() =>
         {
-            using var source = _documents?.Open(readOnly: true).Connection ?? new SqliteConnection(_readConnectionString);
-            if (_documents is null) source.Open();
+            using var source = new SqliteConnection(_readConnectionString);
+            source.Open();
             using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = destinationPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false }.ToString());
             destination.Open();
             source.BackupDatabase(destination);
@@ -1045,13 +1024,11 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
         }
 
         // Pooled read connections keep the file open (on Windows, a temporary folder could not be deleted).
-        if (_documents is null)
+        using (var pooled = new SqliteConnection(_readConnectionString))
         {
-            using var pooled = new SqliteConnection(_readConnectionString);
             SqliteConnection.ClearPool(pooled);
         }
 
-        _documents?.CloseQueries();
         _initGate.Dispose();
     }
 
@@ -1064,8 +1041,8 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
         var failed = true;
         try
         {
-            using var connection = _documents?.Open(readOnly: true).Connection ?? new SqliteConnection(_readConnectionString);
-            if (_documents is null) connection.Open();
+            using var connection = new SqliteConnection(_readConnectionString);
+            connection.Open();
             var result = read(connection);
             failed = false;
             return ValueTask.FromResult(result);
@@ -1116,9 +1093,10 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
 
     private async Task WriteLoopAsync()
     {
+        var connection = _writer!;
         await foreach (var item in _writes.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            item.Run(_writer, _documents);
+            item.Run(connection);
         }
     }
 
@@ -1398,7 +1376,7 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
 
     private abstract class WriteItem
     {
-        public abstract void Run(SqliteConnection? writer, DocumentDatabase? documents);
+        public abstract void Run(SqliteConnection connection);
     }
 
     private sealed class WriteItem<T>(Func<SqliteConnection, SqliteTransaction, T> write, CancellationToken cancellationToken) : WriteItem
@@ -1407,7 +1385,7 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
 
         public Task<T> Task => _completion.Task;
 
-        public override void Run(SqliteConnection? writer, DocumentDatabase? documents)
+        public override void Run(SqliteConnection connection)
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -1417,13 +1395,9 @@ public sealed partial class SqliteCoordinatorStore : ICoordinatorStore, IAutomat
 
             try
             {
-                var operation = documents?.Open();
-                using var projection = operation?.Connection;
-                var connection = writer ?? projection!;
                 using var transaction = connection.BeginTransaction();
                 var result = write(connection, transaction);
                 transaction.Commit();
-                operation?.Commit();
                 _completion.TrySetResult(result);
             }
             catch (Exception exception)

@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog;
 
 /// <summary>
@@ -84,10 +86,11 @@ public sealed class ProjectFileSearchService : IProjectFileSearchService
 
         var usageByPath = await _usageStore.GetUsageByRelativePathAsync(projectRoot, cancellationToken).ConfigureAwait(false);
         var fullPath = ProjectFilePathUtilities.BuildFullPath(projectRoot, normalizedPath);
-        if (File.Exists(fullPath) || Directory.Exists(fullPath))
+        var file = ProfileFile.Exists(fullPath);
+        if (file || ProfileDirectory.Exists(fullPath))
         {
             usageByPath.TryGetValue(normalizedPath, out var usage);
-            var kind = Directory.Exists(fullPath) ? ProjectFileSearchItemKind.Directory : ProjectFileSearchItemKind.File;
+            var kind = file ? ProjectFileSearchItemKind.File : ProjectFileSearchItemKind.Directory;
             var basename = Path.GetFileName(normalizedPath);
             var extension = kind == ProjectFileSearchItemKind.Directory ? string.Empty : Path.GetExtension(basename);
             var parentPath = Path.GetDirectoryName(normalizedPath)?.Replace('\\', '/') ?? string.Empty;

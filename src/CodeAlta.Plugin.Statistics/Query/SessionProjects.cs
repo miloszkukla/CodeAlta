@@ -60,12 +60,21 @@ internal sealed class SessionProjects
         // An identifier the catalog has in another case is the identifier of another project all the same.
         var known = projects.Select(static project => project.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var pairs = new List<(string FolderKey, string Recorded)>();
-        foreach (var chunk in folders.Keys.Chunk(400))
+        if (sql.Documents is { } documents)
         {
-            pairs.AddRange(sql.Query(
-                $"SELECT DISTINCT folder_key, project_ref FROM {prefix}session WHERE project_ref IS NOT NULL AND project_ref <> '' AND folder_key IN ({string.Join(", ", chunk.Select(static (_, index) => "@p" + index))})",
-                static reader => (reader.GetString(0), reader.GetString(1)),
-                [.. chunk.Cast<object?>()]));
+            pairs.AddRange(documents.Rows("session")
+                .Select(row => (FolderKey: row.Text("folder_key"), Recorded: row.Text("project_ref")))
+                .Where(pair => pair.Recorded.Length > 0 && folders.ContainsKey(pair.FolderKey)).Distinct());
+        }
+        else
+        {
+            foreach (var chunk in folders.Keys.Chunk(400))
+            {
+                pairs.AddRange(sql.Query(
+                    $"SELECT DISTINCT folder_key, project_ref FROM {prefix}session WHERE project_ref IS NOT NULL AND project_ref <> '' AND folder_key IN ({string.Join(", ", chunk.Select(static (_, index) => "@p" + index))})",
+                    static reader => (reader.GetString(0), reader.GetString(1)),
+                    [.. chunk.Cast<object?>()]));
+            }
         }
 
         var adoptions = pairs

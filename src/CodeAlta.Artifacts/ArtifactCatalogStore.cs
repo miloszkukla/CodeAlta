@@ -149,6 +149,7 @@ public sealed class ArtifactCatalogStore
         + "title, description, icon, color, banner_path, labels_json, needs_trust, state, problem_code, problem_message, updated_utc_ticks, manifest_stamp";
 
     private readonly IApplicationDatabase _database;
+    private readonly ArtifactCatalogDocuments? _documents;
 
     /// <summary>Creates the store.</summary>
     /// <param name="database">The application database of the instance.</param>
@@ -157,6 +158,8 @@ public sealed class ArtifactCatalogStore
     {
         ArgumentNullException.ThrowIfNull(database);
         _database = database;
+        if (database.Documents is { } documents)
+            _documents = new ArtifactCatalogDocuments(documents, database.DatabasePath);
     }
 
     /// <summary>Gets the number of times the file of the database was replaced: its rows are then to read again from the files.</summary>
@@ -170,7 +173,8 @@ public sealed class ArtifactCatalogStore
     /// <returns>A task that ends when the tables are there.</returns>
     /// <exception cref="ApplicationDatabaseNewerVersionException">The tables were written by a newer build: they are left alone.</exception>
     public ValueTask MigrateAsync(CancellationToken cancellationToken = default)
-        => _database.MigrateAsync(Owner, TablePrefix, SchemaVersion, static async (connection, fromVersion, _, token) =>
+        => _documents is { } documents ? new ValueTask(Task.Run(() => documents.Migrate(cancellationToken), cancellationToken))
+            : _database.MigrateAsync(Owner, TablePrefix, SchemaVersion, static async (connection, fromVersion, _, token) =>
         {
             if (fromVersion != 0)
             {
@@ -220,6 +224,11 @@ public sealed class ArtifactCatalogStore
     /// <returns>A task that ends when the empty tables are there.</returns>
     public async ValueTask ResetAsync(CancellationToken cancellationToken = default)
     {
+        if (_documents is not null)
+        {
+            await ApplyAsync([], [], replaceAll: true, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await _database.DropTablesAsync(Owner, TablePrefix, cancellationToken).ConfigureAwait(false);
         await MigrateAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -229,7 +238,8 @@ public sealed class ArtifactCatalogStore
     /// <returns>Whether the two tables agree.</returns>
     /// <exception cref="SqliteException">A table is missing, or is not the one this version makes.</exception>
     public ValueTask<bool> IsConsistentAsync(CancellationToken cancellationToken = default)
-        => _database.ReadAsync(Owner, static async (connection, token) =>
+        => _documents is { } documents ? new ValueTask<bool>(Task.Run(documents.IsConsistent, cancellationToken))
+            : _database.ReadAsync(Owner, static async (connection, token) =>
         {
             await using var command = connection.CreateCommand();
             command.CommandText = $"SELECT (SELECT COUNT(*) FROM {Items}) = (SELECT COUNT(*) FROM {Fts}) AND NOT EXISTS (SELECT 1 FROM {Items} i WHERE NOT EXISTS (SELECT 1 FROM {Fts} WHERE rowid = i.id));";
@@ -241,7 +251,8 @@ public sealed class ArtifactCatalogStore
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The stamp of each copy, by its location key.</returns>
     public ValueTask<Dictionary<string, string>> ReadStampsAsync(string scope, CancellationToken cancellationToken = default)
-        => _database.ReadAsync(Owner, async (connection, token) =>
+        => _documents is { } documents ? new ValueTask<Dictionary<string, string>>(Task.Run(() => documents.ReadStamps(scope), cancellationToken))
+            : _database.ReadAsync(Owner, async (connection, token) =>
         {
             var stamps = new Dictionary<string, string>(StringComparer.Ordinal);
             await using var command = connection.CreateCommand();
@@ -264,6 +275,8 @@ public sealed class ArtifactCatalogStore
         ArgumentNullException.ThrowIfNull(upserts);
         ArgumentNullException.ThrowIfNull(removals);
         if (upserts.Count == 0 && removals.Count == 0 && !replaceAll) return ValueTask.CompletedTask;
+        if (_documents is { } documents)
+            return new ValueTask(Task.Run(() => documents.Apply(upserts, removals, replaceAll, cancellationToken), cancellationToken));
         return _database.WriteAsync(Owner, async (connection, token) =>
         {
             if (replaceAll) await ExecuteAsync(connection, $"DELETE FROM {Fts}; DELETE FROM {Items};", token).ConfigureAwait(false);
@@ -330,6 +343,8 @@ public sealed class ArtifactCatalogStore
     public ValueTask<ArtifactCatalogResult> QueryAsync(ArtifactCatalogQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
+        if (_documents is { } documents)
+            return new ValueTask<ArtifactCatalogResult>(Task.Run(() => documents.Query(query), cancellationToken));
         var match = BuildMatch(query.Text);
         // Words of which none can be searched (punctuation alone) find nothing, rather than everything.
         if (match is null && !string.IsNullOrWhiteSpace(query.Text)) return ValueTask.FromResult(new ArtifactCatalogResult([], false));
@@ -399,10 +414,16 @@ public sealed class ArtifactCatalogStore
     // and the last one as the start of a word, which is how a search box is typed in. Null when there is no word.
     internal static string? BuildMatch(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return null;
+        var terms = Words(text, 16);
+        return terms.Count == 0 ? null : string.Join(' ', terms.Select(static term => $"\"{term}\"")) + "*";
+    }
+
+    internal static IReadOnlyList<string> Words(string? text, int limit)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return [];
         // A word is a run of letters and digits, as the index reads them: nothing else of the text reaches the query.
         var terms = new List<string>();
-        for (var index = 0; index < text.Length && terms.Count < 16;)
+        for (var index = 0; index < text.Length && terms.Count < limit;)
         {
             if (!char.IsLetterOrDigit(text[index]))
             {
@@ -412,10 +433,10 @@ public sealed class ArtifactCatalogStore
 
             var start = index;
             while (index < text.Length && char.IsLetterOrDigit(text[index])) index++;
-            terms.Add($"\"{text[start..index]}\"");
+            terms.Add(text[start..index]);
         }
 
-        return terms.Count == 0 ? null : string.Join(' ', terms) + "*";
+        return terms;
     }
 
     private static ArtifactCatalogItem Read(SqliteDataReader reader)

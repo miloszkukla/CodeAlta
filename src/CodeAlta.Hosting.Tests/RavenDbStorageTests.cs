@@ -80,7 +80,7 @@ public sealed class RavenDbStorageTests
         using var first = profile.Open(profile.Left);
         foreach (var name in new[] { "artifacts/origin.key", "plugin-data/builtin_artifact-drives/google.json",
             "plugin-data/builtin_pseudonymizer/key", "plugin-data/builtin_mobile/mobile-access.json",
-            "fleet/telemetry.json", "fleet/update.json", "sessions/leases/example.lease" })
+            "fleet/moves/bundles/id/repo.patch", "browser/downloads/item", "scratchpad/scripts/run.js", "fleet/telemetry.json", "fleet/update.json", "sessions/leases/example.lease" })
             Assert.IsFalse(ProfileFile.IsRemote(Path.Combine(profile.Left, name)), name);
         var path = Path.Combine(profile.Left, "sessions", "example.attachments", "Résumé #1.lock");
         ProfileFile.WriteAllText(path, "abc");
@@ -157,7 +157,11 @@ public sealed class RavenDbStorageTests
         };
         var journals = new SessionViewJournalStore(left);
         await journals.EnsureHeaderAsync(session);
+        await journals.AppendStateAsync(session, new SessionViewLocalState { ProviderKey = "openai", ModelId = "first" });
         var other = new SessionViewJournalStore(right);
+        Assert.AreEqual("first", (await other.ReadLatestStateAsync(session.SessionId, now))?.ModelId);
+        await journals.AppendStateAsync(session, new SessionViewLocalState { ProviderKey = "openai", ModelId = "updated" });
+        Assert.AreEqual("updated", (await other.ReadLatestStateAsync(session.SessionId, now))?.ModelId);
         Assert.IsNotNull(await other.ReadHeaderAsync(session.SessionId, now));
         Assert.IsFalse(Directory.Exists(left.SessionsRoot));
         Assert.IsFalse(File.Exists(left.ApplicationDatabasePath));
@@ -165,37 +169,39 @@ public sealed class RavenDbStorageTests
     }
 
     [TestMethod]
-    public async Task PluginTransactionsCommitStructuredRowsAndNeverOpenADatabaseFile()
+    public async Task NativeQueriesPageFilterAndMultiLoadAcrossOpenClientsWithoutSql()
     {
         using var profile = new TestProfile();
         using var first = profile.Open(profile.Left);
         using var second = profile.Open(profile.Right);
         await using var a = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Left });
         await using var b = ApplicationDatabase.Create(new CatalogOptions { GlobalRoot = profile.Right });
-        await a.WriteAsync("test", async (connection, token) =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "CREATE TABLE example (name TEXT); INSERT INTO example VALUES ('Raven');";
-            await command.ExecuteNonQueryAsync(token);
-        });
-        var rows = Path.Combine(b.DatabasePath, "rows", "t_example") + Path.DirectorySeparatorChar;
-        var row = ProfileDocuments.For(b.DatabasePath)!.List(rows).Single();
-        using var json = JsonDocument.Parse(row.Content);
-        Assert.AreEqual("Raven", json.RootElement.GetProperty("Columns").GetProperty("name").GetString());
-        await b.WriteAsync("test", async (connection, token) =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE example SET name = 'Changed 🤷𐐷';";
-            await command.ExecuteNonQueryAsync(token);
-        });
-        Assert.AreEqual("Changed 🤷𐐷", await a.ReadAsync("test", async (connection, token) =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT name FROM example;";
-            return (string)(await command.ExecuteScalarAsync(token))!;
-        }));
-        Assert.IsFalse(File.Exists(a.DatabasePath));
-        Assert.IsFalse(File.Exists(b.DatabasePath));
+        var left = Path.Combine(a.DatabasePath, "items") + Path.DirectorySeparatorChar;
+        var right = Path.Combine(b.DatabasePath, "items") + Path.DirectorySeparatorChar;
+        var items = Enumerable.Range(0, 150).Select(i => new ProfileChange(left + i,
+            Encoding.UTF8.GetBytes($$"""{"Name":"Hello Raven","Count":{{i}},"Body":"green wooded valley"}"""), "", Json: true)).ToArray();
+        a.Documents!.Commit(items);
+        var store = b.Documents!;
+        var matches = store.Query(right, new ProfileFilter("Name", "Hello Raven"),
+            new ProfileFilter("Count", 10L, ProfileComparison.AtLeast));
+        Assert.HasCount(140, matches);
+        Assert.HasCount(140, matches.Select(doc => doc.Path).Distinct().ToArray());
+        Assert.IsEmpty(store.Query(right, new ProfileFilter("Name", "hello raven")));
+        Assert.HasCount(150, store.Query(right, new ProfileFilter("Name", "Hello", ProfileComparison.StartsWith)));
+        Assert.HasCount(150, store.Query(right, new ProfileFilter("Body", "green valley", ProfileComparison.Search)));
+        Assert.IsEmpty(store.Query(right, new ProfileFilter("Body", "green orange", ProfileComparison.Search)));
+        Assert.ThrowsExactly<ArgumentException>(() => store.Query(right, new ProfileFilter("Name or true", "a")));
+        var batch = store.GetMany([right + "10", right + "missing", right + "0", right + "10"]);
+        Assert.AreEqual(right + "10", batch[0]!.Path);
+        Assert.IsNull(batch[1]);
+        Assert.AreEqual(right + "0", batch[2]!.Path);
+        Assert.AreEqual(batch[0]!.Version, batch[3]!.Version);
+        store.Commit([new(right + "10", null, batch[0]!.Version)]);
+        Assert.IsNull(a.Documents.Get(left + "10"));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () =>
+            await a.WriteAsync("test", (_, _) => ValueTask.CompletedTask));
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(a.DatabasePath)));
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(b.DatabasePath)));
     }
 
     [TestMethod]
@@ -214,6 +220,43 @@ public sealed class RavenDbStorageTests
         Assert.IsFalse(ProfileFile.IsRemote(Path.Combine(profile.Left, "auth", "token.json")));
         Assert.IsFalse(ProfileFile.IsRemote(Path.Combine(profile.Left, "secrets", "key")));
         Assert.ThrowsExactly<InvalidDataException>(() => documents.Get(Path.Combine(root, "..", "..", "code.cs")));
+    }
+
+    [TestMethod]
+    public async Task SearchQueriesLiveChunksAndTracksVectorChangesAcrossClients()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        var left = new CatalogOptions { GlobalRoot = profile.Left };
+        var right = new CatalogOptions { GlobalRoot = profile.Right };
+        await using var writer = new CodeAlta.Search.SearchIndexStore(left.SearchDatabasePath);
+        await using var reader = new CodeAlta.Search.SearchIndexStore(right.SearchDatabasePath);
+        var now = DateTimeOffset.UtcNow;
+        var source = new CodeAlta.Search.SearchSourceState("journal:s1", "v1", null, null, 123, null, now);
+        var message = new CodeAlta.Search.SearchDocument("msg:s1/1", CodeAlta.Search.SearchKind.Message,
+            "Cleanup", "Remove the stale worktree", now) { ProjectId = "p1", SessionId = "s1" };
+        Assert.AreEqual(1, await writer.ApplyAsync(new(source, [message]) { Complete = true }));
+        Assert.AreEqual(123L, (await reader.ListSourcesAsync("journal:")).Single().Offset);
+        var documents = second.Documents!;
+        var chunks = Path.Combine(right.SearchDatabasePath, "chunks") + Path.DirectorySeparatorChar;
+        var text = new ProfileFilter("Terms", "stale worktr*", ProfileComparison.Search);
+        Assert.HasCount(1, documents.Query(chunks, text, new ProfileFilter("Info.SessionId", "s1")));
+        Assert.IsEmpty(documents.Query(chunks, text, new ProfileFilter("Info.SessionId", "s2")));
+
+        var set = await writer.OpenVectorSetAsync(new("model", "v1", 4, "", "test"));
+        await using var meaning = new CodeAlta.Search.SearchMeaningIndex(reader);
+        await meaning.LoadAsync();
+        var missing = (await reader.ListMissingVectorsAsync(set.Id, 10)).Single();
+        var vector = new float[] { 1, 0, 0, 0 };
+        await writer.PutVectorsAsync(set.Id, [new(missing.EmbedHash, vector)]);
+        var scope = new CodeAlta.Search.SearchScope { ProjectId = "p1" };
+        Assert.AreEqual(missing.ChunkId, (await meaning.SearchAsync(vector, scope, 5)).Single().ChunkId);
+        await writer.DeleteSourcesAsync([source.Key]);
+        Assert.IsEmpty(await meaning.SearchAsync(vector, scope, 5));
+        Assert.IsEmpty(documents.Query(chunks, text));
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(left.SearchDatabasePath)));
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(right.SearchDatabasePath)));
     }
 
     // Only run against a disposable local database. No destructive cleanup of an existing database.

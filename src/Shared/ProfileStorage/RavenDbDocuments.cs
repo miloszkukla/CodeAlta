@@ -50,6 +50,132 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
 
     public ProfileDocument? Get(string path) => Load(path, metadataOnly: false) is { } doc ? Materialize(doc) : null;
 
+    public IReadOnlyList<ProfileDocument?> GetMany(IReadOnlyList<string> paths)
+        => LoadMany(paths, metadataOnly: false, Materialize);
+
+    private IReadOnlyList<T?> LoadMany<T>(IReadOnlyList<string> paths, bool metadataOnly, Func<JsonElement, T> convert) where T : class
+    {
+        if (paths.Count == 0) return [];
+        var ids = paths.Select(path => Id(Relative(path))).ToArray();
+        using var request = JsonPost(metadataOnly ? "docs?metadataOnly=true" : "docs", writer =>
+        {
+            writer.WriteStartArray("Ids");
+            foreach (var id in ids) writer.WriteStringValue(id);
+            writer.WriteEndArray();
+        });
+        using var response = Send(request);
+        using var body = JsonDocument.Parse(response.Content.ReadAsStream());
+        var results = body.RootElement.GetProperty("Results");
+        if (results.GetArrayLength() != paths.Count) throw new InvalidDataException("Incomplete RavenDB multi-get.");
+        var items = new T?[paths.Count];
+        for (var index = 0; index < items.Length; index++)
+        {
+            var document = results[index];
+            if (document.ValueKind == JsonValueKind.Null) continue;
+            if (!string.Equals(document.GetProperty("@metadata").GetProperty("@id").GetString(), ids[index], StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Unexpected RavenDB document ID.");
+            items[index] = convert(document);
+        }
+        return items;
+    }
+
+    // Only validated field names and fixed operators enter the text. Values including the profile scope
+    // are parameters. Wait on the dynamic index so an immediately preceding save is visible to the caller.
+    public IReadOnlyList<ProfileDocument> Query(string prefix, params ProfileFilter[] filters)
+    {
+        if (filters.Length == 0) return List(prefix);
+        var folder = Relative(prefix);
+        var key = folder.Length == 0 ? _scope : Id(folder) + "/";
+        // The entity collections are homogeneous. Generic directory trees can span several collections.
+        var collection = Collection(folder + "/") switch
+        {
+            "CodeAltaCoordinator" => "CodeAltaCoordinator",
+            "CodeAltaRecords" => "CodeAltaRecords",
+            "CodeAltaSearch" => "CodeAltaSearch",
+            _ => "@all_docs",
+        };
+        var query = new StringBuilder("from ").Append(collection).Append(" as d where startsWith(id(d), $prefix)");
+        for (var i = 0; i < filters.Length; i++)
+        {
+            var filter = filters[i];
+            filter.Validate();
+            var field = "d.Data." + filter.Field;
+            var value = "$p" + i;
+            query.Append(" and ").Append(filter.Comparison switch
+            {
+                ProfileComparison.Equal when filter.Value is string => $"exact({field} = {value})",
+                ProfileComparison.Equal => $"{field} = {value}",
+                ProfileComparison.StartsWith => $"exact(startsWith({field}, {value}))",
+                ProfileComparison.Greater => $"{field} > {value}",
+                ProfileComparison.Less => $"{field} < {value}",
+                ProfileComparison.AtLeast => $"{field} >= {value}",
+                ProfileComparison.AtMost => $"{field} <= {value}",
+                ProfileComparison.Search => $"search({field}, {value}, and)",
+                ProfileComparison.SearchAny => $"search({field}, {value}, or)",
+                _ => throw new ArgumentOutOfRangeException(nameof(filters)),
+            });
+        }
+        query.Append(" order by id(d) limit $start, $size");
+        const int pageSize = 128;
+        var items = new List<ProfileDocument>();
+        while (true)
+        {
+            using var request = JsonPost("queries", writer =>
+            {
+                writer.WriteString("Query", query.ToString());
+                writer.WriteBoolean("WaitForNonStaleResults", true);
+                writer.WriteString("WaitForNonStaleResultsTimeout", "00:00:30");
+                writer.WriteStartObject("QueryParameters");
+                writer.WriteString("prefix", key);
+                writer.WriteNumber("start", items.Count);
+                writer.WriteNumber("size", pageSize);
+                for (var i = 0; i < filters.Length; i++)
+                {
+                    writer.WritePropertyName("p" + i);
+                    switch (filters[i].Value)
+                    {
+                        case string text: writer.WriteStringValue(text); break;
+                        case int number: writer.WriteNumberValue(number); break;
+                        case long number: writer.WriteNumberValue(number); break;
+                        case decimal number: writer.WriteNumberValue(number); break;
+                        case double number: writer.WriteNumberValue(number); break;
+                        case bool flag: writer.WriteBooleanValue(flag); break;
+                        case null: writer.WriteNullValue(); break;
+                        default: throw new ArgumentException("Unsupported query parameter.", nameof(filters));
+                    }
+                }
+                writer.WriteEndObject();
+            });
+            using var response = Send(request);
+            using var body = JsonDocument.Parse(response.Content.ReadAsStream());
+            var result = body.RootElement;
+            if (result.GetProperty("IsStale").GetBoolean()) throw new IOException("RavenDB returned a stale index.");
+            var page = result.GetProperty("Results");
+            foreach (var document in page.EnumerateArray())
+            {
+                if (!document.GetProperty("@metadata").GetProperty("@id").GetString()!.StartsWith(key, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Unexpected RavenDB query result outside the requested prefix.");
+                items.Add(Materialize(document));
+            }
+            if (page.GetArrayLength() < pageSize || result.GetProperty("TotalResults").GetInt64() <= items.Count) return items;
+        }
+    }
+
+    private static HttpRequestMessage JsonPost(string endpoint, Action<Utf8JsonWriter> write)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            write(writer);
+            writer.WriteEndObject();
+        }
+        EncodeSurrogatePairs(buffer);
+        var content = new ByteArrayContent(buffer.GetBuffer(), 0, (int)buffer.Length);
+        content.Headers.ContentType = new("application/json");
+        return new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = content };
+    }
+
     public ProfileFileInfo? Stat(string path) => Load(path, metadataOnly: true) is { } doc ? Describe(doc) : null;
 
     public IReadOnlyList<ProfileDocument> List(string prefix) => Scan(prefix, metadataOnly: false, Materialize);
@@ -117,7 +243,7 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
         byte[] content;
         if (document.TryGetProperty("Data", out var data))
         {
-            // Structured records (including SQL rows) are editable and queryable in Studio.
+            // Structured records are queryable in Studio.
             using var buffer = new MemoryStream();
             using (var writer = new Utf8JsonWriter(buffer)) data.WriteTo(writer);
             content = buffer.ToArray();
@@ -140,6 +266,12 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
     {
         if (changes.Count == 0) return [];
         using var body = new MemoryStream();
+        // Unconditional replacement of an attachment by text must remove its old bytes in the
+        // same batch. Read just the metadata of the affected IDs in a single request.
+        var uncheckedPaths = changes.Where(change => change.ExpectedVersion is null && change.Content is not null)
+            .Select(change => change.Path).ToArray();
+        var previous = LoadMany(uncheckedPaths, metadataOnly: true, Describe);
+        var previousIndex = 0;
         var parts = new List<byte[]>();
         var indices = new int[changes.Count];
         var attachments = new bool[changes.Count];
@@ -165,8 +297,8 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
                 writer.WriteEndObject();
 
                 if (change.Content is null) continue;
-                if (!binary && expected is null)
-                    attached = Stat(change.Path)?.Version.StartsWith(Attached, StringComparison.Ordinal) == true;
+                if (expected is null)
+                    attached = previous[previousIndex++]?.Version.StartsWith(Attached, StringComparison.Ordinal) == true;
                 if (binary || attached)
                 {
                     indices[i] = index++;
@@ -309,7 +441,10 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
 
     private static string Collection(string path)
     {
-        if (path.Contains(".sqlite3/", StringComparison.Ordinal)) return "CodeAltaDatabaseRecords";
+        if (path.StartsWith("coordinator/", StringComparison.Ordinal)) return "CodeAltaCoordinator";
+        if (path.Contains("/search.sqlite3/", StringComparison.Ordinal)) return "CodeAltaSearch";
+        if (path.Contains("/alta.sqlite3/", StringComparison.Ordinal)) return "CodeAltaRecords";
+        if (path.StartsWith("saved_statistics_after_deleted_sessions/", StringComparison.Ordinal)) return "CodeAltaStatisticsArchives";
         if (path.Contains(".attachments/", StringComparison.Ordinal)) return "CodeAltaAttachments";
         if (path.EndsWith(".jsonl", StringComparison.Ordinal)) return "CodeAltaJournals";
         return path.Split('/')[0] switch

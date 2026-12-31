@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Server.Api;
@@ -29,12 +30,19 @@ internal sealed class TestClock(DateTimeOffset start) : TimeProvider
 /// <summary>A folder of its own, deleted at the end of the test.</summary>
 internal sealed class TempDirectory : IDisposable
 {
+    private IDisposable? _registration;
+
     public TempDirectory() => Directory.CreateDirectory(Path);
+
+    // Machine-local setup codes, locks, service state and key material still belong to this host.
+    internal void UseDocuments() => _registration ??= ProfileDocuments.Register(Path, new InMemoryProfileDocuments(),
+        static path => path.Split('/')[0] is "coordinator" or "backups" or "instance-id" or "devtunnel.json");
 
     public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "altaserver-tests", Guid.NewGuid().ToString("N"));
 
     public void Dispose()
     {
+        _registration?.Dispose();
         try
         {
             Directory.Delete(Path, recursive: true);
@@ -169,6 +177,8 @@ internal sealed class ServerFixture : IAsyncDisposable
     {
         var owned = root is null ? new TempDirectory() : null;
         root ??= owned!;
+        // Run the same HTTP and service contracts with the document coordinator, including restarts.
+        if (Environment.GetEnvironmentVariable("CODEALTA_TEST_SERVER_DOCUMENTS") == "1") root.UseDocuments();
         clock ??= new TestClock(DateTimeOffset.UtcNow);
         var options = new CoordinatorServerOptions
         {
@@ -190,7 +200,13 @@ internal sealed class ServerFixture : IAsyncDisposable
     public T GetService<T>() where T : notnull => Server.Services.GetRequiredService<T>();
 
     /// <summary>Whether the files of the database (its write-ahead log included) hold a text, as UTF-8 bytes.</summary>
-    public bool DatabaseHolds(string text) => DatabaseFilesHold(Server.Paths.DatabasePath, text);
+    public bool DatabaseHolds(string text)
+    {
+        var prefix = Path.Combine(Server.Paths.DataRoot, "coordinator") + Path.DirectorySeparatorChar;
+        if (ProfileDocuments.For(prefix) is not { } store) return DatabaseFilesHold(Server.Paths.DatabasePath, text);
+        var bytes = Encoding.UTF8.GetBytes(text);
+        return store.List(prefix).Any(d => d.Content.AsSpan().IndexOf(bytes) >= 0);
+    }
 
     /// <summary>Whether the files of a SQLite database (its write-ahead log included) hold a text, as UTF-8 bytes.</summary>
     public static bool DatabaseFilesHold(string databasePath, string text)

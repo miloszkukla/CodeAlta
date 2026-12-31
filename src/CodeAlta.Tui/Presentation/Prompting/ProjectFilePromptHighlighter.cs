@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using XenoAtom.Terminal.UI.Styling;
 using XenoAtom.Terminal.UI.Text;
 using XenoAtom.Ansi;
@@ -47,9 +48,9 @@ internal static class ProjectFilePromptHighlighter
             var fullPath = Path.Combine(
                 Path.GetFullPath(projectRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                 normalizedPath.Replace('/', Path.DirectorySeparatorChar));
-            return File.Exists(fullPath) || Directory.Exists(fullPath);
+            return ProfileFile.Exists(fullPath) || ProfileDirectory.Exists(fullPath);
         }
-        catch (ArgumentException)
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
         {
             return false;
         }

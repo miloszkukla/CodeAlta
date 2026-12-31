@@ -71,7 +71,9 @@ public sealed partial class StatisticsQueries
         {
             var sessionProjects = SessionProjects.Read(sql, P, projects);
             var table = FactTables.Details.TableName(P, RollupLevel.Quarter);
-            var rows = sql.Query(
+            var rows = sql.Documents is { } documents
+                ? DocumentSkillUse(documents, sessionProjects, lower, upper)
+                : sql.Query(
                 $"SELECT s.project_ref, s.folder_key, COALESCE(s.space_id, ''), f.name, f.q, SUM(f.n) FROM {table} f"
                 + $" LEFT JOIN {P}session s ON s.session_id = f.session_id"
                 + $" WHERE f.q >= @p0 AND f.q < @p1 AND {ListsWhere(SkillPreferenceLists)} AND f.name <> ''"
@@ -164,7 +166,7 @@ public sealed partial class StatisticsQueries
         var single = BucketPlan.Single(query.Range, query.WeekStart, Days);
         var uses = new Dictionary<string, NamedUse>(StringComparer.Ordinal);
         // Grouped by session, the quarter hours are read: the sessions of a name and its last use come with its counts.
-        foreach (var row in Aggregate(sql, query, single, FactTables.Details, ["SUM(f.n)", "MAX(f.q)"], ["list", "name", "session", "project", "space"], ListsWhere(lists)))
+        foreach (var row in Aggregate(sql, query, single, FactTables.Details, [SumOf("n"), MaximumOf("q")], ["list", "name", "session", "project", "space"], ListsCondition(lists)))
         {
             if (row.Values[0] <= 0 || !Enum.TryParse<DetailList>(row.Keys[0], out var list) || row.Keys[1].Length == 0)
             {
@@ -190,7 +192,7 @@ public sealed partial class StatisticsQueries
             return result;
         }
 
-        foreach (var row in Aggregate(sql, query, query.Plan, FactTables.Details, ["SUM(f.n)"], ["name"], ListsWhere(lists), Restrict("name", names)))
+        foreach (var row in Aggregate(sql, query, query.Plan, FactTables.Details, [SumOf("n")], ["name"], ListsCondition(lists), Restrict("name", names)))
         {
             if (!result.TryGetValue(row.Keys[0], out var values))
             {

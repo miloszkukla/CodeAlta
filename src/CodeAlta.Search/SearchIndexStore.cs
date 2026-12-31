@@ -1,6 +1,5 @@
 using System.Text;
 using CodeAlta.Catalog;
-using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Search;
@@ -69,8 +68,8 @@ public sealed record SearchIndexCounts
 public sealed record SearchSourceSummary(string Family, long Sources, DateTimeOffset? LastCheck, long Failed, string? LastError);
 
 /// <summary>
-/// The search index of an instance: <c>data/search.sqlite3</c>, a second <see cref="ApplicationDatabase"/> without backups.
-/// Its items, their chunks with an FTS5 table over them, the vectors of the chunks and the activity of search.
+/// The search index of an instance. A document profile stores sources, items, searchable chunks, vectors and activity
+/// directly. A local profile uses <c>data/search.sqlite3</c> with FTS5.
 /// </summary>
 public sealed partial class SearchIndexStore : IAsyncDisposable
 {
@@ -81,6 +80,7 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     private const int SchemaVersion = 3;
 
     private readonly ApplicationDatabase _database;
+    private readonly SearchDocumentIndex? _documents;
     private readonly SemaphoreSlim _openGate = new(1, 1);
     private readonly Lock _countsGate = new();
     private bool _opened;
@@ -100,6 +100,7 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
             BackupDirectory = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!, "search-backups-unused"),
             SlowWriteThreshold = TimeSpan.FromSeconds(5),
         });
+        if (_database.Documents is { } documents) _documents = new SearchDocumentIndex(documents, _database.DatabasePath);
     }
 
     /// <summary>Gets the file.</summary>
@@ -116,12 +117,12 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>A task.</returns>
     public async ValueTask OpenAsync(CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _opened)) return;
+        if (_documents is not null || Volatile.Read(ref _opened)) return;
         await _openGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (_opened) return;
-            if (!ProfileFile.IsRemote(Path)) Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
             try
             {
                 await _database.MigrateAsync(Owner, Prefix, SchemaVersion, MigrateAsync, cancellationToken).ConfigureAwait(false);
@@ -206,6 +207,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>The state.</returns>
     public async ValueTask<SearchSourceState?> GetSourceAsync(string key, CancellationToken cancellationToken = default)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.Source(key), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync(Owner, async (connection, token) =>
         {
@@ -224,6 +227,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     public async ValueTask<IReadOnlyList<SearchSourceState>> ListSourcesAsync(string prefix, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(prefix);
+        if (_documents is { } index)
+            return await Task.Run(() => index.Sources(prefix), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyList<SearchSourceState>>(Owner, async (connection, token) =>
         {
@@ -252,6 +257,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     public async ValueTask<int> ApplyAsync(SearchSourceUpdate update, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(update);
+        if (_documents is { } index)
+            return await Task.Run(() => index.Apply(update, cancellationToken), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         var changed = false;
         var count = await _database.WriteAsync(Owner, async (connection, token) =>
@@ -300,6 +307,11 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     public async ValueTask SaveSourceAsync(SearchSourceState source, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (_documents is { } index)
+        {
+            await Task.Run(() => index.SaveSource(source, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         await _database.WriteAsync(Owner, async (connection, token) => { await UpsertSourceAsync(connection, source, token).ConfigureAwait(false); }, cancellationToken).ConfigureAwait(false);
     }
@@ -333,6 +345,11 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(keys);
         if (keys.Count == 0) return;
+        if (_documents is { } index)
+        {
+            await Task.Run(() => index.DeleteSources(keys, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         var changed = false;
         await _database.WriteAsync(Owner, async (connection, token) =>
@@ -360,6 +377,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     public async ValueTask<int> DeleteContentAsync(string? projectId, string? spaceId, CancellationToken cancellationToken = default)
     {
         if (projectId is null && spaceId is null) return 0;
+        if (_documents is { } index)
+            return await Task.Run(() => index.DeleteContent(projectId, spaceId, cancellationToken), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         var removed = await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -391,6 +410,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>The titles by session.</returns>
     public async ValueTask<IReadOnlyDictionary<string, string>> GetSessionTitlesAsync(CancellationToken cancellationToken = default)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.SessionTitles(), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyDictionary<string, string>>(Owner, async (connection, token) =>
         {
@@ -412,6 +433,11 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(sessionId);
         ArgumentNullException.ThrowIfNull(title);
+        if (_documents is { } index)
+        {
+            await Task.Run(() => index.Retitle(sessionId, title, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         await _database.WriteAsync(Owner, async (connection, token) =>
         {
@@ -441,8 +467,13 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     }
 
     /// <summary>Finds chunks by words, in a scope, the best first.</summary>
-    internal async ValueTask<IReadOnlyList<WordsCandidate>> SearchWordsAsync(string match, SearchScope scope, int limit, CancellationToken cancellationToken)
+    internal async ValueTask<IReadOnlyList<WordsCandidate>> SearchWordsAsync(string query, SearchScope scope, int limit, CancellationToken cancellationToken,
+        bool any = false, bool prefixLastTerm = false, IReadOnlySet<string>? leftOut = null)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.SearchWords(query, any, prefixLastTerm, leftOut, scope, limit, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var match = SearchText.BuildMatch(query, any, prefixLastTerm, leftOut);
+        if (match is null) return [];
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyList<WordsCandidate>>(Owner, async (connection, token) =>
         {
@@ -483,6 +514,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <param name="cancellationToken">Cancels.</param>
     internal async ValueTask<(long Chunks, IReadOnlyDictionary<string, long> Documents)> CountTermsAsync(IReadOnlyCollection<string> terms, CancellationToken cancellationToken)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.CountTerms(terms), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<(long, IReadOnlyDictionary<string, long>)>(Owner, async (connection, token) =>
         {
@@ -624,6 +657,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     internal async ValueTask<IReadOnlyDictionary<long, IndexedItem>> GetItemsAsync(IReadOnlyCollection<long> ids, CancellationToken cancellationToken)
     {
         if (ids.Count == 0) return new Dictionary<long, IndexedItem>();
+        if (_documents is { } index)
+            return await Task.Run(() => index.GetItems(ids), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyDictionary<long, IndexedItem>>(Owner, async (connection, token) =>
         {
@@ -644,6 +679,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <summary>Gets an item by its ref, with its whole text, or null.</summary>
     internal async ValueTask<(IndexedItem Item, string Text)?> GetItemAsync(string reference, CancellationToken cancellationToken)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.GetItem(reference), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<(IndexedItem, string)?>(Owner, async (connection, token) =>
         {
@@ -678,6 +715,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     internal async ValueTask<IReadOnlyDictionary<long, (long ItemId, string Text)>> GetChunksAsync(IReadOnlyCollection<long> ids, CancellationToken cancellationToken)
     {
         if (ids.Count == 0) return new Dictionary<long, (long, string)>();
+        if (_documents is { } index)
+            return await Task.Run(() => index.GetChunks(ids), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyDictionary<long, (long, string)>>(Owner, async (connection, token) =>
         {
@@ -703,10 +742,12 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>The counts; <see cref="SearchIndexCounts.Bytes"/> is the size of the file now.</returns>
     public async ValueTask<SearchIndexCounts> CountAsync(CancellationToken cancellationToken = default)
     {
+        var contentVersion = _documents is null ? Volatile.Read(ref _contentVersion)
+            : await Task.Run(() => _documents.ContentVersion, cancellationToken).ConfigureAwait(false);
         Task<SearchIndexCounts> read;
         lock (_countsGate)
         {
-            var version = (Volatile.Read(ref _contentVersion), Generation);
+            var version = (contentVersion, Generation);
             if (_counts is { } kept && kept.Version == version && !kept.Read.IsFaulted && !kept.Read.IsCanceled)
             {
                 read = kept.Read;
@@ -736,6 +777,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(scope);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         Interlocked.Increment(ref _countReads);
+        if (_documents is { } index)
+            return await Task.Run(() => index.Count(scope, since) with { Bytes = FileSize() }, cancellationToken).ConfigureAwait(false);
         var content = string.Join(',', SearchNames.ContentKinds.Select(static k => (int)k));
         var counts = await _database.ReadAsync(Owner, async (connection, token) =>
         {
@@ -834,6 +877,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <summary>Lists the items of a scope, the newest first and then by title, each with the start of its text: what is indexed, kind by kind.</summary>
     internal async ValueTask<IReadOnlyList<(IndexedItem Item, string Text)>> ListItemsAsync(SearchScope scope, int limit, CancellationToken cancellationToken)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.ListItems(scope, limit), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyList<(IndexedItem, string)>>(Owner, async (connection, token) =>
         {
@@ -859,6 +904,8 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>The families, by name.</returns>
     public async ValueTask<IReadOnlyList<SearchSourceSummary>> SummarizeSourcesAsync(CancellationToken cancellationToken = default)
     {
+        if (_documents is { } index)
+            return await Task.Run(() => index.Summarize(), cancellationToken).ConfigureAwait(false);
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         return await _database.ReadAsync<IReadOnlyList<SearchSourceSummary>>(Owner, async (connection, token) =>
         {
@@ -894,7 +941,7 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>The bytes.</returns>
     public long FileSize()
     {
-        if (ProfileDocuments.For(Path) is { } documents)
+        if (_database.Documents is { } documents)
             return documents.ListMetadata(Path + System.IO.Path.DirectorySeparatorChar).Sum(item => item.Length);
         long total = 0;
         foreach (var suffix in new[] { "", "-wal", "-shm" })
@@ -934,6 +981,11 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     /// <returns>A task.</returns>
     public async ValueTask ClearAsync(CancellationToken cancellationToken = default)
     {
+        if (_documents is { } index)
+        {
+            await Task.Run(() => index.Clear(cancellationToken), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await OpenAsync(cancellationToken).ConfigureAwait(false);
         try
         {

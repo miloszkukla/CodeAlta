@@ -20,6 +20,17 @@ internal sealed partial class StatisticsStore
     /// <returns>A task representing the rebuild.</returns>
     public async ValueTask RebuildRollupsAsync(CancellationToken cancellationToken = default)
     {
+        if (_database.Documents is not null)
+        {
+            // Document reports aggregate the selected quarters in the requested time zone.
+            await SetMetaAsync(new Dictionary<string, string?>
+            {
+                [RollupVersionKey] = RollupVersion.ToString(CultureInfo.InvariantCulture),
+                [RollupTimeZoneKey] = Days.TimeZone.Id,
+            }, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         // The quarters that hold facts, from every family: their days are the days that have roll-ups.
         var quarters = await ReadAsync(
             sql =>
@@ -89,6 +100,7 @@ internal sealed partial class StatisticsStore
     private IReadOnlyList<int> RecomputeRollups(SqlSession sql, IEnumerable<int> quarters)
     {
         var days = quarters.Select(Days.DayOf).Distinct().Order().ToArray();
+        if (sql.Documents is not null) return days;
         AddUpDays(sql, days);
         var months = days.Select(LocalDays.MonthOf).Distinct().ToArray();
         foreach (var month in months)

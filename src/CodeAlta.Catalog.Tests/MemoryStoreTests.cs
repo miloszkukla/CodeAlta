@@ -2,6 +2,7 @@ using System.Text;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Memory;
 using CodeAlta.Core.Security;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Tests;
 
@@ -330,6 +331,31 @@ public sealed class MemoryStoreTests
         Assert.IsFalse(exactFit.Truncated);
         Assert.AreEqual(1, exactFit.IncludedCount);
         Assert.AreEqual(expectedFull, exactFit.Markdown);
+    }
+
+    [TestMethod]
+    public async Task PromotionService_PreviewsAndReplacesTheSelectedRuleDocument()
+    {
+        using var temp = TestTempDirectory.Create();
+        var repo = Directory.CreateDirectory(Path.Combine(temp.Path, "repo")).FullName;
+        var settings = Path.Combine(repo, ".alta");
+        using var registration = ProfileDocuments.Register(settings, new InMemoryProfileDocuments());
+        var path = Path.Combine(settings, "rules", "rule_1.md");
+        ProfileFile.WriteAllText(path, "Earlier rule");
+        var store = new MemoryStore(Path.Combine(temp.Path, "memory"));
+        var person = new MemoryPrincipal { IsPerson = true, SpaceId = "personal", ProjectKey = "repo-1" };
+        var saved = await store.SaveAsync(person, new MemorySaveRequest(
+            MemoryScope.Project, null, MemoryType.Feedback, "Code style", "Project conventions", "Use spaces.", Id: "rule_1"));
+        Assert.IsTrue(saved.Succeeded);
+        var promotion = new MemoryPromotionService(store);
+        var preview = await promotion.PreviewAsync(person, "rule_1", MemoryScope.Project, repo, MemoryPromotionTarget.AltaRule);
+        Assert.IsTrue(preview.Succeeded, preview.ErrorMessage);
+        StringAssert.Contains(preview.UnifiedDiff!, "-Earlier rule");
+        var applied = await promotion.ApplyAsync(person, "rule_1", MemoryScope.Project, repo, MemoryPromotionTarget.AltaRule,
+            preview.SourceRevision!, preview.TargetHashBefore!);
+        Assert.IsTrue(applied.Succeeded, applied.ErrorMessage);
+        StringAssert.Contains(ProfileFile.ReadAllText(path), "Use spaces.");
+        Assert.IsFalse(Directory.Exists(settings));
     }
 
     [TestMethod]

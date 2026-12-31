@@ -232,7 +232,9 @@ export CODEALTA_RAVENDB_PROFILE=personal
 - **Project settings** stay with the checkout by default. To store the supported `.alta` catalogs, tasks, plans and settings in RavenDB, set `CODEALTA_RAVENDB_PROJECTS` to the absolute paths of existing project directories, separated by `:` on Linux and macOS or `;` on Windows. The absolute path identifies the project. Source files and worktrees stay on disk.
 
 Each save writes directly to RavenDB. A new namespace starts empty. Existing local profiles and older
-checkpoint backups are **not imported**. Leave the switch unset or choose `FileSystem` to use local
+checkpoint backups are **not imported**. If the profile already has the experimental SQL projection,
+use a new profile name or migrate that data separately before opening it with this version.
+Plugins that only support SQLite require an update to use the document API. Leave the switch unset or choose `FileSystem` to use local
 storage. Switching providers leaves the other provider's data in place. If RavenDB is unavailable,
 CodeAlta reports a storage error. There is no background copy or offline fallback.
 
@@ -246,8 +248,9 @@ To keep history, enable **Revisions** for the relevant collections in RavenDB St
 limits. Revisions can retain deleted content and attachment bytes. Updating a binary item can create
 multiple revisions in one save. Keep enough history for those intermediate versions. For recovery, pick a
 revision where the `content` attachment matches the document's length and SHA-256, or download the
-historical attachment separately. Restore application database schemas and rows together from a
-consistent database backup.
+historical attachment separately. For a full recovery, restore related documents and their transaction heads
+together from a consistent database backup. There is no session recovery screen. Journals currently
+store the complete text on each save, so monitor revision storage for long sessions.
 
 ## Network proxy
 

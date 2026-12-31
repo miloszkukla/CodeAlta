@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeAlta.Core.Storage;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Catalog.Bookmarks;
@@ -16,11 +17,15 @@ internal sealed class BookmarkStore
     private const string Columns = "id, kind, session_id, session_title, project_id, role, label, excerpt, run_id, content_id, journal_offset, message_at, created_at, created_by";
 
     private readonly IApplicationDatabase _database;
+    private readonly CatalogDocuments<Bookmark>? _documents;
+    internal bool IsShared => _documents is not null;
 
     internal BookmarkStore(IApplicationDatabase database)
     {
         ArgumentNullException.ThrowIfNull(database);
         _database = database;
+        if (database.Documents is not null)
+            _documents = new(database, Owner, CatalogDocumentJsonContext.Default.Bookmark);
     }
 
     /// <summary>Gets the number of times the file of the database was replaced.</summary>
@@ -28,7 +33,7 @@ internal sealed class BookmarkStore
 
     /// <summary>Makes the table when the database does not have it: a new one, or one that came back empty or older.</summary>
     internal ValueTask MigrateAsync(CancellationToken cancellationToken)
-        => _database.MigrateAsync(Owner, TablePrefix, SchemaVersion, static async (connection, _, _, token) =>
+        => IsShared ? ValueTask.CompletedTask : _database.MigrateAsync(Owner, TablePrefix, SchemaVersion, static async (connection, _, _, token) =>
         {
             await using var command = connection.CreateCommand();
             command.CommandText = $"""
@@ -55,7 +60,10 @@ internal sealed class BookmarkStore
 
     /// <summary>Reads every bookmark. A row that does not read as a bookmark is left out.</summary>
     internal ValueTask<List<Bookmark>> ReadAllAsync(CancellationToken cancellationToken)
-        => _database.ReadAsync(Owner, static async (connection, token) =>
+        => _documents is { } bookmarksStore
+            ? new ValueTask<List<Bookmark>>(Task.Run(() => bookmarksStore.Read().Select(item => item.Value)
+                .Where(bookmark => bookmark.Kind is BookmarkKinds.Session or BookmarkKinds.Message).ToList(), cancellationToken))
+            : _database.ReadAsync(Owner, static async (connection, token) =>
         {
             var bookmarks = new List<Bookmark>();
             await using var command = connection.CreateCommand();
@@ -79,7 +87,9 @@ internal sealed class BookmarkStore
         }, cancellationToken);
 
     internal ValueTask InsertAsync(Bookmark bookmark, CancellationToken cancellationToken)
-        => _database.WriteAsync(Owner, async (connection, token) =>
+        => _documents is { } documents
+            ? CommitAsync(() => [documents.Put(bookmark.Id, bookmark, "")], cancellationToken)
+            : _database.WriteAsync(Owner, async (connection, token) =>
         {
             await using var command = connection.CreateCommand();
             command.CommandText = $"""
@@ -104,14 +114,29 @@ internal sealed class BookmarkStore
         }, cancellationToken);
 
     internal ValueTask UpdateLabelAsync(string id, string? label, CancellationToken cancellationToken)
-        => ExecuteAsync($"UPDATE {Table} SET label = $value WHERE id = $id;", cancellationToken, ("$id", id), ("$value", Value(label)));
+        => IsShared ? EditAsync(id, bookmark => bookmark with { Label = label }, cancellationToken)
+            : ExecuteAsync($"UPDATE {Table} SET label = $value WHERE id = $id;", cancellationToken, ("$id", id), ("$value", Value(label)));
 
     internal ValueTask UpdateOffsetAsync(string id, long offset, CancellationToken cancellationToken)
-        => ExecuteAsync($"UPDATE {Table} SET journal_offset = $value WHERE id = $id;", cancellationToken, ("$id", id), ("$value", offset));
+        => IsShared ? EditAsync(id, bookmark => bookmark with { Offset = offset }, cancellationToken)
+            : ExecuteAsync($"UPDATE {Table} SET journal_offset = $value WHERE id = $id;", cancellationToken, ("$id", id), ("$value", offset));
 
     /// <summary>Writes the title and the project of the sessions of some bookmarks as they are now.</summary>
     internal ValueTask UpdateSessionsAsync(IReadOnlyList<Bookmark> bookmarks, CancellationToken cancellationToken)
-        => _database.WriteAsync(Owner, async (connection, token) =>
+        => _documents is { } documents
+            ? CommitAsync(() =>
+            {
+                var changes = new List<ProfileChange>(bookmarks.Count);
+                var updates = bookmarks.ToDictionary(bookmark => bookmark.Id, StringComparer.Ordinal);
+                foreach (var item in documents.GetMany(updates.Keys))
+                {
+                    if (!updates.TryGetValue(item.Value.Id, out var bookmark)) continue;
+                    var changed = item.Value with { SessionTitle = bookmark.SessionTitle, ProjectId = bookmark.ProjectId };
+                    changes.Add(documents.Put(bookmark.Id, changed, item.Version));
+                }
+                return changes;
+            }, cancellationToken)
+            : _database.WriteAsync(Owner, async (connection, token) =>
         {
             await using var command = connection.CreateCommand();
             command.CommandText = $"UPDATE {Table} SET session_title = $title, project_id = $project WHERE id = $id;";
@@ -128,10 +153,28 @@ internal sealed class BookmarkStore
         }, cancellationToken);
 
     internal ValueTask DeleteAsync(string id, CancellationToken cancellationToken)
-        => ExecuteAsync($"DELETE FROM {Table} WHERE id = $id;", cancellationToken, ("$id", id));
+        => _documents is { } documents
+            ? CommitAsync(() => documents.Delete(id) is { } change ? [change] : [], cancellationToken)
+            : ExecuteAsync($"DELETE FROM {Table} WHERE id = $id;", cancellationToken, ("$id", id));
 
     internal ValueTask DeleteSessionAsync(string sessionId, CancellationToken cancellationToken)
-        => ExecuteAsync($"DELETE FROM {Table} WHERE session_id = $id;", cancellationToken, ("$id", sessionId));
+        => _documents is { } documents
+            ? CommitAsync(() => documents.Read(new ProfileFilter(nameof(Bookmark.SessionId), sessionId))
+                .Where(item => item.Value.SessionId == sessionId)
+                .Select(item => new ProfileChange(item.Path, null, item.Version)).ToArray(), cancellationToken)
+            : ExecuteAsync($"DELETE FROM {Table} WHERE session_id = $id;", cancellationToken, ("$id", sessionId));
+
+    private ValueTask EditAsync(string id, Func<Bookmark, Bookmark> edit, CancellationToken cancellationToken)
+        => CommitAsync(() => _documents!.Get(id) is { } item
+            ? [_documents.Put(id, edit(item.Value), item.Version)] : [], cancellationToken);
+
+    private ValueTask CommitAsync(Func<IReadOnlyList<ProfileChange>> prepare, CancellationToken cancellationToken)
+        => new(Task.Run(() =>
+        {
+            var changes = prepare();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (changes.Count > 0) _documents!.Store.Commit(changes);
+        }, cancellationToken));
 
     private ValueTask ExecuteAsync(string sql, CancellationToken cancellationToken, params (string Name, object Value)[] parameters)
         => _database.WriteAsync(Owner, async (connection, token) =>

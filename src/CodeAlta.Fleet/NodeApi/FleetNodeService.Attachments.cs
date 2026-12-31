@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Runtime;
 
@@ -160,8 +161,8 @@ public sealed partial class FleetNodeService
         var confidential = await _host.RuntimeService.IsConfidentialAsync(session, token).ConfigureAwait(false);
         foreach (var file in files)
         {
-            var info = new FileInfo(file.Copy.Path);
-            if (!info.Exists || info.LinkTarget is not null || info.Length != file.Length)
+            if (ProfileFile.Stat(file.Copy.Path) is not { } info || info.Length != file.Length
+                || !ProfileFile.IsRemote(file.Copy.Path) && new FileInfo(file.Copy.Path).LinkTarget is not null)
                 throw InvalidAttachment("An attachment is no longer available.");
             if (!file.Image && (PromptAttachmentInput.NeedsConversion(file.Copy.MediaType, model) || confidential && file.Copy.MediaType == "application/pdf"))
                 await new AttachedDocumentConverter().ConvertAsync(file.Copy.Path, token).ConfigureAwait(false);

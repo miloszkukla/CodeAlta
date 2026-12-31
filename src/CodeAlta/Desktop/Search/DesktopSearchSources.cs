@@ -226,7 +226,7 @@ internal sealed class DesktopSearchSources
                 if (CreatedOn(id) is { } created) at = created;
                 else
                 {
-                    try { at = File.GetLastWriteTimeUtc(path); }
+                    try { at = ProfileFile.GetLastWriteTimeUtc(path); }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { at = DateTimeOffset.UtcNow; }
                 }
 

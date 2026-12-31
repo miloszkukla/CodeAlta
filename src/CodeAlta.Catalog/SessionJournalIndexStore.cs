@@ -33,6 +33,7 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
         + "view_state_length";
 
     private readonly ApplicationDatabase _database;
+    private readonly SessionJournalDocumentIndex? _documents;
     private readonly SemaphoreSlim _schemaGate = new(initialCount: 1, maxCount: 1);
     // The generation of the file whose tables are known to exist; -1 when they have to be made or checked.
     private int _schemaGeneration = -1;
@@ -44,12 +45,14 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
     {
         ArgumentNullException.ThrowIfNull(database);
         _database = database;
+        if (database.Documents is not null) _documents = new(database);
     }
 
     /// <inheritdoc />
     public Task<AgentSessionJournalIndexRow?> ReadRowAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (_documents is not null) return _documents.ReadRowAsync(sessionId, cancellationToken);
         return RunAsync(() => _database.ReadAsync(Owner, (connection, token) => ReadRowAsync(connection, sessionId, token),
             recoverDamagedFile: false, cancellationToken), cancellationToken);
     }
@@ -58,6 +61,7 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
     public Task<AgentSessionJournalIndexTurns?> ReadTurnsAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (_documents is not null) return _documents.ReadTurnsAsync(sessionId, cancellationToken);
         return RunAsync(() => _database.ReadAsync<AgentSessionJournalIndexTurns?>(Owner, async (connection, token) =>
         {
             // The row and the turns are read from one snapshot of the database.
@@ -86,6 +90,7 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
             return [];
         }
 
+        if (_documents is not null) return await _documents.ReadRunsAsync(sessionId, runIds, cancellationToken).ConfigureAwait(false);
         return await RunAsync<IReadOnlyList<AgentSessionJournalIndexTurn>>(() => _database.ReadAsync<IReadOnlyList<AgentSessionJournalIndexTurn>>(Owner,
             async (connection, token) =>
             {
@@ -108,6 +113,7 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
     public Task<AgentSessionJournalIndexUsages?> ReadUsageAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (_documents is not null) return _documents.ReadUsageAsync(sessionId, cancellationToken);
         return RunAsync(() => _database.ReadAsync<AgentSessionJournalIndexUsages?>(Owner, async (connection, token) =>
         {
             // A deferred transaction reads one snapshot and writes nothing.
@@ -136,6 +142,7 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
     public async Task<bool> WriteAsync(AgentSessionJournalIndexUpdate update, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(update);
+        if (_documents is not null) return await _documents.WriteAsync(update, cancellationToken).ConfigureAwait(false);
         return await RunAsync<bool?>(() => _database.WriteAsync<bool?>(Owner, async (connection, token) =>
         {
             var sessionId = update.Row.SessionId;
@@ -165,6 +172,11 @@ internal sealed class SessionJournalIndexStore : IAgentSessionJournalIndex
     public async Task RemoveAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (_documents is not null)
+        {
+            await _documents.RemoveAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await RunAsync<bool?>(() => _database.WriteAsync<bool?>(Owner, async (connection, token) =>
         {
             await DeleteAsync(connection, sessionId, rows: true, token).ConfigureAwait(false);

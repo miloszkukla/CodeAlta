@@ -8,7 +8,7 @@ namespace CodeAlta.Tests.Search;
 public sealed class SearchStatusCountsTests
 {
     [TestMethod]
-    public async Task DocumentSearch_RecreatesFullTextFromTheStoredChunksWithoutLocalFiles()
+    public async Task DocumentSearch_QueriesTheStoredChunksWithoutLocalFiles()
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         var path = Path.Combine(root, "data", "search.sqlite3");
@@ -23,6 +23,78 @@ public sealed class SearchStatusCountsTests
         Assert.HasCount(1, await reopened.SearchWordsAsync("worktree", new SearchScope(), 5, CancellationToken.None));
         Assert.AreEqual(1L, (await reopened.CountTermsAsync(["worktree"], CancellationToken.None)).Documents["worktree"]);
         Assert.IsGreaterThan(0L, reopened.FileSize());
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
+    [TestMethod]
+    public async Task DocumentSearch_UpdatesTheIndexAtomicallyAndEnforcesTheScopeBeforeLimitingHits()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "data", "search.sqlite3");
+        var documents = new InMemoryProfileDocuments();
+        using var registration = ProfileDocuments.Register(root, documents);
+        await using var first = new SearchIndexStore(path);
+        await using var second = new SearchIndexStore(path);
+        var now = DateTimeOffset.UtcNow;
+        var source = Source("journal:s1");
+        await first.ApplyAsync(new(source, [Message("msg:s1/1", "SessionJournalReader restores history", "s1", "p1", now)]));
+        Assert.AreEqual(1L, (await second.CountAsync()).Chunks);
+        await Task.WhenAll(
+            first.ApplyAsync(new(Source("journal:s2"), [Message("msg:s2/1", "Restores the history", "s2", "p2", now)])).AsTask(),
+            second.ApplyAsync(new(Source("memory"), [new("memory:user/name", SearchKind.Memory, "History", "private fact", now)])).AsTask());
+        Assert.AreEqual(2L, (await second.CountAsync()).Chunks);
+        Assert.HasCount(2, await second.ListSourcesAsync("journal:"));
+        Assert.HasCount(1, await second.SearchWordsAsync("session reader", new SearchScope(), 5, default));
+        Assert.HasCount(1, await second.SearchWordsAsync("\"restores history\"", new SearchScope(), 5, default));
+        Assert.IsEmpty(await second.SearchWordsAsync("private", new SearchScope(), 5, default));
+        Assert.HasCount(1, await second.SearchWordsAsync("private", new SearchScope { AuthorizedMemoryScopeKeys = new HashSet<string> { "user" } }, 5, default));
+        var match = (await second.SearchWordsAsync("histo", new SearchScope { ProjectId = "P2" }, 1, default, prefixLastTerm: true)).Single();
+        Assert.AreEqual("msg:s2/1", (await second.GetItemsAsync([match.ItemId], default)).Single().Value.Ref);
+        Assert.IsNotEmpty(SearchText.ReadSnippet(match.Snippet).Marks);
+        await first.RetitleSessionAsync("s1", "Renamed");
+        Assert.HasCount(1, await second.SearchWordsAsync("renamed", new SearchScope(), 1, default));
+        await first.ApplyAsync(new(source, [Message("msg:s1/1", "replacement", "s1", "p1", now)]) { Complete = true });
+        Assert.IsEmpty(await second.SearchWordsAsync("reader", new SearchScope(), 5, default));
+        Assert.AreEqual(1, await second.DeleteContentAsync("p2", null));
+        Assert.IsNull(await first.GetSourceAsync("journal:s2"));
+        Assert.IsNull(await first.GetItemAsync("msg:s2/1", default));
+        await second.DeleteSourcesAsync(["journal:s1"]);
+        Assert.IsEmpty((await first.CountAsync()).Items);
+        Assert.IsFalse(Directory.Exists(root));
+    }
+
+    [TestMethod]
+    public async Task DocumentSearch_SharesVectorUpdatesAndActivityAcrossReopens()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "data", "search.sqlite3");
+        using var registration = ProfileDocuments.Register(root, new InMemoryProfileDocuments());
+        await using var writer = new SearchIndexStore(path);
+        await writer.ApplyAsync(new(Source("docs"), [Doc("doc:a", "same"), Doc("doc:b", "same")]));
+        var set = await writer.OpenVectorSetAsync(new("model", "v1", 4, "", "test"));
+        await using var reader = new SearchIndexStore(path);
+        await using var meaning = new SearchMeaningIndex(reader);
+        await meaning.LoadAsync();
+        Assert.AreEqual(0, meaning.Count);
+        var work = (await writer.ListMissingVectorsAsync(set.Id, 10)).Single();
+        await writer.PutVectorsAsync(set.Id, [new(work.EmbedHash, new float[] { 1, 0, 0, 0 })]);
+        await meaning.SyncAsync();
+        Assert.AreEqual(2, meaning.Count);
+        Assert.AreEqual(new SearchVectorCoverage(2, 2), await reader.GetVectorCoverageAsync(set.Id));
+        await writer.ApplyAsync(new(Source("docs"), [Doc("doc:b", "changed")]) { Complete = true });
+        await meaning.SyncAsync();
+        Assert.AreEqual(0, meaning.Count);
+        Assert.AreEqual(1, await writer.CompactVectorsAsync());
+        var now = DateTimeOffset.UtcNow;
+        var entry = new SearchActivityEntry(now, SearchOrigin.Agent, null, null, SearchMode.Keyword, 1, 12, 4, 17);
+        await writer.RecordActivityAsync(entry with { At = now.AddDays(-91) });
+        await writer.RecordActivityAsync(entry);
+        var summary = await reader.GetActivityAsync(DateTimeOffset.UnixEpoch);
+        Assert.AreEqual((1, 17L), (summary.Searches, summary.Tokens));
+        await writer.ClearAsync();
+        Assert.IsNull(await reader.GetActiveVectorSetAsync());
+        Assert.IsEmpty(await reader.ListSourcesAsync(""));
+        Assert.AreEqual(0, (await reader.GetActivityAsync(DateTimeOffset.UnixEpoch)).Searches);
         Assert.IsFalse(Directory.Exists(root));
     }
 

@@ -51,7 +51,7 @@ public sealed class PrivateApplicationDatabase : IAsyncDisposable
 
     /// <summary>Creates a private database with a temporary directory for the process lock and scratchpads.</summary>
     /// <param name="root">The parent of the temporary directory or null to use the default.</param>
-    /// <param name="inMemory">Keep the private SQL projection entirely in memory.</param>
+    /// <param name="inMemory">Use a disposable document index for a document-backed profile.</param>
     /// <returns>The database, not yet opened.</returns>
     /// <exception cref="ArgumentException">The root is not absolute.</exception>
     /// <exception cref="IOException">The process directory or lock cannot be created.</exception>
