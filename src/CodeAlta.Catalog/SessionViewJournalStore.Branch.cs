@@ -44,6 +44,8 @@ public sealed partial class SessionViewJournalStore
         ArgumentNullException.ThrowIfNull(target);
         var store = CreateSessionStore();
         var point = await store.ReadBranchPointAsync(source.SessionId, beforeRunId, activeRunId, cancellationToken).ConfigureAwait(false);
+        if (source.NativeBinding is not null || point.Summary.NativeBinding is not null)
+            throw new InvalidOperationException("The parent controls the history of a native child. It cannot be forked.");
         await ForkAsync(store, source, target, point, AgentSessionForkKind.Fork, cancellationToken).ConfigureAwait(false);
         return new(point.Turns, point.KeptTurnCount);
     }
@@ -76,6 +78,8 @@ public sealed partial class SessionViewJournalStore
         ArgumentException.ThrowIfNullOrWhiteSpace(beforeRunId);
         var store = CreateSessionStore();
         var point = await store.ReadBranchPointAsync(session.SessionId, beforeRunId, activeRunId: null, cancellationToken).ConfigureAwait(false);
+        if (session.NativeBinding is not null || point.Summary.NativeBinding is not null)
+            throw new InvalidOperationException("The parent controls the history of a native child. It cannot be rewound.");
         if (removed is not null)
         {
             await ForkAsync(store, session, removed, point, AgentSessionForkKind.Rewind, cancellationToken).ConfigureAwait(false);

@@ -45,6 +45,8 @@ public sealed partial class SessionViewJournalStore
             throw new InvalidOperationException("Only a project session can be moved to another project.");
         var store = CreateSessionStore();
         var original = await store.ReadTransferSnapshotAsync(session.SessionId, requireState: false, move.ProviderFamily, cancellationToken).ConfigureAwait(false);
+        if (session.NativeBinding is not null || original.Summary.NativeBinding is not null)
+            throw new InvalidOperationException("A native child must stay in the scope of its original session.");
         // Replacement rewrites the existing first-line view header; never discard a history record from an
         // unsupported/headerless journal in order to manufacture one.
         if (await ReadHeaderAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false) is not { } header

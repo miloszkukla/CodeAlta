@@ -212,7 +212,7 @@ public sealed partial class OwnedSessionCommandService
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         lock (_gate) { if (_closed || _retained) return null; }
         var session = await _runtime.ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (session is null) return null;
+        if (session is null || session.NativeBinding is not null) return null;
         var project = string.IsNullOrWhiteSpace(session.ProjectRef) ? null
             : await _projects.GetByIdAsync(session.ProjectRef, cancellationToken).ConfigureAwait(false);
         // The prompts of the session's own space, whatever space the window shows.

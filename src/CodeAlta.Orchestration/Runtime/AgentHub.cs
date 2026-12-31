@@ -30,6 +30,8 @@ public sealed partial class AgentHub : IAsyncDisposable
     private readonly object _disposalGate = new();
     private Task? _disposeTask;
     private SessionEntry[]? _disposalEntries;
+    private readonly Dictionary<ProviderSessionRuntimeLease, RetiredProviderRuntime> _retiredRuntimes = new();
+    private readonly CodeAlta.Core.IO.FilePathLocks _nativeResumeLocks = new();
 
     internal IReadOnlyList<string> DescribePendingSessions()
     {
@@ -200,6 +202,54 @@ public sealed partial class AgentHub : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         return await PrepareSessionAsync(options, sessionId.Trim(), cancellationToken).ConfigureAwait(false);
+    }
+
+    private AgentSessionCreateOptions WithNativeHost(AgentSessionCreateOptions options, ModelProviderId providerId, ProviderSessionRuntimeLease runtime)
+    {
+        if (options.NativeChildren is not { } host) return options;
+        var wrapped = new AgentNativeChildHost
+        {
+            PrepareAsync = async (binding, token) =>
+            {
+                var protection = new PreparationProtection(_retentionAdmission);
+                try
+                {
+                    protection.Acquire(binding.SessionId, binding.ParentSessionId, binding.RootSessionId);
+                    // Transfer before child context construction or journal access. The original runtime
+                    // retains this claim through descendant/background work and uncertain cleanup.
+                    runtime.RetainProtection(protection);
+                }
+                catch { protection.Dispose(); throw; }
+                return await InvokeOriginalAsync(() => host.PrepareAsync(binding, token)).ConfigureAwait(false);
+            },
+            PrepareTurnAsync = host.PrepareTurnAsync,
+            TurnClosedAsync = host.TurnClosedAsync,
+            AttachedAsync = async (view, summary, token) =>
+            {
+                if (!runtime.TryAddReference()) throw new InvalidOperationException("The original native runtime is retiring.");
+                AgentSessionHandle? handle = null;
+                try
+                {
+                    var entry = new SessionEntry(new AgentSessionCoordinator(view), runtime, RetireProviderRuntimeAsync);
+                    handle = await AttachSessionAsync(providerId, entry, view, summary.ParentSessionId, token).ConfigureAwait(false);
+                    if (host.AttachedAsync is { } attach) await attach(view, summary, token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    if (handle is not null) await StopSessionAsync(handle.HandleId, CancellationToken.None).ConfigureAwait(false);
+                    else await RetireProviderRuntimeAsync(runtime).ConfigureAwait(false);
+                    throw;
+                }
+            },
+        };
+        return options.WithNativeChildren(wrapped);
+    }
+
+    internal async Task<AgentSessionHandle> GetNativeHandleAsync(string sessionId, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { return _sessions.Values.Single(entry => entry.SessionId == sessionId && !entry.Lifetime.DependenciesReleased).Handle; }
+        finally { _gate.Release(); }
     }
 
     /// <summary>
@@ -619,6 +669,14 @@ public sealed partial class AgentHub : IAsyncDisposable
         var failures = new List<Exception>();
         foreach (var disposal in disposals)
             if (await disposal.Outcome.ConfigureAwait(false) is not null) failures.Add(disposal.Failure!);
+        RetiredProviderRuntime[] retired;
+        lock (_disposalGate) retired = _retiredRuntimes.Values.ToArray();
+        foreach (var runtime in retired) runtime.RequestShutdown();
+        foreach (var runtime in retired)
+        {
+            try { await runtime.Completion.ConfigureAwait(false); }
+            catch (Exception ex) { failures.Add(ex); }
+        }
         if (failures.Any(OwnedProviderEventForwarding.HasRetention))
             throw new AgentDependencyRetentionException("hub", "session disposal", failures, new { Owner = this, Entries = _disposalEntries, Disposals = disposals });
         _sessions.Clear();
@@ -643,6 +701,7 @@ public sealed partial class AgentHub : IAsyncDisposable
             ProviderId = new ModelProviderId(providerId.Value),
             ParentSessionId = normalizedParentSessionId,
         };
+        entry.Handle = handle;
         if (session is IAgentProviderInitiatedRuns providerRuns)
         {
             entry.Coordinator.ObserveProviderRuns(providerRuns.OnProviderInitiatedRun(() =>
@@ -1022,15 +1081,82 @@ public sealed partial class AgentHub : IAsyncDisposable
         if (await runtime.DisposalOriginal.Outcome.ConfigureAwait(false) is not null)
             throw new AgentDependencyRetentionException("provider runtime", "disposal",
                 stopFailure is null ? [runtime.DisposalOriginal.Failure!] : [runtime.StopOriginal.Failure!, runtime.DisposalOriginal.Failure!], runtime);
+        runtime.ReleaseProtections();
         if (stopFailure is not null) ExceptionDispatchInfo.Capture(runtime.StopOriginal.Failure!).Throw();
+    }
+
+    private async ValueTask RetireProviderRuntimeAsync(ProviderSessionRuntimeLease runtime)
+    {
+        if (!runtime.ReleaseReference()) return;
+        RetiredProviderRuntime? retired = null;
+        lock (_disposalGate)
+        {
+            if (!_disposed && runtime.HasRetainedWork)
+            {
+                if (_retiredRuntimes.ContainsKey(runtime)) return;
+                retired = new(runtime, () => { lock (_disposalGate) _retiredRuntimes.Remove(runtime); });
+                _retiredRuntimes.Add(runtime, retired);
+            }
+        }
+        if (retired is not null) retired.Start();
+        else if (runtime.TryClaimDisposal()) await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
+    }
+
+    // The hub keeps the original runtime and its dependencies until physical native work joins.
+    private sealed class RetiredProviderRuntime
+    {
+        private readonly TaskCompletionSource _launch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal RetiredProviderRuntime(ProviderSessionRuntimeLease runtime, Action released)
+        {
+            Completion = ReapAsync(runtime, released);
+        }
+        internal Task Completion { get; }
+        internal void Start() => _launch.TrySetResult();
+        internal void RequestShutdown() => _shutdown.TrySetResult();
+        private async Task ReapAsync(ProviderSessionRuntimeLease runtime, Action released)
+        {
+            await _launch.Task.ConfigureAwait(false);
+            await Task.WhenAny(runtime.WaitForRetirementAsync(), _shutdown.Task).ConfigureAwait(false);
+            if (runtime.TryClaimDisposal()) await DisposeProviderRuntimeAsync(runtime).ConfigureAwait(false);
+            released();
+        }
     }
 
     private sealed class ProviderSessionRuntimeLease : IAsyncDisposable
     {
+        private readonly Lock _referenceGate = new();
+        private int _references = 1;
+        private bool _closing;
+        private readonly List<IDisposable> _protections = [];
+        internal void RetainProtection(IDisposable protection)
+        {
+            lock (_referenceGate)
+            {
+                if (_closing) throw new InvalidOperationException("The original native runtime is retiring.");
+                _protections.Add(protection);
+            }
+        }
+        internal void ReleaseProtections()
+        {
+            lock (_referenceGate)
+            {
+                foreach (var protection in _protections) protection.Dispose();
+                _protections.Clear();
+            }
+        }
+        internal bool TryAddReference() { lock (_referenceGate) { if (_closing) return false; _references++; return true; } }
+        internal bool ReleaseReference() { lock (_referenceGate) { if (_references <= 0) throw new InvalidOperationException("Runtime reference count is already zero."); return --_references == 0; } }
+        internal bool TryClaimDisposal() { lock (_referenceGate) { if (_references != 0 || _closing) return false; _closing = true; return true; } }
+        internal bool OwnsOwner(string ownerId) => _runtime?.HasNativeOwner(ownerId) == true;
+        internal bool OwnsStateOwner(AgentSessionState state) => _runtime?.HasNativeStateOwner(state) == true;
+        internal ProviderSessionRuntimeLease() { }
         private readonly AgentRuntime? _runtime;
         private readonly IModelProviderSessionRuntime? _sessionRuntime;
         internal SessionPermissionService.DeliveryStage? StopOriginal { get; set; }
         internal SessionPermissionService.DeliveryStage? DisposalOriginal { get; set; }
+        internal bool HasRetainedWork => _runtime?.HasRetainedProviderWork == true;
+        internal Task WaitForRetirementAsync() => _runtime?.WaitForProviderRetirementAsync() ?? Task.CompletedTask;
 
         public ProviderSessionRuntimeLease(AgentRuntime runtime)
         {
@@ -1046,7 +1172,7 @@ public sealed partial class AgentHub : IAsyncDisposable
             => _runtime?.StartAsync(cancellationToken) ?? _sessionRuntime!.StartAsync(cancellationToken);
 
         public Task StopAsync(CancellationToken cancellationToken = default)
-            => _runtime?.StopAsync(cancellationToken) ?? _sessionRuntime!.StopAsync(cancellationToken);
+            => _runtime?.StopAsync(cancellationToken) ?? _sessionRuntime?.StopAsync(cancellationToken) ?? Task.CompletedTask;
 
         public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken cancellationToken)
             => _runtime?.CreateSessionAsync(options, cancellationToken) ?? _sessionRuntime!.CreateSessionAsync(options, cancellationToken);
@@ -1055,11 +1181,12 @@ public sealed partial class AgentHub : IAsyncDisposable
             => _runtime?.ResumeSessionAsync(sessionId, options, cancellationToken) ?? _sessionRuntime!.ResumeSessionAsync(sessionId, options, cancellationToken);
 
         public ValueTask DisposeAsync()
-            => _runtime?.DisposeAsync() ?? _sessionRuntime!.DisposeAsync();
+            => _runtime?.DisposeAsync() ?? _sessionRuntime?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 
     private sealed class AgentSessionCoordinator : IAsyncDisposable
     {
+        internal bool IsNativeView => _session is IAgentNativeSessionView;
         private readonly IAgentSession _session;
         private readonly SemaphoreSlim _runGate = new(initialCount: 1, maxCount: 1);
         private readonly SemaphoreSlim _controlGate = new(initialCount: 1, maxCount: 1);
@@ -1419,12 +1546,16 @@ public sealed partial class AgentHub : IAsyncDisposable
 
     private sealed class SessionEntry : IAsyncDisposable
     {
-        public SessionEntry(AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, IDisposable protection)
+        public SessionEntry(AgentSessionCoordinator coordinator, ProviderSessionRuntimeLease providerRuntime, Func<ProviderSessionRuntimeLease, ValueTask> retireProvider)
         {
+            Runtime = providerRuntime;
             Coordinator = coordinator;
-            Lifetime = new SessionEntryLifetime(this, () => coordinator.AbortAsync(CancellationToken.None),
-                coordinator.DisposeAsync, () => DisposeProviderRuntimeAsync(providerRuntime), protection);
+            Lifetime = new SessionEntryLifetime(this, () => coordinator.IsNativeView ? Task.CompletedTask : coordinator.AbortAsync(CancellationToken.None),
+                coordinator.DisposeAsync, () => retireProvider(providerRuntime));
         }
+        internal AgentSessionHandle Handle { get; set; } = null!;
+        internal string SessionId => Handle.SessionId;
+        internal ProviderSessionRuntimeLease Runtime { get; }
         public AgentSessionCoordinator Coordinator { get; }
         internal SessionEntryLifetime Lifetime { get; }
         public bool TryAddReference() => Lifetime.TryAddReference();

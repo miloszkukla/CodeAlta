@@ -24,6 +24,7 @@ public sealed partial class SessionViewJournalStore
     /// <exception cref="ArgumentNullException">The session or target is null.</exception>
     /// <exception cref="SessionViewChangeRefusedException">The session has a turn that did not end or a pending queued prompt.</exception>
     /// <exception cref="InvalidOperationException">The session changed or requires recovery.</exception>
+    /// <exception cref="NotSupportedException">The journal belongs to a native child view.</exception>
     /// <exception cref="IOException">Preparing or replacing the journal failed.</exception>
     /// <exception cref="OperationCanceledException">Canceled before the commit point.</exception>
     public Task SelectProviderAsync(SessionViewDescriptor session, string expectedProvider, ModelProviderDescriptor target,
@@ -67,6 +68,7 @@ public sealed partial class SessionViewJournalStore
         var store = CreateSessionStore();
         // A session that never ran has no provider state: it switches with nothing to continue, as a move takes it.
         var original = await store.ReadTransferSnapshotAsync(session.SessionId, requireState: false, providerFamily, cancellationToken).ConfigureAwait(false);
+        if (session.NativeBinding is not null || original.Summary.NativeBinding is not null) throw new NotSupportedException("Native child views cannot change providers.");
         if (original.Summary.ProviderKey != expectedProvider) throw new InvalidOperationException("The provider selection changed.");
         // Replacement updates the existing first-line view header; never discard a history
         // record from an unsupported/headerless journal in order to manufacture one.

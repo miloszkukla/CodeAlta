@@ -970,6 +970,10 @@ public sealed class SessionViewJournalHeader
     [JsonPropertyName("project_ref")]
     public string? ProjectRef { get; set; }
 
+    /// <summary>The original owner binding of a native child view.</summary>
+    [JsonPropertyName("native_binding")]
+    public CodeAlta.Agent.AgentNativeSessionBinding? NativeBinding { get; set; }
+
     [JsonPropertyName("parent_session_id")]
     public string? ParentSessionId { get; set; }
 
@@ -1040,6 +1044,7 @@ public sealed class SessionViewJournalHeader
             ProviderKey = descriptor.ProviderKey,
             ProjectRef = descriptor.ProjectRef,
             ParentSessionId = descriptor.ParentSessionId,
+            NativeBinding = descriptor.NativeBinding,
             CreatedBy = descriptor.CreatedBy,
             SpaceId = string.IsNullOrWhiteSpace(descriptor.SpaceId) ? null : descriptor.SpaceId.Trim(),
             ForkedFrom = SessionViewJournalForkOrigin.From(descriptor.ForkedFrom),
@@ -1059,6 +1064,7 @@ public sealed class SessionViewJournalHeader
             ProviderKey = ProviderKey,
             ProjectRef = ProjectRef,
             ParentSessionId = ParentSessionId,
+            NativeBinding = NativeBinding,
             CreatedBy = CreatedBy,
             // As written, also when it names no space: SpaceCatalog.ResolveSessionSpace reads that as the default one.
             SpaceId = string.IsNullOrWhiteSpace(SpaceId) ? null : SpaceId.Trim(),

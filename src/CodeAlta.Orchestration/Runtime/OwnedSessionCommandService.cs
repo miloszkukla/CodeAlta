@@ -191,6 +191,21 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(reviewPermissions);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _runtime = runtime;
+        _runtime.NativeTools = async (binding, parent, project, token) =>
+        {
+            var spaces = SessionTools is null ? null : await _runtime.GetSpaceFilterAsync(parent.SpaceId, project, token).ConfigureAwait(false);
+            var tools = ToolsFor(binding.SessionId, project, binding.WorkingDirectory, binding.ProviderKey, parent.ModelId, parent.Options, spaces);
+            if (Plugins is null) return tools;
+            var options = new SessionExecutionOptions
+            {
+                ProviderId = new(binding.ProviderKey), ProviderKey = binding.ProviderKey, WorkingDirectory = parent.WorkingDirectory,
+                IsGlobalSession = project is null, WorkspaceDirectory = binding.WorkingDirectory, SessionOptions = parent.Options,
+                ProjectRoots = project is null ? [] : [project.ProjectPath], Tools = tools,
+                OnPermissionRequest = _runtime.Permissions.OwnedDefaultPermissionHandler, OnUserInputRequest = _runtime.Permissions.OwnedDefaultUserInputHandler,
+            };
+            var spaceId = (await _runtime.ResolveSpaceAsync(parent.SpaceId, project, token).ConfigureAwait(false)).Id;
+            return (await Plugins.AugmentAttachmentAsync(options, project?.Id, binding.SessionId, spaceId, token).ConfigureAwait(false)).Tools ?? [];
+        };
         _projects = projects;
         _catalog = catalog;
         _capacity = capacity;
@@ -1264,6 +1279,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         {
             var session = await _runtime.ResolveOwnedSessionAsync(operation.SessionId, CancellationToken.None).ConfigureAwait(false);
             if (session is null || !string.Equals(session.SessionId, operation.SessionId, StringComparison.OrdinalIgnoreCase)) return null;
+            if (session.NativeBinding is not null) throw new NotSupportedException("Native child views cannot accept direct input or change providers.");
             var project = string.IsNullOrWhiteSpace(session.ProjectRef) ? null
                 : await _projects.GetByIdAsync(session.ProjectRef, CancellationToken.None).ConfigureAwait(false);
             if (operation.Request.References is { } referenceScope)

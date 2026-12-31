@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Serialization;
+using CodeAlta.Agent;
 using SharpYaml;
 using SharpYaml.Model;
 
@@ -27,6 +28,9 @@ public sealed class SessionViewYamlSerializer
 
         [JsonPropertyName("project_ref")]
         public string? ProjectRef { get; set; }
+
+        [JsonPropertyName("native_binding")]
+        public AgentNativeSessionBinding? NativeBinding { get; set; }
 
         [JsonPropertyName("parent_session_id")]
         public string? ParentSessionId { get; set; }
@@ -115,6 +119,7 @@ public sealed class SessionViewYamlSerializer
             ProviderKey = frontMatter.ProviderKey ?? frontMatter.ProviderId,
             ProjectRef = frontMatter.ProjectRef,
             ParentSessionId = frontMatter.ParentSessionId,
+            NativeBinding = frontMatter.NativeBinding,
             CreatedBy = frontMatter.CreatedBy,
             WorkingDirectory = frontMatter.WorkingDirectory ?? string.Empty,
             Title = frontMatter.Title ?? string.Empty,
@@ -154,6 +159,7 @@ public sealed class SessionViewYamlSerializer
             ProviderKey = descriptor.ResolvedProviderKey,
             ProjectRef = descriptor.ProjectRef,
             ParentSessionId = descriptor.ParentSessionId,
+            NativeBinding = descriptor.NativeBinding,
             CreatedBy = descriptor.CreatedBy,
             WorkingDirectory = descriptor.WorkingDirectory,
             Title = descriptor.Title,

@@ -2265,6 +2265,24 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ReserveSessionIdentity(session);
         using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(options);
+        if (session.NativeBinding is not null)
+        {
+            if (!history) RejectNativeInput(session);
+            // Share one host attachment when more than one pane opens the same cold child.
+            using var historyLock = await _nativeHistoryLocks.AcquireAsync(Path.Combine(_catalogOptions.GlobalRoot, session.SessionId), CancellationToken.None).ConfigureAwait(false);
+            if (_entries.TryGetValue(session.SessionId, out var nativeEntry) && !nativeEntry.Attachment.IsRetiring) return nativeEntry;
+            var root = await ResolveParentFromCachedStoreAsync(session.NativeBinding.RootSessionId, CancellationToken.None).ConfigureAwait(false);
+            var live = await CanAttachNativeChildAsync(root, session.NativeBinding, CancellationToken.None).ConfigureAwait(false);
+            var handle = await _agentHub.ResumeSessionAsync(session.SessionId, new AgentSessionResumeOptions
+            {
+                ProviderKey = session.NativeBinding.ProviderKey, NativeChildren = live ? CreateNativeChildHost() : null,
+                ToolInterceptor = live ? null : AgentToolInterceptor.ReadOnly(null),
+                Environment = live ? await GetSessionProcessEnvironmentAsync(session.NativeBinding.RootSessionId).ConfigureAwait(false) : null,
+                OnPermissionRequest = Permissions.OwnedDefaultPermissionHandler, OnUserInputRequest = Permissions.OwnedDefaultUserInputHandler,
+            }, CancellationToken.None).ConfigureAwait(false);
+            if (_entries.TryGetValue(session.SessionId, out nativeEntry) && !nativeEntry.Attachment.IsRetiring) return nativeEntry;
+            return await AttachNativeViewAsync(session, handle, null, null, CancellationToken.None).ConfigureAwait(false);
+        }
         string? preparedPrompt = null;
         Task? joined = null;
         while (true)
@@ -2694,6 +2712,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ProviderBoundary = providerBoundary,
             // Where its built-in tools run: in the worker of its sandbox while it is sandboxed, read at each call.
             BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots, worktree ?? options.WorkingDirectory, processEnvironment),
+            NativeChildren = AgentSessionOptions.Of(session.Options).SubSessions ? CreateNativeChildHost() : null,
             OnPermissionRequest = options.OnPermissionRequest,
             OnUserInputRequest = options.OnUserInputRequest,
             OnConversationHeld = AskWhenConversationHeld ? ConversationHolds.Handler : null,
@@ -2836,6 +2855,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             Identity = identity,
             ProcessEnvironment = processEnvironment,
             SessionVariables = sessionVariables,
+            NativeBinding = session.NativeBinding,
             ProviderRegistrationVersion = providerVersion,
             PermissionMode = permissionMode,
             OwnSandbox = ownSandbox,
@@ -2971,6 +2991,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         OwnedSessionAskExecution? askExecution = null, OwnedAskSubmission? askSubmission = null)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sendOptions);
         if (session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && IsScriptChildBusy(session.SessionId)
@@ -3489,6 +3510,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         Func<bool>? suppressed = null)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         // Files alone are a prompt; text alone needs words.
         if (images is { Count: > 0 }) ArgumentNullException.ThrowIfNull(prompt);
         else ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
@@ -3863,6 +3885,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         AgentSteerOptions steerOptions, CancellationToken cancellationToken, Func<bool>? suppressed = null)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(steerOptions);
 
@@ -3961,7 +3984,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var handle = await actor.QueryAsync(_ =>
             {
                 if (_transitions.ContainsKey(request.SessionId) || !_entries.TryGetValue(request.SessionId, out var entry)
-                    || entry.IsTerminated || entry.Attachment.Ordinal != request.ExpectedAttachmentGeneration
+                    || entry.NativeBinding is not null || entry.IsTerminated || entry.Attachment.Ordinal != request.ExpectedAttachmentGeneration
                     || entry.ActiveRunId is not { } activeRun || !string.Equals(activeRun.Value, request.ExpectedRunId, StringComparison.Ordinal)
                     || !HasOwnedCommandDefaults(entry))
                     throw new InvalidOperationException("The observed steering target is stale or is not owned.");
@@ -4014,7 +4037,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var handle = await actor.QueryAsync(_ =>
             {
                 if (_transitions.ContainsKey(request.SessionId) || !_entries.TryGetValue(request.SessionId, out var entry)
-                    || entry.IsTerminated || entry.Attachment.Ordinal != request.ExpectedAttachmentGeneration || !HasOwnedCommandDefaults(entry))
+                    || entry.NativeBinding is not null || entry.IsTerminated || entry.Attachment.Ordinal != request.ExpectedAttachmentGeneration || !HasOwnedCommandDefaults(entry))
                     throw new InvalidOperationException("The observed compaction target is stale or is not owned.");
                 if (entry.ActiveRunId is not null || entry.QueueDrainInProgress)
                     return ValueTask.FromResult<AgentSessionHandleId?>(null);
@@ -5210,6 +5233,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         AgentCompactionOptions compaction, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
+        RejectNativeInput(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(compaction);
 
@@ -5954,7 +5978,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         return null;
                     }
 
-                    if (entry.HasActiveRun || entry.QueueDrainInProgress)
+                    if (entry.NativeBinding is not null || entry.HasActiveRun || entry.QueueDrainInProgress)
                     {
                         return null;
                     }
@@ -6405,6 +6429,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ProviderKey = entry.ProviderKey,
                 ProjectRef = entry.ProjectId,
                 ParentSessionId = entry.ParentSessionId,
+                NativeBinding = entry.NativeBinding,
                 CreatedBy = entry.CreatedBy,
                 SideForkOpened = entry.SideForkOpened,
                 ForkedFrom = entry.ForkedFrom,
@@ -6526,6 +6551,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             TitleSource = titleSource,
             Summary = session.LatestSummary,
             ParentSessionId = NormalizeOptionalText(session.ParentSessionId),
+            NativeBinding = session.NativeBinding,
             CreatedBySessionId = IsUserCreatedActor(session.CreatedBy) ? null : NormalizeOptionalText(session.CreatedBy?.SourceSessionId ?? session.ParentSessionId),
             NoParent = session.CreatedBy?.NoParent == true,
             ForkedFrom = session.ForkedFrom,
@@ -6789,6 +6815,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ProviderKey = session.ProviderKey,
             ProjectRef = session.ProjectRef,
             ParentSessionId = session.ParentSessionId,
+            NativeBinding = session.NativeBinding,
             CreatedBy = session.CreatedBy,
             SideForkOpened = session.SideForkOpened,
             ForkedFrom = session.ForkedFrom,
@@ -6835,8 +6862,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         var normalizedCwd = NormalizePath(cwd);
+        var catalogCwd = NormalizePath(session.NativeBinding?.RootWorkingDirectory ?? cwd);
         var parentSessionId = ResolveParentSessionId(session.ParentSessionId, session.CreatedBySessionId, session.ForkedFrom is not null || session.NoParent);
-        if (string.Equals(normalizedCwd, NormalizePath(_catalogOptions.GlobalRoot), StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(catalogCwd, NormalizePath(_catalogOptions.GlobalRoot), StringComparison.OrdinalIgnoreCase))
         {
             return new SessionViewDescriptor
             {
@@ -6853,6 +6881,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ForkedFrom = session.ForkedFrom,
                 RewindCount = session.RewindCount,
                 SpaceId = session.SpaceId,
+                NativeBinding = session.NativeBinding,
                 CreatedAt = session.CreatedAt,
                 UpdatedAt = session.UpdatedAt,
                 LastActiveAt = session.UpdatedAt,
@@ -6868,7 +6897,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         var project = projects.FirstOrDefault(candidate =>
-            string.Equals(NormalizePath(candidate.ProjectPath), normalizedCwd, StringComparison.OrdinalIgnoreCase));
+            string.Equals(NormalizePath(candidate.ProjectPath), catalogCwd, StringComparison.OrdinalIgnoreCase));
         if (project is null)
         {
             return null;
@@ -6892,6 +6921,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ForkedFrom = session.ForkedFrom,
             RewindCount = session.RewindCount,
             SpaceId = session.SpaceId,
+            NativeBinding = session.NativeBinding,
             CreatedAt = session.CreatedAt,
             UpdatedAt = session.UpdatedAt,
             LastActiveAt = session.UpdatedAt,
@@ -7356,6 +7386,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             Attachment = attachment;
         }
 
+        public AgentNativeSessionBinding? NativeBinding { get; init; }
         public string SessionId { get; }
 
         public AgentSessionHandleId SessionHandleId { get; }
@@ -7706,6 +7737,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             => new()
             {
                 SessionId = SessionId,
+                NativeBinding = NativeBinding,
                 Kind = Kind,
                 ProviderId = ProviderId.Value,
                 ProviderKey = ProviderKey,
@@ -7890,7 +7922,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         public IReadOnlyList<ParentNotificationWork> TakeParentNotifications(AgentEvent? @event)
         {
-            if (@event is null || !CanNotifyParent(ParentSessionId, CreatedBy) || AwaitingDirectPrompt) return [];
+            if (NativeBinding is not null || @event is null || !CanNotifyParent(ParentSessionId, CreatedBy) || AwaitingDirectPrompt) return [];
 
             if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant } completed)
             {

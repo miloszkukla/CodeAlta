@@ -41,10 +41,11 @@ public sealed partial class SessionRuntimeService
         var persisted = await _sessionViewCatalog.JournalStore.ReadBoundedHeaderAsync(id, createdAt, token).ConfigureAwait(false);
         if (persisted.Status != BoundedSessionHeaderStatus.Found) return new("metadata_unavailable", null);
         var header = persisted.Header!;
+        var catalogDirectory = header.NativeBinding?.RootWorkingDirectory ?? header.WorkingDirectory;
         if (header.SchemaVersion != 1 || header.SessionId != id || header.CreatedAt != createdAt
             || (scope == "global" ? header.Kind != SessionViewKind.GlobalSession || header.ProjectRef is not null
-                || header.WorkingDirectory != _projectCatalog.Options.GlobalRoot
-                : header.Kind != SessionViewKind.ProjectSession || header.WorkingDirectory != projectPath
+                || catalogDirectory != _projectCatalog.Options.GlobalRoot
+                : header.Kind != SessionViewKind.ProjectSession || catalogDirectory != projectPath
                     || await HeaderProjectIdAsync(header, projectId, token).ConfigureAwait(false) != projectId))
             return new("scope_mismatch", null);
         var headerProjectId = scope == "project" ? projectId : header.ProjectRef;
@@ -151,7 +152,7 @@ public sealed partial class SessionRuntimeService
     {
         if (header.ProjectRef == expectedProjectId) return header.ProjectRef;
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        return ProjectCatalog.ResolveSessionProject(header.ProjectRef, header.WorkingDirectory, projects)?.Id ?? header.ProjectRef;
+        return ProjectCatalog.ResolveSessionProject(header.ProjectRef, header.NativeBinding?.RootWorkingDirectory ?? header.WorkingDirectory, projects)?.Id ?? header.ProjectRef;
     }
 }
 

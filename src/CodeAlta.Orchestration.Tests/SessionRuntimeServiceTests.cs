@@ -14,6 +14,158 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class SessionRuntimeServiceTests
 {
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task NativeChildHost_RespectsDelegationAndBindsInteractionsToTheChildTurn(bool allowDelegation)
+    {
+        using var temp = new TempDirectory();
+        var provider = new ModelProviderId("inert");
+        var registry = new ModelProviderRegistry();
+        var recorder = new ToolSchemaRecordingProviderRuntime.Recorder();
+        registry.RegisterOrReplace(new(provider, "Inert"), () => new ToolSchemaRecordingProviderRuntime(provider, recorder));
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var root = CreateSession("root-session", provider, temp.Path);
+        root.Options = new() { SubSessions = allowDelegation, Private = true };
+        var journal = new SessionViewCatalog(new CatalogOptions { GlobalRoot = temp.Path }).JournalStore;
+        var store = journal.CreateSessionStore();
+        await journal.EnsureHeaderAsync(root);
+        await store.UpsertSessionAsync(new() { SessionId = root.SessionId, ProviderId = provider, ProviderKey = provider.Value,
+            ProtocolFamily = "codex-app-server", WorkingDirectory = temp.Path, CreatedAt = root.CreatedAt, UpdatedAt = root.UpdatedAt });
+        await journal.AppendStateAsync(root, new() { ProviderKey = provider.Value, Options = root.Options, PermissionMode = "acceptEdits" });
+        await runtime.EnsureCoordinatorSessionAsync(root, CreateOptions(provider, temp.Path));
+        var host = recorder.NativeChildren;
+        if (!allowDelegation)
+        {
+            Assert.IsNull(host);
+            return;
+        }
+        Assert.IsNotNull(host);
+        var binding = new AgentNativeSessionBinding
+        {
+            SessionId = "child-session", RootOwnerId = "owner", RootSessionId = root.SessionId, RootThreadId = "root-thread", NativeSessionId = "native-session",
+            ParentSessionId = root.SessionId, ParentThreadId = "root-thread", ParentTurnId = "spawning-turn", ThreadId = "child-thread", ProviderKey = provider.Value,
+            WorkingDirectory = Path.Combine(temp.Path, "child-workspace"), RootWorkingDirectory = temp.Path,
+        };
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => host.PrepareAsync(binding with { ParentTurnId = null }, default));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => host.PrepareAsync(binding with { RootWorkingDirectory = binding.WorkingDirectory }, default));
+        var prepared = await host.PrepareAsync(binding, default);
+        Assert.AreEqual(binding.SessionId, prepared.SessionId);
+        Assert.AreEqual(binding.WorkingDirectory, prepared.WorkingDirectory);
+        var summary = new AgentSessionSummary { SessionId = binding.SessionId, ProviderId = provider, ProviderKey = provider.Value, NativeBinding = binding,
+            ProtocolFamily = "codex-app-server", WorkingDirectory = binding.WorkingDirectory, ParentSessionId = root.SessionId, CreatedAt = root.CreatedAt, UpdatedAt = root.UpdatedAt };
+        await store.UpsertSessionAsync(summary);
+        await host.AttachedAsync!(new EmptyAgentSession(provider, binding.SessionId), summary, default);
+        var saved = await journal.ReadLatestStateAsync(binding.SessionId, summary.CreatedAt);
+        Assert.IsTrue(saved?.Options?.Private is true);
+        Assert.AreEqual("acceptEdits", saved?.PermissionMode);
+        var run = new AgentRunId("codex:child-thread:turn");
+        using var lifetime = new CancellationTokenSource(TestTime.Seconds(5));
+        var turn = await host.PrepareTurnAsync!(binding, run, lifetime.Token);
+        var request = new AgentAdditionalPermissionRequest(provider, binding.SessionId, DateTimeOffset.UtcNow, run, "grant", [], [], true, null) { RequiresUserDecision = true };
+        Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await turn.OnPermissionRequest!(request with { SessionId = root.SessionId }, default)).Kind);
+        await host.TurnClosedAsync!(binding, run);
+        Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await turn.OnPermissionRequest!(request, default)).Kind);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task NativeChildWithDifferentWorkspace_ObservesItsOriginalCatalogScopeWithoutCreatingAProviderAndResolvesHistory(bool projectScope)
+    {
+        using var temp = new TempDirectory();
+        var catalogOptions = new CatalogOptions { GlobalRoot = temp.Path };
+        var root = projectScope ? Path.Combine(temp.Path, "project") : temp.Path;
+        Directory.CreateDirectory(root);
+        var project = projectScope ? await new ProjectCatalog(catalogOptions).UpsertFromPathAsync(root) : null;
+        var creations = 0;
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(new(new("replacement"), "Replacement", "openai-responses"), () => { creations++; throw new AssertFailedException("Native history must not create an unrelated provider."); });
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var journal = new SessionViewCatalog(catalogOptions).JournalStore;
+        var store = journal.CreateSessionStore();
+        var binding = new AgentNativeSessionBinding
+        {
+            SessionId = "native-scoped-child", RootOwnerId = "owner", RootSessionId = "root-session", RootThreadId = "root-thread", NativeSessionId = "native-session",
+            ParentSessionId = "root-session", ParentThreadId = "root-thread", ParentTurnId = "spawning-turn", ThreadId = "child-thread", ProviderKey = "missing-codex",
+            WorkingDirectory = Path.Combine(temp.Path, "different-child-workspace"), RootWorkingDirectory = root,
+        };
+        var session = CreateSession(binding.SessionId, new(binding.ProviderKey), binding.WorkingDirectory);
+        session.NativeBinding = binding;
+        session.Kind = projectScope ? SessionViewKind.ProjectSession : SessionViewKind.GlobalSession;
+        session.ProjectRef = project?.Id;
+        await journal.EnsureHeaderAsync(session);
+        await store.UpsertSessionAsync(new() { SessionId = binding.SessionId, ProviderId = new(binding.ProviderKey), ProviderKey = binding.ProviderKey, ProtocolFamily = "codex-app-server",
+            NativeBinding = binding, ParentSessionId = binding.ParentSessionId, WorkingDirectory = binding.WorkingDirectory, CreatedAt = session.CreatedAt, UpdatedAt = session.UpdatedAt });
+        await store.UpsertStateAsync(new() { SessionId = binding.SessionId, ProviderKey = binding.ProviderKey, ProtocolFamily = "codex-app-server", ProviderSessionId = binding.ThreadId, UpdatedAt = session.UpdatedAt });
+        await store.AppendEventsAsync("codex-app-server", binding.ProviderKey, binding.SessionId, [new AgentContentCompletedEvent(new(binding.ProviderKey), binding.SessionId,
+            session.UpdatedAt, new("codex:child-thread:child-turn"), AgentContentKind.Assistant, "codex:child-thread:child-turn:answer", null, "saved child answer")]);
+        var path = Directory.EnumerateFiles(temp.Path, "*.jsonl", SearchOption.AllDirectories).Single();
+        var before = await File.ReadAllBytesAsync(path);
+        var scope = projectScope ? "project" : "global";
+
+        var observed = await runtime.ObserveOwnedStateAsync(binding.SessionId, session.CreatedAt, scope, project?.Id, projectScope ? root : null);
+
+        Assert.AreEqual("ok", observed.Status);
+        Assert.IsNotNull(observed.State);
+        Assert.IsNull(observed.State.Entry);
+        Assert.AreEqual(0, creations);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(path));
+        var history = await runtime.GetOrResumeHistoryAsync(session, CreateOptions(new(binding.ProviderKey), binding.WorkingDirectory));
+        Assert.AreEqual(1, history.OfType<AgentContentCompletedEvent>().Count(item => item.ContentId == "codex:child-thread:child-turn:answer" && item.Content == "saved child answer"));
+        observed = await runtime.ObserveOwnedStateAsync(binding.SessionId, session.CreatedAt, scope, project?.Id, projectScope ? root : null);
+        Assert.AreEqual("ok", observed.Status);
+        Assert.IsNotNull(observed.State!.Entry);
+        Assert.AreEqual(binding.ProviderKey, observed.State.Entry.ProviderKey);
+        Assert.AreEqual("scope_mismatch", (await runtime.ObserveOwnedStateAsync(binding.SessionId, session.CreatedAt, projectScope ? "global" : "project",
+            projectScope ? null : "foreign-project", projectScope ? null : root)).Status);
+        Assert.AreEqual(0, creations);
+        Assert.AreEqual(binding, (await store.GetSessionSummaryAsync(binding.SessionId))!.NativeBinding);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [TestMethod]
+    public async Task NativeChildInputAndProviderSelection_RejectBeforeCreatingAnyProviderRuntime()
+    {
+        using var temp = new TempDirectory();
+        var creations = 0;
+        var registry = new ModelProviderRegistry();
+        foreach (var key in new[] { "codex-server", "target" })
+            registry.RegisterOrReplace(new(new(key), key, "codex-app-server"), () => { creations++; throw new AssertFailedException("Native child input must not create a runtime."); });
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var journal = new SessionViewCatalog(new CatalogOptions { GlobalRoot = temp.Path }).JournalStore;
+        var store = journal.CreateSessionStore();
+        var now = DateTimeOffset.UtcNow;
+        var binding = new AgentNativeSessionBinding
+        {
+            SessionId = "native-child", RootOwnerId = "original-owner", RootSessionId = "root-session", RootThreadId = "root-thread", NativeSessionId = "native-session",
+            ParentSessionId = "root-session", ParentThreadId = "root-thread", ParentTurnId = "spawning-turn", ThreadId = "child-thread", ProviderKey = "codex-server", WorkingDirectory = temp.Path,
+        };
+        var session = CreateSession(binding.SessionId, new("codex-server"), temp.Path);
+        session.NativeBinding = binding;
+        await journal.EnsureHeaderAsync(session);
+        await store.UpsertSessionAsync(new() { SessionId = binding.SessionId, ProviderId = new("codex-server"), ProtocolFamily = "codex-app-server", ProviderKey = "codex-server",
+            NativeBinding = binding, WorkingDirectory = temp.Path, ParentSessionId = binding.ParentSessionId, CreatedAt = session.CreatedAt, UpdatedAt = now });
+        await store.UpsertStateAsync(new() { SessionId = binding.SessionId, ProtocolFamily = "codex-app-server", ProviderKey = "codex-server", ProviderSessionId = binding.ThreadId, UpdatedAt = now });
+        var path = Directory.EnumerateFiles(temp.Path, "*.jsonl", SearchOption.AllDirectories).Single();
+        var before = await File.ReadAllBytesAsync(path);
+
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.SendAsync(session, CreateOptions(new("codex-server"), temp.Path), new() { Input = AgentInput.Text("forbidden child prompt") }));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.QueuePromptAsync(session, "forbidden child queue", "prompt", null));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.EnsureOwnedCoordinatorSessionAsync(session, CreateOptions(new("codex-server"), temp.Path)));
+        Assert.IsNull(await runtime.ReadProviderSelectionAsync(binding.SessionId));
+        var current = await runtime.GetCurrentStateAsync(binding.SessionId);
+        Assert.AreEqual("native_view", await runtime.SelectOwnedProviderAsync(new(binding.SessionId, current.RuntimeInstanceId, null, "codex-server", "unused", registry.ListProviders()), "target"));
+
+        Assert.AreEqual(0, creations);
+        Assert.IsNull((await runtime.GetCurrentStateAsync(binding.SessionId)).Entry);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(path));
+        Assert.AreEqual(binding, (await store.GetSessionSummaryAsync(binding.SessionId))!.NativeBinding);
+    }
+
+    [TestMethod]
     public async Task GetOrResumeHistoryAsync_UnreadableInstructionsPublishHostWarningAndKeepHistoryAvailable()
     {
         if (!OperatingSystem.IsWindows()) Assert.Inconclusive("This regression uses Windows file sharing, not Unix permissions.");
@@ -1050,6 +1202,7 @@ public sealed class SessionRuntimeServiceTests
 
         public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken cancellationToken = default)
         {
+            recorder.NativeChildren = options.NativeChildren;
             recorder.CreateToolNames.Add(options.Tools?.Select(static tool => tool.Spec.Name).ToArray() ?? []);
             recorder.CreateAgentPromptIds.Add(options.AgentPromptId);
             return Task.FromResult<IAgentSession>(new EmptyAgentSession(providerId, options.SessionId ?? Guid.CreateVersion7().ToString()));
@@ -1057,6 +1210,7 @@ public sealed class SessionRuntimeServiceTests
 
         public Task<IAgentSession> ResumeSessionAsync(string sessionId, AgentSessionResumeOptions options, CancellationToken cancellationToken = default)
         {
+            recorder.NativeChildren = options.NativeChildren;
             recorder.ResumeToolNames.Add(options.Tools?.Select(static tool => tool.Spec.Name).ToArray() ?? []);
             recorder.ResumeAgentPromptIds.Add(options.AgentPromptId);
             return Task.FromResult<IAgentSession>(new EmptyAgentSession(providerId, sessionId));
@@ -1075,6 +1229,8 @@ public sealed class SessionRuntimeServiceTests
 
         public sealed class Recorder
         {
+            public AgentNativeChildHost? NativeChildren { get; set; }
+
             public List<IReadOnlyList<string>> CreateToolNames { get; } = [];
 
             public List<IReadOnlyList<string>> ResumeToolNames { get; } = [];

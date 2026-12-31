@@ -21,7 +21,7 @@ public sealed partial class SessionRuntimeService
         => AdmitAsync(() => GetActorForWork(sessionId).QueryAsync<OwnedProviderSelectionContext?>(async token =>
         {
             var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
-            if (session is null || session.Status == Catalog.SessionViewStatus.Archived) return null;
+            if (session is null || session.NativeBinding is not null || session.Status == Catalog.SessionViewStatus.Archived) return null;
             var state = CaptureCurrentState(sessionId);
             if (state.CoordinatorTransitionInProgress || state.Entry is { ActiveRunId: not null } or { QueueDrainInProgress: true }
                 or { IsRetiring: true }) return null;
@@ -60,6 +60,7 @@ public sealed partial class SessionRuntimeService
                 if (authorize is not null && (session.Options?.Private == true || entry?.Options.Private == true)) return "session_missing";
                 // A session in the cloud keeps the account of Claude Code that reaches its cloud session until it is back.
                 if (_cloudWork.ContainsKey(expected.SessionId) || await RunsInCloudAsync(session, token).ConfigureAwait(false)) return InCloudCode;
+                if (session.NativeBinding is not null) return "native_view";
                 if (session.ResolvedProviderKey != expected.ProviderKey
                     || session.UpdatedAt.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) != expected.Revision) return "stale_selection";
                 var target = _agentHub.SelectionProviders.SingleOrDefault(provider => provider.ProviderId.Value == providerKey && provider.IsEnabled);
