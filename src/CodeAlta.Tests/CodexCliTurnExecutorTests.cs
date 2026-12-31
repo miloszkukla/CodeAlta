@@ -747,6 +747,144 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    [DataRow("turn-2", "answer", true)]
+    [DataRow("turn-1", "outdated", false)]
+    [DataRow("turn-2", null, false)]
+    public async Task ThreadSample_UsesTheLatestNativeTurnAndReportsOnlySampleUsage(string source, string? text, bool usable)
+    {
+        var server = new CodexAppServerFake { OnSample = _ => Task.FromResult(Sample(source, text)) };
+        await using var fixture = new Fixture(server) { EnableThreadSampling = true };
+        var conversation = await fixture.RunAsync([User("one")]);
+        var stale = fixture.State;
+        var sampler = Assert.IsInstanceOfType<IAgentProviderThreadSampling>(fixture.Runtime.CreateProviderRegistration().TurnExecutor);
+        await fixture.RunAsync([.. conversation, User("two")]);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
+            sampler.SampleThreadAsync(stale, "Predict.", null, null, CancellationToken.None));
+
+        var response = await sampler.SampleThreadAsync(fixture.State, "Predict.", "gpt-mini", AgentReasoningEffort.Low, CancellationToken.None);
+
+        Assert.IsTrue(server.RequestsOf("initialize").Single()!["capabilities"]!["experimentalApi"]!.GetValue<bool>());
+        var request = server.RequestsOf("thread/sample").Single()!.AsObject();
+        Assert.AreEqual("thread-1", request["threadId"]!.GetValue<string>());
+        Assert.AreEqual("turn-2", request["expectedTurnId"]!.GetValue<string>());
+        Assert.AreEqual("Predict.", request["prompt"]!.GetValue<string>());
+        Assert.AreEqual("gpt-mini", request["model"]!.GetValue<string>());
+        Assert.AreEqual("low", request["effort"]!.GetValue<string>());
+        Assert.IsTrue(request["disableMcp"]!.GetValue<bool>());
+        Assert.IsTrue(request["interruptOnCancel"]!.GetValue<bool>());
+        Assert.IsNull(request["allowInProgressTurn"]);
+        Assert.IsNull(request["stream"]);
+        Assert.HasCount(1, server.Connections);
+        Assert.IsEmpty(server.RequestsOf("thread/fork"));
+        Assert.IsEmpty(server.RequestsOf("thread/resume"));
+        CollectionAssert.AreEqual(new[] { "turn-1", "turn-2" }, server.Threads.Single().Value);
+        if (usable) Assert.AreEqual("answer", Assert.IsInstanceOfType<AgentMessagePart.Text>(response.AssistantMessage.Parts.Single()).Value);
+        else Assert.IsEmpty(response.AssistantMessage.Parts);
+        Assert.IsNull(response.ProviderSessionId);
+        Assert.IsNull(response.ProviderState);
+        Assert.IsNull(response.Usage?.Window);
+        Assert.AreEqual("gpt-mini", response.Usage?.LastOperation?.Model);
+        Assert.AreEqual(31L, response.Usage?.LastOperation?.InputTokens);
+        Assert.AreEqual(15L, response.Usage?.LastOperation?.CachedInputTokens);
+        Assert.AreEqual(4L, response.Usage?.LastOperation?.OutputTokens);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ThreadSample_RefusesUnnegotiatedConnectionsAndMissingSourcesWithoutStartingAProcess(bool sandbox)
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server) { EnableThreadSampling = sandbox, ProcessHost = sandbox ? new TestSandbox() : null };
+        await fixture.RunAsync([User("one")]);
+        Assert.IsFalse(server.RequestsOf("initialize").Single()!["capabilities"]!["experimentalApi"]!.GetValue<bool>());
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+        await fixture.Executor.DisposeProviderSessionAsync(fixture.State.SessionId);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+        Assert.HasCount(1, server.Connections);
+        Assert.IsEmpty(server.RequestsOf("thread/sample"));
+    }
+
+    [TestMethod]
+    public async Task ThreadSample_CannotUseAnInterruptedSourceOrAnIncompleteStandaloneReply()
+    {
+        var server = new CodexAppServerFake
+        {
+            OnTurn = async turn =>
+            {
+                await turn.SendTextAsync("""{"suggestion":"partial"}""");
+                turn.Interrupt();
+            },
+        };
+        await using var fixture = new Fixture(server) { EnableThreadSampling = true };
+        await fixture.RunAsync([User("one")]);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+        Assert.IsEmpty(server.RequestsOf("thread/sample"));
+        var result = await fixture.Executor.ExecuteStandaloneTurnAsync(fixture.CreateStandaloneRequest("Predict.") with { IsPromptPrediction = true },
+            static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+        Assert.IsTrue(result.IsIncomplete);
+        Assert.IsEmpty(result.AssistantMessage.Parts);
+        Assert.AreEqual(30L, result.Usage?.LastOperation?.OutputTokens);
+    }
+
+    [TestMethod]
+    public async Task ThreadSample_AnUnsupportedServerNeverFallsBackToAnotherRequest()
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server) { EnableThreadSampling = true };
+        await fixture.RunAsync([User("one")]);
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() =>
+            fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, CancellationToken.None));
+        Assert.HasCount(1, server.RequestsOf("thread/sample"));
+        Assert.HasCount(1, server.RequestsOf("turn/start"));
+        Assert.HasCount(1, server.Connections);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ThreadSample_DoesNotBlockOrInterruptTheNextForegroundTurn(bool cancel)
+    {
+        var started = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new CodexAppServerFake { OnSample = id => { started.TrySetResult(id); return finish.Task; } };
+        await using var fixture = new Fixture(server) { EnableThreadSampling = true };
+        var conversation = await fixture.RunAsync([User("one")]);
+        using var stop = new CancellationTokenSource();
+        var sampling = fixture.Executor.SampleThreadAsync(fixture.State, "Predict.", null, null, stop.Token);
+        try
+        {
+            var requestId = await started.Task.WithinAsync(TestTime.Seconds(10));
+            if (cancel)
+            {
+                stop.Cancel();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => sampling.WithinAsync(TestTime.Seconds(10)));
+                Assert.AreEqual(requestId, server.RequestsOf("thread/sample/cancel").Single()!["requestId"]!.GetValue<long>());
+            }
+            await fixture.RunAsync([.. conversation, User("two")]).WithinAsync(TestTime.Seconds(10));
+        }
+        finally { finish.TrySetResult(Sample("turn-1", "stale")); }
+        if (!cancel)
+        {
+            var response = await sampling.WithinAsync(TestTime.Seconds(10));
+            Assert.IsEmpty(response.AssistantMessage.Parts);
+            Assert.AreEqual(31L, response.Usage?.LastOperation?.InputTokens);
+        }
+        Assert.IsEmpty(server.RequestsOf("turn/interrupt"));
+        Assert.HasCount(1, server.Connections);
+        Assert.HasCount(2, server.RequestsOf("turn/start"));
+    }
+
+    private static JsonObject Sample(string source, string? text) => new()
+    {
+        ["sourceTurnId"] = source, ["responseId"] = "sample-1", ["text"] = text,
+        ["inputTokens"] = 31, ["cachedInputTokens"] = 15, ["outputTokens"] = 4,
+    };
+
+    [TestMethod]
     public async Task Prediction_UsesAnEphemeralThreadOutsideTheProjectAndReportsItsUsage()
     {
         var server = new CodexAppServerFake();
@@ -1208,6 +1346,8 @@ public sealed class CodexCliTurnExecutorTests
 
         public bool? FastMode { get; init; }
 
+        public bool EnableThreadSampling { get; init; }
+
         public async Task<List<AgentConversationMessage>> RunAsync(IReadOnlyList<AgentConversationMessage> start, CancellationToken cancellationToken = default)
         {
             var conversation = new List<AgentConversationMessage>(start);
@@ -1231,7 +1371,11 @@ public sealed class CodexCliTurnExecutorTests
                 conversation.Add(response.AssistantMessage);
                 if (response.ProviderState is { } providerState)
                 {
-                    State = State with { ProviderState = providerState, ProviderBranch = null };
+                    State = State with
+                    {
+                        ProviderKey = ProviderId.Value, ProviderSessionId = response.ProviderSessionId,
+                        ProviderState = providerState, ProviderBranch = null,
+                    };
                 }
 
                 var calls = response.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>().ToArray();
@@ -1276,6 +1420,7 @@ public sealed class CodexCliTurnExecutorTests
                 ProcessHost = ProcessHost,
                 ContextSize = ContextSize,
                 FastMode = FastMode,
+                EnableThreadSampling = EnableThreadSampling,
             };
 
         // What a side question asks: one prompt, no tool, the model and the effort of the session.

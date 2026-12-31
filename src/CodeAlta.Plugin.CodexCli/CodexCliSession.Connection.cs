@@ -88,6 +88,10 @@ internal sealed partial class CodexCliSession
         /// <summary>Gets whether the app-server runs in the sandbox of the session.</summary>
         public bool InSandbox { get; init; }
 
+        public bool ThreadSamplingEnabled { get; init; }
+
+        public string? LastCompletedTurnId { get; set; }
+
         public bool TurnActive => Volatile.Read(ref _turnActive) != 0;
 
         // The reader can receive more messages before the consumer dequeues TurnEndedEvent.
@@ -123,6 +127,7 @@ internal sealed partial class CodexCliSession
 
         public void BeginTurn(string? turnId)
         {
+            LastCompletedTurnId = null;
             ActiveTurnId = turnId;
             CompletionPosted = false;
             Volatile.Write(ref _turnActive, 1);
@@ -190,6 +195,7 @@ internal sealed partial class CodexCliSession
                     {
                         Host = request.ProcessHost,
                         LocalPorts = request.ProcessHost is null ? [] : [endpoint.Url.Port],
+                        EnableThreadSampling = request.EnableThreadSampling && request.ProcessHost is null,
                     },
                     message => OnMessage(connection, message),
                     cancellationToken)
@@ -208,7 +214,12 @@ internal sealed partial class CodexCliSession
         }
 
         _options.Profile.Version = CodexAppServerCommand.VersionFromUserAgent(client.InitializeResponse.UserAgent);
-        connection = new Connection(client, workingDirectory, launchKey) { InSandbox = request.ProcessHost is not null, Endpoint = endpoint };
+        connection = new Connection(client, workingDirectory, launchKey)
+        {
+            InSandbox = request.ProcessHost is not null,
+            Endpoint = endpoint,
+            ThreadSamplingEnabled = request.EnableThreadSampling && request.ProcessHost is null,
+        };
         _ = client.Completion.ContinueWith(
             static (_, state) =>
             {

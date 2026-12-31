@@ -649,6 +649,9 @@ public sealed record AgentTurnRequest
     /// </summary>
     public bool IsPromptPrediction { get; init; }
 
+    /// <summary>Whether the foreground provider should negotiate temporary thread sampling when opening its connection.</summary>
+    public bool EnableThreadSampling { get; init; }
+
     /// <summary>Whether this request belongs to a child session rather than the root task.</summary>
     public bool IsChildSession { get; init; }
 
@@ -683,6 +686,15 @@ public sealed record AgentTurnResponse
     /// cut.
     /// </summary>
     public IReadOnlyDictionary<string, string>? UnrunnableToolCalls { get; init; }
+
+    /// <summary>The model the provider reports for this answer, even when it reports no usage.</summary>
+    public string? ReportedModel { get; init; }
+
+    /// <summary>Whether this is local command output displayed as an assistant message.</summary>
+    public bool IsLocalCommand { get; init; }
+
+    /// <summary>Whether the provider ended the turn without completing the answer.</summary>
+    public bool IsIncomplete { get; init; }
 
     /// <summary>
     /// Gets or initializes the latest usage snapshot.

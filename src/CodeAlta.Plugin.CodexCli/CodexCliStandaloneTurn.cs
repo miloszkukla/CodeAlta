@@ -36,6 +36,8 @@ internal static class CodexCliStandaloneTurn
 
     private sealed record UsageEvent(ThreadTokenUsage Usage) : Event;
 
+    private sealed record ReroutedEvent(string Model) : Event;
+
     private sealed record ClosedEvent(string Message) : Event;
 
     /// <summary>Runs <paramref name="request"/> on its own, and stops the app-server it started once it ends.</summary>
@@ -99,7 +101,7 @@ internal static class CodexCliStandaloneTurn
                 await StartTurnAsync(client, request, threadId, workingDirectory, requests.Token).ConfigureAwait(false);
             }
 
-            return await ReadTurnAsync(events.Reader, options, request.ModelId, onUpdate, cancellationToken).ConfigureAwait(false);
+            return await ReadTurnAsync(events.Reader, options, request.ModelId, request.IsPromptPrediction, onUpdate, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is CodexConnectionClosedException or TimeoutException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
@@ -178,7 +180,7 @@ internal static class CodexCliStandaloneTurn
     }
 
     // Streams the text and the reasoning of the turn until it ends.
-    private static async Task<AgentTurnResponse> ReadTurnAsync(ChannelReader<Event> events, CodexCliRuntimeOptions options, string? model,
+    private static async Task<AgentTurnResponse> ReadTurnAsync(ChannelReader<Event> events, CodexCliRuntimeOptions options, string? model, bool prediction,
         Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken)
     {
         var text = new StringBuilder();
@@ -202,6 +204,9 @@ internal static class CodexCliStandaloneTurn
 
             switch (next)
             {
+                case ReroutedEvent rerouted:
+                    model = rerouted.Model;
+                    break;
                 case UsageEvent updated:
                     var last = updated.Usage.Last;
                     usage = new AgentSessionUsage(
@@ -223,6 +228,14 @@ internal static class CodexCliStandaloneTurn
                     var contentId = delta.Kind == AgentContentKind.Assistant ? TextContentId : ReasoningContentId;
                     await onUpdate(new AgentTurnDelta { Kind = delta.Kind, ContentId = contentId, Text = value }, cancellationToken).ConfigureAwait(false);
                     break;
+                case TurnEndedEvent { Turn.Status: not TurnStatus.Completed } when prediction:
+                    return new AgentTurnResponse
+                    {
+                        AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, []),
+                        IsIncomplete = true,
+                        ReportedModel = model,
+                        Usage = usage,
+                    };
                 case TurnEndedEvent { Turn.Status: TurnStatus.Failed } ended:
                     throw CodexCliFailures.FromTurnError(ended.Turn.Error ?? new TurnError { Message = "The turn failed." });
                 case TurnEndedEvent:
@@ -240,6 +253,7 @@ internal static class CodexCliStandaloneTurn
                     {
                         AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [.. parts]),
                         AssistantPartContentIds = ids,
+                        ReportedModel = model,
                         Usage = usage,
                     };
                 case ClosedEvent closed:
@@ -273,6 +287,9 @@ internal static class CodexCliStandaloneTurn
 
         switch (notification)
         {
+            case ModelReroutedNotification rerouted:
+                events.TryWrite(new ReroutedEvent(rerouted.ToModel));
+                break;
             case ThreadTokenUsageUpdatedNotification usage:
                 events.TryWrite(new UsageEvent(usage.TokenUsage));
                 break;

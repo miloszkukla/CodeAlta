@@ -25,6 +25,9 @@ internal sealed record CodexCliConnectionRequest(
 
     /// <summary>Gets the ports of this computer the process reaches in a sandbox: the MCP server of the tools of CodeAlta.</summary>
     public IReadOnlyList<int> LocalPorts { get; init; } = [];
+
+    /// <summary>Whether this session needs the experimental thread sampling methods.</summary>
+    public bool EnableThreadSampling { get; init; }
 }
 
 /// <summary>Starts an app-server and initializes the protocol with it; tests connect a scripted one instead.</summary>
@@ -78,7 +81,7 @@ internal sealed class CodexCliProcessConnectionFactory(Logger? logger) : ICodexC
             }, logger);
         }
 
-        return await CodexAppServerClient.ConnectAsync(process, CodexCliClientInfo.CreateInitialize(), messageHandler, request.InitializeTimeout, logger, cancellationToken)
+        return await CodexAppServerClient.ConnectAsync(process, CodexCliClientInfo.CreateInitialize(request.EnableThreadSampling), messageHandler, request.InitializeTimeout, logger, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -147,11 +150,11 @@ internal static class CodexCliClientInfo
     /// <summary>The version of CodeAlta.</summary>
     public static string Version { get; } = typeof(CodexCliClientInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "1.0.0";
 
-    /// <summary>Creates the parameters of <c>initialize</c>: no experimental surface.</summary>
-    public static InitializeParams CreateInitialize()
+    /// <summary>Opts in to experimental methods only for sessions requesting thread sampling.</summary>
+    public static InitializeParams CreateInitialize(bool enableThreadSampling = false)
         => new()
         {
             ClientInfo = new ClientInfo { Name = Name, Title = "CodeAlta", Version = Version },
-            Capabilities = new InitializeCapabilities { ExperimentalApi = false },
+            Capabilities = new InitializeCapabilities { ExperimentalApi = enableThreadSampling },
         };
 }

@@ -39,6 +39,9 @@ internal sealed class CodexAppServerFake : ICodexCliConnectionFactory
     /// <summary>Gets or sets what a turn does; by default it answers "ok".</summary>
     public Func<CodexFakeTurn, Task> OnTurn { get; set; } = static turn => turn.SendTextAsync("ok");
 
+    /// <summary>A sample RPC uses a private fork and never enters the ordinary turn loop.</summary>
+    public Func<long, Task<JsonObject>>? OnSample { get; set; }
+
     /// <summary>Gets the threads by identifier, with the identifiers of their turns.</summary>
     public ConcurrentDictionary<string, List<string>> Threads { get; } = new(StringComparer.Ordinal);
 
@@ -69,7 +72,8 @@ internal sealed class CodexAppServerFake : ICodexCliConnectionFactory
                 connection.Exit();
                 return ValueTask.CompletedTask;
             });
-        return await CodexAppServerClient.ConnectAsync(process, CodexCliClientInfo.CreateInitialize(), messageHandler, request.InitializeTimeout, cancellationToken: cancellationToken);
+        return await CodexAppServerClient.ConnectAsync(process, CodexCliClientInfo.CreateInitialize(request.EnableThreadSampling),
+            messageHandler, request.InitializeTimeout, cancellationToken: cancellationToken);
     }
 }
 
@@ -182,7 +186,8 @@ internal sealed class CodexFakeConnection
     {
         try
         {
-            var result = await HandleAsync(method, parameters);
+            var result = method == "thread/sample" && _server.OnSample is { } sample
+                ? await sample(id.GetValue<long>()) : await HandleAsync(method, parameters);
             await WriteAsync(new JsonObject { ["id"] = id, ["result"] = result });
         }
         catch (CodexFakeError error)
@@ -258,6 +263,8 @@ internal sealed class CodexFakeConnection
                 }
 
                 return OpenThread(resumed, parameters, turns);
+            case "thread/sample/cancel":
+                return new JsonObject();
             case "thread/fork":
                 var source = parameters!["threadId"]!.GetValue<string>();
                 if (!_server.Threads.TryGetValue(source, out var sourceTurns))

@@ -17,6 +17,7 @@ internal sealed class CodexCliTurnExecutor :
     IAgentProviderInstructionsChannel,
     IAgentProviderStandaloneTurns,
     IAgentProviderPromptPredictions,
+    IAgentProviderThreadSampling,
     IAsyncDisposable
 {
     private readonly CodexCliRuntimeOptions _options;
@@ -69,6 +70,19 @@ internal sealed class CodexCliTurnExecutor :
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         return await CodexCliStandaloneTurn.ExecuteAsync(_options, request, onUpdate, stop.Token).ConfigureAwait(false);
+    }
+
+    public Task<AgentTurnResponse> SampleThreadAsync(AgentSessionState state, string instructions, string? modelId,
+        AgentReasoningEffort? effort, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
+        cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (state.ProviderKey != _options.ProviderKey || state.ProviderBranch is not null
+            || !_sessions.TryGetValue(state.SessionId, out var session))
+            throw new NotSupportedException("The source session is not loaded by this Codex provider.");
+        return session.SampleThreadAsync(state, instructions, modelId, effort, cancellationToken);
     }
 
     public void AttachRun(AgentProviderRunContext context)

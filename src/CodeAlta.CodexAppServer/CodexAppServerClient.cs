@@ -193,7 +193,8 @@ public sealed partial class CodexAppServerClient : IAsyncDisposable
         _lifetime.Dispose();
     }
 
-    private async Task<TResult> SendCoreAsync<TResult>(string method, Action<Utf8JsonWriter> writeParams, JsonTypeInfo<TResult> resultType, CancellationToken cancellationToken)
+    private async Task<TResult> SendCoreAsync<TResult>(string method, Action<Utf8JsonWriter> writeParams, JsonTypeInfo<TResult> resultType,
+        CancellationToken cancellationToken, Func<long, Task>? cancelRequest = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         ArgumentNullException.ThrowIfNull(resultType);
@@ -214,15 +215,18 @@ public sealed partial class CodexAppServerClient : IAsyncDisposable
                 writer.WriteNumber("id", id);
                 writeParams(writer);
                 writer.WriteEndObject();
-            }, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken, finishLine: cancelRequest is not null).ConfigureAwait(false);
 
             JsonElement result;
             try
             {
                 result = await response.Task.WaitAsync(RequestTimeout, cancellationToken).ConfigureAwait(false);
             }
-            catch (TimeoutException)
+            catch (Exception error) when (error is TimeoutException or OperationCanceledException)
             {
+                if (cancelRequest is not null && !response.Task.IsCompleted)
+                    await cancelRequest(id).ConfigureAwait(false);
+                if (error is OperationCanceledException) throw;
                 throw new TimeoutException($"The Codex app-server did not answer {method} within {RequestTimeout.TotalSeconds:0} seconds.");
             }
 
@@ -236,7 +240,7 @@ public sealed partial class CodexAppServerClient : IAsyncDisposable
         }
     }
 
-    private async Task WriteAsync(Action<Utf8JsonWriter> write, CancellationToken cancellationToken)
+    private async Task WriteAsync(Action<Utf8JsonWriter> write, CancellationToken cancellationToken, bool finishLine = false)
     {
         if (Volatile.Read(ref _closed) is { } closed)
         {
@@ -252,6 +256,8 @@ public sealed partial class CodexAppServerClient : IAsyncDisposable
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // A cancellation RPC follows the original request on this same stream. Never leave a partial line.
+            if (finishLine) cancellationToken = _lifetime.Token;
             await _process.StandardInput.WriteAsync(buffer.WrittenMemory, cancellationToken).ConfigureAwait(false);
             await _process.StandardInput.WriteAsync(NewLine, cancellationToken).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);

@@ -759,6 +759,7 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
                     break;
                 case TurnEndedEvent ended:
                     connection.EndTurn();
+                    if (ended.Turn.Status == TurnStatus.Completed) connection.LastCompletedTurnId = ended.Turn.Id;
                     // A tool call without a result when the turn ends will never have one.
                     _bridge.FailOutstanding($"{_options.ProviderName} ended its turn before the tool call completed.");
                     if (ended.Turn.Status is TurnStatus.Failed)
@@ -772,14 +773,16 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
                         segment.ContentIds.Add(null);
                     }
 
-                    return CreateResponse(segment.Parts, segment.ContentIds, requiresFollowUp: _unsent.Count > 0, connection, ended.Turn.Id);
+                    return CreateResponse(segment.Parts, segment.ContentIds, requiresFollowUp: _unsent.Count > 0, connection, ended.Turn.Id,
+                        isIncomplete: ended.Turn.Status != TurnStatus.Completed);
                 case ClosedEvent closed:
                     throw new AgentProviderFailureException(closed.Message, new AgentFailureInfo(AgentFailureKind.Unavailable));
             }
         }
     }
 
-    private AgentTurnResponse CreateResponse(List<AgentMessagePart> parts, List<string?> contentIds, bool requiresFollowUp, Connection? connection, string? turnId)
+    private AgentTurnResponse CreateResponse(List<AgentMessagePart> parts, List<string?> contentIds, bool requiresFollowUp,
+        Connection? connection, string? turnId, bool isIncomplete = false)
     {
         var durable = parts.Count > 0 || !requiresFollowUp;
         if (durable)
@@ -802,6 +805,8 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [.. parts]),
             AssistantPartContentIds = contentIds.Exists(static id => id is not null) ? [.. contentIds] : null,
             RequiresProviderFollowUp = requiresFollowUp,
+            IsIncomplete = isIncomplete,
+            ReportedModel = connection?.CurrentModel,
             Usage = connection is null ? null : CreateUsage(connection, _conversationCount + (durable ? 1 : 0)),
             ProviderSessionId = threadId,
             ProviderState = threadId is { } thread
