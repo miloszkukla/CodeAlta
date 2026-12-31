@@ -12,6 +12,13 @@ Its agent harness holds its own against the vendors' own agents: on hard tasks o
   <img src="site/img/alta-desktop-split-three.webp" alt="CodeAlta Desktop with a parent session and its two child sessions in three panes" width="920">
 </p>
 
+## Avalonia on this branch
+
+Run `dotnet run --project src/CodeAlta -c Release -- --avalonia .` with the .NET 11 SDK and Node.js 24.
+The [native window](site/docs/desktop-and-tui.md#native-avalonia-window) shares CodeAlta’s providers, projects and local sessions.
+Omit `--avalonia` for the standard desktop. See [build instructions](src/CodeAlta/README.md#native-avalonia-desktop)
+for a native-only build without Node.js.
+
 ## 🚀 Install
 
 One command installs CodeAlta Desktop, the app we recommend, with everything it needs. On macOS and Linux:

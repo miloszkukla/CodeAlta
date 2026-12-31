@@ -18,6 +18,20 @@ run steps are in [`src/CodeAlta/README.md`](../src/CodeAlta/README.md).
 The desktop references no terminal presentation library and not `altatui` (`DesktopArchitectureTests`): what
 both frontends need lives in the shared libraries, and the desktop only composes and presents it.
 
+## Native window
+
+`Program` selects `Desktop/Native/NativeDesktop` for `--avalonia`. The two windows acquire the
+same profile lock. The Avalonia application runs on the entry thread and borrows the host,
+provider configuration and sign-in services until its window closes. The standard desktop uses
+NeoAstra as described below. The Avalonia window calls the .NET services directly and starts no web view.
+
+`NativeSessions` reads the workspace projection and pages the selected transcript. Each open
+session has a display subscription and a lease. Sends, queuing, cancellation and permission
+decisions go through their runtime owners. Draft prompts, unsaved edits and tab selection
+belong to the window. The project tools use the desktop file and Git services and the existing
+pseudo-terminal host. On close the window cancels subscriptions and drains terminals before
+returning the host for disposal.
+
 ## The host process
 
 `alta` is a windowed .NET executable on NeoAstra (sources in `../NeoAstra/` beside the repository), which gives it the native application

@@ -62,6 +62,31 @@ on the Node 24 line: earlier 24.x releases can close a browser while its subtest
 running. Browser tests launch their own Edge, not the app; use the developer instance to check
 the real window.
 
+## Native Avalonia desktop
+
+This branch builds two window implementations in the same `alta` executable. From the repository
+root, start the Avalonia window on the developer instance with the current folder as a project.
+
+```sh
+dotnet run --project src/CodeAlta -c Release -- --avalonia --dev .
+```
+
+For a faster build that skips Node.js and the web assets, use the following commands from `src`.
+Run the regular build again before launching the web desktop or packaging the tool.
+
+```sh
+dotnet build CodeAlta -c Release -p:NeoAstraBuildFrontend=false
+dotnet run --project CodeAlta -c Release --no-build -- --avalonia --dev
+```
+
+The developer instance shares the normal provider configuration. Use `--profile <folder>`
+in place of `--dev` for a completely separate profile. The native process stays in the foreground.
+Close its window to stop it. See [the user guide](../../site/docs/desktop-and-tui.md#native-avalonia-window)
+for the supported workflows and how to switch back.
+
+The native tests use the desktop styles and Skia through Avalonia.Headless. After the solution build,
+run them from `src` with `dotnet test CodeAlta.Desktop.Tests -c Release --no-build --filter FullyQualifiedName~Native`.
+
 ## Developer instance
 
 [Build the project](#build-and-run) first, then test it in a second window, beside the normal

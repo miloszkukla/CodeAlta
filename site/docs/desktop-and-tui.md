@@ -17,6 +17,16 @@ Both apps run the same agents: the same providers, tools, agent prompts, skills,
 
 The [install script](getting-started.md#install) installs CodeAlta Desktop (`alta`), and the TUI (`altatui`) with its `--tui` option. You can install both. See [Getting Started](getting-started.md#install) for the requirements and the first launch.
 
+## Native Avalonia window
+
+In a build with Avalonia support, run `alta --avalonia .` to open the current folder. Use **Providers** to configure or sign in to a provider. Select a project or **Chats**, choose a model and press **Enter** to send. **Shift+Enter** adds a line. Sending while a session is working queues the next prompt. Review requests appear above the prompt.
+
+- **Ctrl+O** opens a folder, **Ctrl+P** searches projects and session titles, and **Ctrl+N** opens a new session. On macOS use **Command** instead of **Ctrl**.
+- Select a session to resume it. Press **Ctrl+F** to search the loaded messages. The **…** menu lets you rename the session, see its notes or archive it.
+- In a project, use **Files** to browse, search and edit text, **Git** to inspect changes and commit selected files, or **Terminal** to start a shell. **Escape** returns to the conversation when focus is outside the terminal.
+
+The window uses the same profile as the standard desktop. Close one before opening the other, or start a separate profile with `alta --avalonia --profile <folder>`. Save edits and send any drafts you want to keep before closing. Start `alta` without the flag for the full desktop, including remote machines, automations, the visual artifact editors, split windows and the desktop MCP server. The comparison below describes that desktop.
+
 ## Compare the two apps
 
 <div class="alta-compare-wrap my-4">
