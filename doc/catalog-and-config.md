@@ -6,11 +6,25 @@ journals, the application database and the editable text files. It has no UI and
 
 ## Profile storage
 
-Hosts open an `IProfileStorage` session before reading settings and keep it through the shutdown of the stores.
-Each provider presents one working directory to all readers and writers of a profile. This keeps native file handles,
-editor access, the byte offsets of journal cursors and SQLite transactions consistent. The file system provider uses
-the existing files directly. Opening it does no I/O, including for a read-only command.
-CodeAlta Server opens a separate storage session for its own data root.
+Desktop, TUI, CLI and Node open an `IProfileStorage` session before reading settings and keep it open
+through shutdown. Server opens its own session for its data root. The default file system provider opens
+without I/O and uses the existing files, including the SQLite databases described below.
+
+For a document provider, names in this guide are logical paths. A session registers `IProfileDocuments`
+at each root that it owns. The most specific registration selects the provider. The provider can leave
+machine-local paths such as lock files and credentials on disk. A provider failure propagates to the
+caller without falling back to a local copy. Unregister the provider only after all writers have closed.
+
+- `SafeFile`, `ProfileFile` and `ProfileDirectory` use the active store for lookups, metadata scans,
+  replacements and deletes. A stream edit reads one version and commits against that version at flush
+  or close. Journal offsets remain byte offsets. A stale conditional write raises `ProfileConflictException`.
+- `Commit` applies a whole batch atomically. An empty version requires a new item, a nonempty version
+  requires a match, and a null version allows replacement. Use a single batch for dependent updates.
+- `DocumentDatabase` keeps a schema document and structured row documents under each logical database
+  name. Existing SQL callbacks run against an in-memory SQLite projection. A write compares the rows
+  and commits the changes together with a new schema revision before returning. Reads check that revision
+  before reusing a projection. Editing rows independently would bypass the revision check. Large writes
+  can be expensive because the projection processes the full set of rows. No SQLite file is required.
 
 ## Global root and instance state root
 
