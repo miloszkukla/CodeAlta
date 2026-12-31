@@ -241,6 +241,15 @@ internal sealed partial class FleetServerService
                     request.Key, createOnly, cancellationToken).ConfigureAwait(false);
                 if (saved is null) return new FleetSecretActionResult("duplicate_provider", null);
             }
+            catch (FleetServerException exception) when (createOnly && exception.Status == System.Net.HttpStatusCode.Conflict)
+            {
+                return new FleetSecretActionResult("duplicate_provider", null);
+            }
+            catch (FleetServerException exception) when (createOnly && exception.Status is System.Net.HttpStatusCode.NotFound
+                or System.Net.HttpStatusCode.MethodNotAllowed or System.Net.HttpStatusCode.NotImplemented)
+            {
+                return new FleetSecretActionResult("provider_creation_unsupported", null);
+            }
             catch (InvalidOperationException exception)
             {
                 return new FleetSecretActionResult("no_machine", exception.Message);
@@ -317,12 +326,17 @@ internal sealed partial class FleetServerService
     /// </summary>
     [NeoRpcMethod("decideProposal")]
     public Task<FleetSecretActionResult> DecideProposalAsync(FleetAccessProposalDecision request, CancellationToken cancellationToken)
+        => DecideReviewedProposalAsync(request, null, cancellationToken);
+
+    internal Task<FleetSecretActionResult> DecideReviewedProposalAsync(FleetAccessProposalDecision request, FleetAccessProposalView? reviewed,
+        CancellationToken cancellationToken)
         => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
         {
             if (string.IsNullOrEmpty(request!.Id)) return new FleetSecretActionResult("invalid_request", null);
             var read = await _servers!.ReadAccessAsync(request.LinkId, cancellationToken).ConfigureAwait(false);
             if (read.Proposals.FirstOrDefault(proposal => proposal.Id == request.Id) is not { State: FleetAccessProposalStates.Open } proposal)
                 return new FleetSecretActionResult("conflict", null);
+            if (reviewed is not null && !MatchesReview(proposal, reviewed)) return new FleetSecretActionResult("conflict", null);
             if (request.Apply && await ApplyProposalAsync(request.LinkId, proposal, cancellationToken).ConfigureAwait(false) is { } refusal) return refusal;
             await _servers.AccessCallAsync(request.LinkId, (client, token) => client.DecideAccessProposalAsync(request.Id,
                 request.Apply ? FleetAccessProposalStates.Applied : FleetAccessProposalStates.Dismissed, token), cancellationToken).ConfigureAwait(false);
@@ -506,6 +520,11 @@ internal sealed partial class FleetServerService
             [.. read.Providers.Select(provider => new FleetAccessProviderView(provider.Id, provider.OwnerKind, Named(provider.OwnerKind, provider.OwnerId), provider.Name,
                 provider.Type, provider.Endpoint, [.. provider.Models], provider.Machines.Count, Answers(provider.OwnerKind, provider.OwnerId)))]);
     }
+
+    internal static bool MatchesReview(AccessProposalDto current, FleetAccessProposalView reviewed) =>
+        current.State == FleetAccessProposalStates.Open && reviewed.State == current.State && reviewed.Id == current.Id &&
+        reviewed.Kind == current.Kind && reviewed.Payload == current.Payload && reviewed.SessionId == current.SessionId &&
+        reviewed.CreatedAt == current.CreatedAt && reviewed.Summary == current.Summary;
 
     // The change a proposal names, made with this person's own request; null once made, else why not.
     private async Task<FleetSecretActionResult?> ApplyProposalAsync(string linkId, AccessProposalDto proposal, CancellationToken cancellationToken)

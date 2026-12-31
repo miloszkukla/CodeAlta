@@ -81,6 +81,7 @@ internal sealed partial class NativeServerAdmin(FleetServerService service, stri
         {
             "no_machine" => "No eligible machine was found for this action.",
             "duplicate_secret" or "secret.exists" => "That secret already exists in this scope. Refresh and use Rotate to retain machine copies and the Host only setting.",
+            "provider_creation_unsupported" => "Update CodeAlta Server to create shared providers safely. No existing provider was changed.",
             "duplicate_provider" => "That provider ID is already in use. Refresh and choose a different ID.",
             "keys_unavailable" => "This computer cannot confirm these keys. Refresh and verify the owner and grant.",
             "statistics.invalid" => "Choose a shorter date range and check the grouping.",

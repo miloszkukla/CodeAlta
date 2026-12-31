@@ -322,6 +322,16 @@ public interface IAccessStore
     ValueTask<bool> PutScopeProviderAsync(ScopeProviderRecord provider, IReadOnlyList<(string DeviceId, string Wrapped)> wraps, AuditEntry audit,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Atomically creates a provider and its key copies only when the ID is unused.</summary>
+    /// <param name="provider">The provider to create.</param>
+    /// <param name="wraps">The sealed copy for each machine.</param>
+    /// <param name="audit">The successful creation record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>False if this ID already exists, irrespective of version.</returns>
+    /// <exception cref="NotSupportedException">This store cannot guarantee exclusive creation.</exception>
+    ValueTask<bool> CreateScopeProviderAsync(ScopeProviderRecord provider, IReadOnlyList<(string DeviceId, string Wrapped)> wraps, AuditEntry audit,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
     /// <summary>Deletes a provider of a scope and the copies of its key.</summary>
     /// <param name="organizationId">The organization.</param>
     /// <param name="providerId">The provider.</param>

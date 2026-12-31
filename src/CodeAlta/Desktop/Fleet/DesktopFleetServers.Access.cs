@@ -125,8 +125,11 @@ internal sealed partial class DesktopFleetServers
         // The definition as the server keeps it (trimmed), which is what the copies are signed over and the machines install.
         var definition = new FleetProviderDefinition(ownerKind, ownerId, name.Trim(), type, endpoint, [.. models.Select(static model => model.Trim())]);
         var (sealedText, wraps) = FleetProviderKeys.Seal(list.OrganizationId ?? string.Empty, providerId, version, definition, apiKey, recipients, list.Sequence, Identity());
-        return await client.PutScopeProviderAsync(providerId, new PutScopeProviderRequest(ownerKind, ownerId, definition.Name, type, endpoint, definition.Models, version,
-            sealedText, [.. wraps.Select(static wrap => new GrantKeyWrapDto(wrap.DeviceId, wrap.Wrapped))]), cancellationToken).ConfigureAwait(false);
+        var request = new PutScopeProviderRequest(ownerKind, ownerId, definition.Name, type, endpoint, definition.Models, version,
+            sealedText, [.. wraps.Select(static wrap => new GrantKeyWrapDto(wrap.DeviceId, wrap.Wrapped))]);
+        return createOnly
+            ? await client.CreateScopeProviderAsync(providerId, request, cancellationToken).ConfigureAwait(false)
+            : await client.PutScopeProviderAsync(providerId, request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

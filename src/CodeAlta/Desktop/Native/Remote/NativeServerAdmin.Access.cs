@@ -46,11 +46,13 @@ internal sealed partial class NativeServerAdmin
             Row("My access", $"{access.Me?.Name} · {access.Me?.Role}", $"Capabilities · {Display(access.Capabilities)}\n\nPending · {Display(access.Document?.Pending)}",
                 [.. actions]),
         };
+        AddProposals(rows, access);
         foreach (var person in access.People)
         {
             var edits = new List<LibraryAction>();
-            if (!person.IsMe && person.Status == "active" && roles.Contains(person.Role))
+            if (MayManagePerson(access, person))
             {
+                AddPersonActions(edits, access, person);
                 edits.Add(new("Change role…", async view =>
                 {
                     var role = Choices(roles, person.Role);
@@ -80,7 +82,9 @@ internal sealed partial class NativeServerAdmin
                 if (!await ReviewAsync(owner, "Change membership", "Apply", $"{team.Name} · {target.Name} · {target.Id}", Selected(role))) return;
                 Check((await service.SetTeamMemberAsync(new(epoch, Server.Id, team.Id, target.Id, role.SelectedIndex == 2 ? null : Selected(role)), owner.Token)).Status);
             }));
-            rows.Add(Row(team.Name, $"Team · {team.Members.Length} people", $"Machines · {Display(team.Machines.Select(m => m.Name))}\n\n" +
+            AddTeamActions(edits, access, team);
+            rows.Add(Row(team.Name, $"Team · {team.Members.Length} people", $"{RotationDetails(team.OnCall)}\n\n" +
+                $"Run members’ automations · {team.RunsMemberAutomations}\n\nMachines · {Display(team.Machines.Select(m => m.Name))}\n\n" +
                 string.Join("\n\n", team.Members.Select(m => $"{m.Name} · {m.Role}")), [.. edits]));
         }
         return rows;

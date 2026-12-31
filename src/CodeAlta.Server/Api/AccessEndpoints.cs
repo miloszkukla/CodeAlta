@@ -175,8 +175,16 @@ internal static class AccessEndpoints
             .Produces<AccessListDto<ScopeProviderDto>>()
             .WithSummary("The providers of the teams and of the organization: their definitions and which machines hold their keys, never the keys.");
 
+        // A separate signed method makes older servers reject creation instead of silently performing an upsert.
+        api.MapPost("/providers/{id}", (string id, PutScopeProviderRequest? request, HttpContext context, AccessService access) =>
+                Audited(context, "provider.create", id, json.ScopeProviderDto,
+                    actor => access.PutProviderAsync(actor, id, request, true, ApiEndpoints.Origin(context), context.RequestAborted), StatusCodes.Status201Created))
+            .Produces<ScopeProviderDto>(StatusCodes.Status201Created)
+            .WithSummary("Creates a provider and its sealed machine keys only if the ID is unused.");
+
         api.MapPut("/providers/{id}", (string id, PutScopeProviderRequest? request, HttpContext context, AccessService access) =>
-                Audited(context, "provider.put", id, json.ScopeProviderDto, actor => access.PutProviderAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))
+                Audited(context, "provider.put", id, json.ScopeProviderDto,
+                    actor => access.PutProviderAsync(actor, id, request, false, ApiEndpoints.Origin(context), context.RequestAborted)))
             .Produces<ScopeProviderDto>()
             .WithSummary("Sets a provider of a team or of the organization, its key sealed for the machines of that scope: for who answers for it.");
 

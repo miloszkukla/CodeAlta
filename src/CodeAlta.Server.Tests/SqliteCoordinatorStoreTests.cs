@@ -34,6 +34,33 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
+    public async Task OnlyOneConcurrentProviderCreationCanCommitItsDefinitionKeysAndAudit()
+    {
+        using var root = new TempDirectory();
+        await using var store = await OpenAsync(root);
+        var (organization, _) = await SetUpAsync(store);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> CreateAsync(int version)
+        {
+            var provider = new ScopeProviderRecord("gateway", organization.Id, "organization", organization.Id, $"Name {version}", "anthropic",
+                null, "[]", version, $"sealed-{version}", "alex", Start);
+            await start.Task;
+            return await store.CreateScopeProviderAsync(provider, [($"device-{version}", $"wrap-{version}")], Audit("provider.create"));
+        }
+
+        var attempts = Enumerable.Range(1, 8).Select(CreateAsync).ToArray();
+        start.SetResult();
+        var results = await Task.WhenAll(attempts);
+        Assert.AreEqual(1, results.Count(written => written));
+        var winner = Array.IndexOf(results, true) + 1;
+        var held = (await store.ListScopeProvidersAsync(organization.Id)).Single();
+        Assert.AreEqual(((long)winner, $"sealed-{winner}", $"device-{winner}"), (held.Provider.Version, held.Provider.Sealed, held.Machines.Single()));
+        var copy = (await store.ListScopeProviderKeysAsync(held.Machines.Single())).Single();
+        Assert.AreEqual($"wrap-{winner}", copy.Wrapped);
+        Assert.AreEqual(2, (await store.ListAuditAsync(0, 100)).Count, "Only setup and the winning insert are committed.");
+    }
+
+    [TestMethod]
     public async Task TheRunThatTookADueTime_OutlivesTheRunsShown_SoThatAMachineCatchingUpDoesNotTakeItAgain()
     {
         using var root = new TempDirectory();

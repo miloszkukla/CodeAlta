@@ -383,25 +383,32 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
     /// <inheritdoc />
     public ValueTask<bool> PutScopeProviderAsync(ScopeProviderRecord provider, IReadOnlyList<(string DeviceId, string Wrapped)> wraps, AuditEntry audit,
         CancellationToken cancellationToken = default)
+        => WriteScopeProviderAsync(provider, wraps, audit, false, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask<bool> CreateScopeProviderAsync(ScopeProviderRecord provider, IReadOnlyList<(string DeviceId, string Wrapped)> wraps, AuditEntry audit,
+        CancellationToken cancellationToken = default)
+        => WriteScopeProviderAsync(provider, wraps, audit, true, cancellationToken);
+
+    private ValueTask<bool> WriteScopeProviderAsync(ScopeProviderRecord provider, IReadOnlyList<(string DeviceId, string Wrapped)> wraps, AuditEntry audit,
+        bool createOnly, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(wraps);
         ArgumentNullException.ThrowIfNull(audit);
         return WriteAsync((connection, transaction) =>
         {
-            var held = QuerySingle(connection, transaction, ScopeProviderColumns + " WHERE p.id = $id", ReadScopeProvider, ("$id", provider.Id));
-            // Never another organization's, never moved to another owner, never replaced by a version that is not newer.
-            if (held is not null && (held.OrganizationId != provider.OrganizationId || held.OwnerKind != provider.OwnerKind || held.OwnerId != provider.OwnerId
-                    || held.Version >= provider.Version))
-                return false;
-            Execute(connection, transaction, "INSERT INTO scope_providers (id, organization_id, owner_kind, owner_id, name, type, endpoint, models, version, sealed, " +
+            // The uniqueness check and the write are one statement. A lost race never touches the winning machine keys.
+            const string insert = "INSERT INTO scope_providers (id, organization_id, owner_kind, owner_id, name, type, endpoint, models, version, sealed, " +
                 "updated_by_person_id, updated_at) VALUES ($id, $org, $kind, $owner, $name, $type, $endpoint, $models, $version, $sealed, $by, $at) " +
-                "ON CONFLICT (id) DO UPDATE SET owner_kind = excluded.owner_kind, owner_id = excluded.owner_id, name = excluded.name, type = excluded.type, " +
-                "endpoint = excluded.endpoint, models = excluded.models, version = excluded.version, sealed = excluded.sealed, " +
-                "updated_by_person_id = excluded.updated_by_person_id, updated_at = excluded.updated_at",
+                "ON CONFLICT (id) DO ";
+            const string update = "UPDATE SET name = excluded.name, type = excluded.type, endpoint = excluded.endpoint, models = excluded.models, " +
+                "version = excluded.version, sealed = excluded.sealed, updated_by_person_id = excluded.updated_by_person_id, updated_at = excluded.updated_at " +
+                "WHERE organization_id = excluded.organization_id AND owner_kind = excluded.owner_kind AND owner_id = excluded.owner_id AND version < excluded.version";
+            if (Execute(connection, transaction, insert + (createOnly ? "NOTHING" : update),
                 ("$id", provider.Id), ("$org", provider.OrganizationId), ("$kind", provider.OwnerKind), ("$owner", provider.OwnerId), ("$name", provider.Name),
                 ("$type", provider.Type), ("$endpoint", provider.Endpoint), ("$models", provider.Models), ("$version", provider.Version), ("$sealed", provider.Sealed),
-                ("$by", provider.UpdatedByPersonId), ("$at", ToTime(provider.UpdatedAt)));
+                ("$by", provider.UpdatedByPersonId), ("$at", ToTime(provider.UpdatedAt))) == 0) return false;
             Execute(connection, transaction, "DELETE FROM scope_provider_keys WHERE provider_id = $id", ("$id", provider.Id));
             foreach (var (deviceId, wrapped) in wraps)
             {

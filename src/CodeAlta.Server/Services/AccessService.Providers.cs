@@ -3,6 +3,7 @@ using System.Text.Json;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Server.Storage;
+using Microsoft.AspNetCore.Http;
 
 namespace CodeAlta.Server.Services;
 
@@ -36,11 +37,12 @@ internal sealed partial class AccessService
     /// <param name="actor">The calling controller device.</param>
     /// <param name="providerId">The provider.</param>
     /// <param name="request">Its definition and its sealed key.</param>
+    /// <param name="createOnly">Whether the ID must be unused at the instant of storage.</param>
     /// <param name="origin">Where the request comes from.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The provider.</returns>
     /// <exception cref="CoordinatorException">The caller may not, the provider does not hold, or a newer version is held.</exception>
-    public async Task<ScopeProviderDto> PutProviderAsync(DeviceRecord actor, string providerId, PutScopeProviderRequest? request, RequestOrigin origin,
+    public async Task<ScopeProviderDto> PutProviderAsync(DeviceRecord actor, string providerId, PutScopeProviderRequest? request, bool createOnly, RequestOrigin origin,
         CancellationToken cancellationToken)
     {
         var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
@@ -72,9 +74,23 @@ internal sealed partial class AccessService
         var record = new ScopeProviderRecord(providerId, actor.OrganizationId, request.OwnerKind, request.OwnerId, request.Name.Trim(), request.Type!, request.Endpoint,
             JsonSerializer.Serialize(models.Select(static model => model.Trim()).ToArray(), SignInSettingsJsonContext.Default.StringArray), request.Version, request.Sealed,
             person.Id, _time.GetUtcNow());
-        if (!await _access.PutScopeProviderAsync(record, [.. request.Wraps.Select(static wrap => (wrap.DeviceId, wrap.Wrapped))],
-                origin.Audit("provider.put", actor, providerId, details: Json(("owner", request.OwnerKind + ":" + request.OwnerId), ("type", record.Type))), cancellationToken)
-                .ConfigureAwait(false))
+        var wraps = request.Wraps.Select(static wrap => (wrap.DeviceId, wrap.Wrapped)).ToArray();
+        var audit = origin.Audit(createOnly ? "provider.create" : "provider.put", actor, providerId,
+            details: Json(("owner", request.OwnerKind + ":" + request.OwnerId), ("type", record.Type)));
+        if (createOnly)
+        {
+            try
+            {
+                if (!await _access.CreateScopeProviderAsync(record, wraps, audit, cancellationToken).ConfigureAwait(false))
+                    throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "This provider ID is already in use.");
+            }
+            catch (NotSupportedException)
+            {
+                throw new CoordinatorException(StatusCodes.Status501NotImplemented, FleetErrorCodes.MethodNotFound,
+                    "The server store does not support creating providers without replacement.");
+            }
+        }
+        else if (!await _access.PutScopeProviderAsync(record, wraps, audit, cancellationToken).ConfigureAwait(false))
             throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "The server holds this version of the provider or a newer one: read it again.");
         Changed(actor.OrganizationId);
         return ToDto(record, [.. request.Wraps.Select(static wrap => wrap.DeviceId)]);

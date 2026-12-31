@@ -554,6 +554,8 @@ public sealed class AccessControlTests
         PutScopeProviderRequest Provider(long version, string device, string type = "anthropic") => new(FleetPrincipalKinds.Team, team.Id, "Infra gateway", type,
             "https://gateway.example/v1", ["claude-opus-5-5"], version, "sealed-key", [new GrantKeyWrapDto(device, "wrapped")]);
 
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(max, HttpMethod.Post, "/api/v1/providers/infra-gateway", Provider(1, machine.Id))).Status,
+            "creation checks the same team ownership as replacement");
         Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(max, HttpMethod.Put, "/api/v1/providers/infra-gateway", Provider(1, machine.Id))).Status,
             "a member of the team sets no provider of it");
         Assert.AreEqual(HttpStatusCode.BadRequest, (await server.SendAsync(mia, HttpMethod.Put, "/api/v1/providers/infra-gateway", Provider(1, mia.DeviceId))).Status,

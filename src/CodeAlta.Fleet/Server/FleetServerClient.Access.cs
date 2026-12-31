@@ -343,6 +343,23 @@ public sealed partial class FleetServerClient
     public Task<AccessListDto<ScopeProviderDto>> ListScopeProvidersAsync(CancellationToken cancellationToken = default)
         => SendAsync(HttpMethod.Get, "api/v1/providers", null, AccessJson.AccessListDtoScopeProviderDto, cancellationToken);
 
+    /// <summary>Creates a team or organization provider only if its ID is unused.</summary>
+    /// <param name="providerId">The provider ID.</param>
+    /// <param name="request">Its definition and its sealed key.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The created provider.</returns>
+    /// <exception cref="ArgumentException"><paramref name="providerId"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
+    /// <exception cref="FleetServerException">The server refused creation, including an ID conflict or unsupported method.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<ScopeProviderDto> CreateScopeProviderAsync(string providerId, PutScopeProviderRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(providerId);
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync(HttpMethod.Post, $"api/v1/providers/{Uri.EscapeDataString(providerId)}", Body(request, AccessJson.PutScopeProviderRequest),
+            AccessJson.ScopeProviderDto, cancellationToken);
+    }
+
     /// <summary>Sets a provider of a team or of the organization, its key sealed for the machines of its scope.</summary>
     /// <param name="providerId">The provider.</param>
     /// <param name="request">Its definition and its sealed key.</param>
