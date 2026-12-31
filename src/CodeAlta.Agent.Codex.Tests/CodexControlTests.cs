@@ -88,6 +88,53 @@ public sealed class CodexControlTests
     }
 
     [TestMethod]
+    [DataRow(false, "pdf", "application/pdf")]
+    [DataRow(false, "mp3", "audio/mpeg")]
+    [DataRow(true, "pdf", "application/pdf")]
+    [DataRow(true, "mp3", "audio/mpeg")]
+    public async Task CoreSteering_ResolvesFileAttachmentsLikeSendAndJournalsTheOriginalInput(bool attachedCopy, string extension, string mediaType)
+    {
+        await using var fixture = new CodexAcceptanceFixture();
+        fixture.Factory.Configure = server => server.OnTurn = (fake, _, turn) => turn == "turn-1"
+            ? fake.ItemAsync("item/started", turn, ScriptedCodexServer.Command("pending", "inProgress"))
+            : fake.TextTurnAsync(turn, "next answer");
+        await fixture.CreateSessionAsync();
+        var directory = attachedCopy ? Directory.CreateDirectory(Path.Combine(fixture.Path, "session.attachments")).FullName : fixture.Path;
+        var name = "example." + extension;
+        var path = Path.Combine(directory, name);
+        await File.WriteAllTextAsync(path, "attachment");
+        if (extension == "pdf") await File.WriteAllTextAsync(AgentAttachedFiles.ConvertedPath(path), "converted PDF");
+        AgentInputItem file = attachedCopy ? new AgentInputItem.LocalFile(path, name, mediaType) : new AgentInputItem.File(path, name);
+        var prompt = new AgentInput([new AgentInputItem.Text("Consider this"), file]);
+        var started = fixture.WaitForNativeToolAsync();
+        var sending = fixture.Session!.SendAsync(new() { Input = prompt });
+        var run = await started;
+        try
+        {
+            await fixture.Session.SteerAsync(new() { Input = prompt, ExpectedRunId = run, ExpectedTurnId = "turn-1" }).WithinAsync(TestTime.Seconds(5));
+        }
+        finally
+        {
+            await fixture.CompletePendingTurnAsync();
+            await sending.WithinAsync(TestTime.Seconds(5));
+        }
+
+        var start = fixture.Server.Requests("turn/start").Single().GetProperty("params").GetProperty("input");
+        var steer = fixture.Server.Requests("turn/steer").Single().GetProperty("params").GetProperty("input");
+        Assert.IsTrue(JsonElement.DeepEquals(start, steer));
+        var text = steer.EnumerateArray().Last().GetProperty("text").GetString();
+        if (attachedCopy && extension == "pdf") StringAssert.Contains(text, "converted PDF");
+        else StringAssert.StartsWith(text, $"File: {path}");
+        var history = await fixture.Session.GetHistoryAsync();
+        var journaled = history.OfType<AgentRawEvent>().Single(raw => raw.BackendEventType == "local.userMessage" && raw.Raw.TryGetProperty("nativeClientMessageId", out _));
+        Assert.IsTrue(JsonElement.DeepEquals(AgentSession.SerializeAgentInput(prompt).GetProperty("items"), journaled.Raw.GetProperty("items")));
+
+        await fixture.Session.SendAsync(new() { Input = AgentInput.Text("next") }).WithinAsync(TestTime.Seconds(5));
+        var next = fixture.Server.Requests("turn/start")[1].GetProperty("params").GetProperty("input");
+        Assert.AreEqual("next", next.EnumerateArray().Single().GetProperty("text").GetString());
+    }
+
+    [TestMethod]
     public async Task CoreSteering_StaleRunAndTurnTargetsProduceNoNativeEffects()
     {
         await using var fixture = new CodexAcceptanceFixture();

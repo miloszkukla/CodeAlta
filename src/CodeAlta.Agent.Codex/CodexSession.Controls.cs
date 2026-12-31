@@ -145,7 +145,12 @@ internal sealed partial class CodexSession
             if (!ReferenceEquals(run, _run) || _turnId != turnId || !_readingTurn || _compacting || run.ExecutionToken.IsCancellationRequested ||
                 _terminalObserved == turnId || _turnCompleted?.Task.IsCompleted == true)
                 throw new InvalidOperationException("The expected Codex run or native turn ended before steering was admitted.");
-            var input = ToInput(new(AgentConversationRole.User, AgentSession.MapInputItems(steer.Input.Items))).ToList();
+            // Steering bypasses the normal turn builder. Resolve documents and recordings for
+            // Codex's text/image input here, keeping the original references in the journal.
+            var message = new AgentConversationMessage(AgentConversationRole.User, AgentSession.MapInputItems(steer.Input.Items));
+            var documents = AgentPdfInputs.Resolve([message], model: null);
+            var resolved = AgentAudioInputs.Resolve(documents, model: null, profile: null, cache: null, asText: false);
+            var input = ToInput(resolved[0]).ToList();
             if (input.Count == 0) throw new ArgumentException("Steering input must not be empty.", nameof(steer));
             var attempt = new CodexAcceptedInput { ClientMessageId = Guid.CreateVersion7().ToString(), TurnId = turnId, Input = steer.Input };
             await UpdateBindingAsync(binding => binding with { AcceptedInputs = [.. binding.AcceptedInputs, attempt] }, _request, lifetime.Token).ConfigureAwait(false);
