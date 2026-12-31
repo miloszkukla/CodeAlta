@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using CodeAlta.Core.IO;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Update;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -1088,7 +1089,7 @@ public sealed class FleetUpdateAgent : IAsyncDisposable
         FleetUpdateAgentState? loaded = null;
         try
         {
-            loaded = JsonSerializer.Deserialize(File.ReadAllBytes(_options.StatePath), FleetUpdateAgentJsonContext.Default.FleetUpdateAgentState);
+            loaded = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_options.StatePath), FleetUpdateAgentJsonContext.Default.FleetUpdateAgentState);
             problem = loaded is null ? "it holds no state" : null;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
@@ -1184,18 +1185,14 @@ public sealed class FleetUpdateAgent : IAsyncDisposable
     private string? TrySave(FleetUpdateAgentState state)
     {
         if (_unreadable is { } unreadable) return unreadable;
-        var staging = _options.StatePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_options.StatePath)!);
-            File.WriteAllBytes(staging, JsonSerializer.SerializeToUtf8Bytes(state, FleetUpdateAgentJsonContext.Default.FleetUpdateAgentState));
-            StagedFileReplacement.MoveOver(staging, _options.StatePath);
+            SafeFile.WriteAllBytes(_options.StatePath, JsonSerializer.SerializeToUtf8Bytes(state, FleetUpdateAgentJsonContext.Default.FleetUpdateAgentState));
             return null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            try { File.Delete(staging); }
-            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
             return $"the update could not be kept in {_options.StatePath}: {exception.Message}";
         }
     }

@@ -2,6 +2,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -175,6 +176,7 @@ public sealed class ExternalSessionFollower : IAsyncDisposable
     {
         try
         {
+            if (ProfileFile.IsRemote(directory)) return; // The periodic pass follows document-backed markers.
             Directory.CreateDirectory(directory);
             var watcher = new FileSystemWatcher(directory)
             {
@@ -294,7 +296,7 @@ public sealed class ExternalSessionFollower : IAsyncDisposable
                 continue;
             }
 
-            if (!File.Exists(journal))
+            if (!ProfileFile.Exists(journal))
             {
                 Drop(marker.SessionId);
                 continue;
@@ -393,7 +395,7 @@ public sealed class ExternalSessionFollower : IAsyncDisposable
     {
         try
         {
-            return _markers.TryRead(sessionId) is { } marker && _markers.GetJournalPath(marker) is var path && File.Exists(path) ? path : null;
+            return _markers.TryRead(sessionId) is { } marker && _markers.GetJournalPath(marker) is var path && ProfileFile.Exists(path) ? path : null;
         }
         catch (ArgumentException)
         {
@@ -405,8 +407,8 @@ public sealed class ExternalSessionFollower : IAsyncDisposable
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists ? (info.Length, info.LastWriteTimeUtc) : null;
+            var info = ProfileFile.Stat(path);
+            return info is not null ? (info.Length, info.LastWriteTimeUtc) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

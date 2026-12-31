@@ -12,6 +12,7 @@ using CodeAlta.Fleet.Server;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Node;
 
@@ -50,7 +51,7 @@ internal sealed record NodeAutomationPolicy
         {
             // Opened at once: a file that is there but cannot be told apart from none (a folder that cannot be read) is not
             // missing, nor is one being replaced.
-            using var stream = StagedFileReplacement.OpenReplacedFile(path);
+            var stream = SafeFile.ReadAllBytes(path);
             if (stream is null) return new();
             var policy = JsonSerializer.Deserialize(stream, NodeAutomationJsonContext.Default.NodeAutomationPolicy);
             if (policy is null) return Closed($"{path} holds no policy");
@@ -75,7 +76,7 @@ internal sealed record NodeAutomationPolicy
     internal static void Save(string fleetRoot, NodeAutomationPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        Directory.CreateDirectory(fleetRoot);
+        ProfileDirectory.CreateDirectory(fleetRoot);
         var path = Path.Combine(fleetRoot, FileName);
         // A missing policy is the default one: it is never missing while it is replaced.
         SafeFile.WriteAllBytesWithoutGap(path, JsonSerializer.SerializeToUtf8Bytes(policy, NodeAutomationJsonContext.Default.NodeAutomationPolicy));
@@ -1052,8 +1053,8 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
     {
         try
         {
-            if (!File.Exists(path)) return new(StringComparer.Ordinal);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!ProfileFile.Exists(path)) return new(StringComparer.Ordinal);
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var read = JsonSerializer.Deserialize(stream, NodeAutomationJsonContext.Default.DictionaryStringNodeAutomationAssignment);
             return new((read ?? []).Where(static pair => pair.Value is { DeviceId.Length: > 0, Fingerprint.Length: > 0 } or { DeviceId.Length: > 0, Removed: true }),
                 StringComparer.Ordinal);
@@ -1070,7 +1071,7 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
     {
         try
         {
-            Directory.CreateDirectory(_fleetRoot);
+            ProfileDirectory.CreateDirectory(_fleetRoot);
             var path = Path.Combine(_fleetRoot, AssignmentsFileName);
             SafeFile.WriteAllText(path, JsonSerializer.Serialize(_assignments, NodeAutomationJsonContext.Default.DictionaryStringNodeAutomationAssignment));
         }

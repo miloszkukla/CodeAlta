@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Plugin.Mcp;
 
 /// <summary>
@@ -210,9 +212,9 @@ internal sealed class McpConfigCache
         try
         {
             var folder = Path.GetDirectoryName(path);
-            var folderExists = withFolder && !string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder);
-            var info = new FileInfo(path);
-            if (!info.Exists)
+            var folderExists = withFolder && !string.IsNullOrWhiteSpace(folder) && (ProfileFile.IsRemote(path) || Directory.Exists(folder));
+            var info = ProfileFile.Stat(path);
+            if (info is null)
             {
                 return new FileStamp(false, 0, 0, folderExists);
             }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -95,9 +96,9 @@ internal sealed class McpSkillApprovalStore
     {
         try
         {
-            var info = new FileInfo(Path);
-            if (!info.Exists || info.Length > MaximumBytes) return [];
-            var file = JsonSerializer.Deserialize(File.ReadAllBytes(Path), McpSkillApprovalJsonContext.Default.McpSkillApprovalFile);
+            var info = ProfileFile.Stat(Path);
+            if (info is null || info.Length > MaximumBytes) return [];
+            var file = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(Path), McpSkillApprovalJsonContext.Default.McpSkillApprovalFile);
             return file is { Version: CurrentVersion } ? file.Approvals ?? [] : [];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -108,7 +109,7 @@ internal sealed class McpSkillApprovalStore
 
     private void Write(IReadOnlyList<McpSkillApproval> approvals)
     {
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
+        ProfileDirectory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
         SafeFile.WriteAllBytes(Path, JsonSerializer.SerializeToUtf8Bytes(new McpSkillApprovalFile(CurrentVersion, approvals), McpSkillApprovalJsonContext.Default.McpSkillApprovalFile));
     }
 }

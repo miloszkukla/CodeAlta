@@ -5,6 +5,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -248,11 +249,12 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     {
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists) return null;
+            var info = ProfileFile.Stat(path);
+            if (info is null) return null;
+            var created = ProfileFile.IsRemote(path) ? 0 : File.GetCreationTimeUtc(path).Ticks;
             var length = info.Length;
             var written = info.LastWriteTimeUtc.Ticks;
-            return (string.Create(CultureInfo.InvariantCulture, $"j1:{_instance}:{sessionId.Length}:{sessionId}:{length}:{written}:{info.CreationTimeUtc.Ticks}"), length, written);
+            return (string.Create(CultureInfo.InvariantCulture, $"j1:{_instance}:{sessionId.Length}:{sessionId}:{length}:{written}:{created}"), length, written);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

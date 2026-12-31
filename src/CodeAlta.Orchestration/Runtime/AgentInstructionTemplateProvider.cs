@@ -5,6 +5,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Catalog.Search;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Core.Storage;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 namespace CodeAlta.Orchestration.Runtime;
@@ -518,7 +519,7 @@ public sealed class AgentInstructionTemplateProvider
     // The spaces of the catalog; the default one alone while the catalog keeps no space.
     private IReadOnlyList<SpaceDescriptor> LoadSpaces()
     {
-        if (_catalogOptions is null || string.IsNullOrWhiteSpace(_catalogOptions.GlobalRoot) || !Directory.Exists(_catalogOptions.SpacesRoot))
+        if (_catalogOptions is null || string.IsNullOrWhiteSpace(_catalogOptions.GlobalRoot) || !ProfileDirectory.Exists(_catalogOptions.SpacesRoot))
         {
             return [SpaceDescriptor.CreateDefault()];
         }

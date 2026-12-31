@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -265,7 +266,7 @@ internal sealed class FleetRetryReceipts
         RetryReceiptsFile? file;
         try
         {
-            file = JsonSerializer.Deserialize(File.ReadAllBytes(_path), FleetRetryReceiptsJsonContext.Default.RetryReceiptsFile);
+            file = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_path), FleetRetryReceiptsJsonContext.Default.RetryReceiptsFile);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -47,7 +48,7 @@ public static class FleetSessionDefaults
         ArgumentException.ThrowIfNullOrWhiteSpace(fleetRoot);
         try
         {
-            var read = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(fleetRoot, FileName)), FleetSessionDefaultsJson.Default.FleetSessionDefaultsInfo);
+            var read = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(Path.Combine(fleetRoot, FileName)), FleetSessionDefaultsJson.Default.FleetSessionDefaultsInfo);
             return new FleetSessionDefaultsInfo(TryParsePermissionMode(read?.PermissionMode, out var mode) ? mode : DefaultPermissionMode);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException or IOException or UnauthorizedAccessException)

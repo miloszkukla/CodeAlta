@@ -19,10 +19,10 @@ internal sealed class CopilotSdkModelOptionsStore(string path)
 
     public Dictionary<string, string> Read()
     {
-        using var stream = StagedFileReplacement.OpenReplacedFile(path);
+        var bytes = SafeFile.ReadAllBytes(path);
         try
         {
-            return stream is null ? [] : JsonSerializer.Deserialize(stream, CopilotSdkOptionsJsonContext.Default.DictionaryStringString) ?? [];
+            return bytes is null ? [] : JsonSerializer.Deserialize(bytes, CopilotSdkOptionsJsonContext.Default.DictionaryStringString) ?? [];
         }
         catch (JsonException) { return []; }
     }

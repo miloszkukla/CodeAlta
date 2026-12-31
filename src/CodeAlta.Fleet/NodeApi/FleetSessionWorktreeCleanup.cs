@@ -6,6 +6,7 @@ using CodeAlta.Fleet.Identity;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -298,7 +299,7 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
     {
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(_path), FleetSessionWorktreeJson.Default.FleetSessionWorktreeState) is { } state
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_path), FleetSessionWorktreeJson.Default.FleetSessionWorktreeState) is { } state
                 ? state with { Worktrees = state.Worktrees ?? [], Removed = state.Removed ?? [] }
                 : FleetSessionWorktreeState.Empty;
         }

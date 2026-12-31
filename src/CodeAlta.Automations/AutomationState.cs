@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Automations;
 
@@ -203,6 +204,7 @@ internal sealed class AutomationStateStore
     private readonly Lock _gate = new();
     private readonly string _path;
     private StateFile _state;
+    private string? _version;
     private DateTimeOffset? _aliveSavedAt;
 
     /// <summary>
@@ -216,7 +218,7 @@ internal sealed class AutomationStateStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
-        _state = Load(path, out var unreadable) ?? new StateFile { Paused = pausedByDefault || unreadable };
+        _state = Load(path, out var unreadable, out _version) ?? new StateFile { Paused = pausedByDefault || unreadable };
         _aliveSavedAt = _state.AliveAt;
         // What was in progress when the application stopped did not finish.
         for (var index = 0; index < _state.Runs.Count; index++)
@@ -269,7 +271,7 @@ internal sealed class AutomationStateStore
     internal static IReadOnlyList<AutomationRun> ReadRuns(string path, string? automationId, int limit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var runs = Load(path, out _)?.Runs ?? [];
+        var runs = Load(path, out _, out _)?.Runs ?? [];
         return [.. Enumerable.Reverse(runs).Where(run => automationId is null || run.AutomationId == automationId).Take(Math.Max(0, limit))];
     }
 
@@ -454,16 +456,26 @@ internal sealed class AutomationStateStore
         }
     }
 
-    private static StateFile? Load(string path, out bool unreadable)
+    private static StateFile? Load(string path, out bool unreadable, out string? version)
     {
-        unreadable = false;
+        version = null;
+        var documents = ProfileDocuments.For(path);
+        // A failed remote request does not establish that the saved pause and replay state were absent.
+        unreadable = documents is not null;
         try
         {
-            var file = new FileInfo(path);
-            if (!file.Exists) return null;
+            var file = ProfileFile.Stat(path);
+            if (file is null)
+            {
+                unreadable = false;
+                version = "";
+                return null;
+            }
             unreadable = true;
             if (file.Length > MaximumFileBytes) return null;
-            using var stream = file.OpenRead();
+            var document = documents?.Get(path);
+            if (documents is not null && (document is null || document.Content.Length > MaximumFileBytes)) return null;
+            using Stream stream = document is null ? File.OpenRead(path) : new MemoryStream(document.Content, writable: false);
             if (JsonSerializer.Deserialize(stream, AutomationStateJsonContext.Default.StateFile) is not { Version: 1 } state) return null;
             // A file written by hand, or cut short, may hold nothing where a list is expected.
             state.Runs = [.. (state.Runs ?? []).Where(static run => run is { Id.Length: > 0, AutomationId.Length: > 0, Trigger: not null, Status: not null })];
@@ -471,6 +483,7 @@ internal sealed class AutomationStateStore
             state.Allowed = (state.Allowed ?? []).Where(static pair => !string.IsNullOrEmpty(pair.Value)).ToDictionary(static pair => pair.Key, static pair => pair.Value);
             state.Calls = (state.Calls ?? []).Where(static pair => pair.Value is not null).ToDictionary(static pair => pair.Key, static pair => pair.Value);
             unreadable = false;
+            version = document?.Version;
             return state;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -496,10 +509,24 @@ internal sealed class AutomationStateStore
                 if (bytes.Length > MaximumFileBytes) return false;
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            SafeFile.WriteAllBytes(_path, bytes);
+            if (ProfileDocuments.For(_path) is { } documents)
+            {
+                // Refuse to overwrite an unreadable state or a newer owner's run history.
+                if (_version is null) { _state.Paused = true; return false; }
+                _version = documents.Commit([new(_path, bytes, _version, Json: true)])[0];
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+                SafeFile.WriteAllBytes(_path, bytes);
+            }
             _aliveSavedAt = _state.AliveAt;
             return written = true;
+        }
+        catch (ProfileConflictException)
+        {
+            _state.Paused = true;
+            return false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

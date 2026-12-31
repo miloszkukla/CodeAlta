@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Storage;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Orchestration.Hosting;
@@ -30,24 +31,24 @@ public static class CoordinatorAgentsBootstrapper
     public static CoordinatorAgentsBootstrapResult Ensure(string globalRoot, string? altaHelpText = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(globalRoot);
-        Directory.CreateDirectory(globalRoot);
+        ProfileDirectory.CreateDirectory(globalRoot);
 
         var targetPath = Path.Combine(globalRoot, "AGENTS.md");
-        if (!File.Exists(targetPath))
+        if (!ProfileFile.Exists(targetPath))
         {
             var initialManagedBlock = BuildManagedBlock(LoadManagedBody(altaHelpText));
-            File.WriteAllText(targetPath, BuildFile(initialManagedBlock, BuildLocalBlock(LocalInstructionsPlaceholder)), Encoding.UTF8);
+            ProfileFile.WriteAllText(targetPath, BuildFile(initialManagedBlock, BuildLocalBlock(LocalInstructionsPlaceholder)), Encoding.UTF8);
             return new CoordinatorAgentsBootstrapResult(targetPath, CoordinatorAgentsBootstrapAction.Created);
         }
 
-        var current = File.ReadAllText(targetPath, Encoding.UTF8);
+        var current = ProfileFile.ReadAllText(targetPath, Encoding.UTF8);
         var markers = FindMarkers(current);
         if (markers.HasNoMarkers)
         {
             var migratedManagedBlock = BuildManagedBlock(LoadManagedBody(altaHelpText));
             var backupPath = CreateBackup(targetPath);
             var migratedLocalBlock = BuildLocalBlock(current.TrimEnd('\r', '\n'));
-            File.WriteAllText(targetPath, BuildFile(migratedManagedBlock, migratedLocalBlock), Encoding.UTF8);
+            ProfileFile.WriteAllText(targetPath, BuildFile(migratedManagedBlock, migratedLocalBlock), Encoding.UTF8);
             return new CoordinatorAgentsBootstrapResult(targetPath, CoordinatorAgentsBootstrapAction.Migrated, BackupPath: backupPath);
         }
 
@@ -72,7 +73,7 @@ public static class CoordinatorAgentsBootstrapper
         }
 
         var localBlock = current[markers.LocalBeginIndex..(markers.LocalEndIndex + LocalEndMarker.Length)];
-        File.WriteAllText(targetPath, BuildFile(managedBlock, localBlock), Encoding.UTF8);
+        ProfileFile.WriteAllText(targetPath, BuildFile(managedBlock, localBlock), Encoding.UTF8);
         return new CoordinatorAgentsBootstrapResult(targetPath, CoordinatorAgentsBootstrapAction.Updated);
     }
 
@@ -177,7 +178,7 @@ public static class CoordinatorAgentsBootstrapper
     private static string CreateBackup(string targetPath)
     {
         var backupPath = targetPath + "." + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + ".bak";
-        File.Copy(targetPath, backupPath, overwrite: false);
+        ProfileFile.Copy(targetPath, backupPath, overwrite: false);
         return backupPath;
     }
 

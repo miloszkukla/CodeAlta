@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Serialization;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -138,12 +139,12 @@ internal sealed class McpPolicyLoader
 
     private static McpPolicyOptions ApplyFile(McpPolicyOptions policy, string? path, bool bounded, bool global, string? repository = null)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path) || !ProfileFile.Exists(path))
         {
             return policy;
         }
 
-        return Apply(policy, bounded ? McpBoundedTextReader.Read(path) : File.ReadAllText(path), global, repository);
+        return Apply(policy, bounded ? McpBoundedTextReader.Read(path) : ProfileFile.ReadAllText(path), global, repository);
     }
 
     private static McpPolicyOptions Apply(McpPolicyOptions policy, string? text, bool global, string? repository = null)

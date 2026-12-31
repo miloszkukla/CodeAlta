@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -402,7 +403,7 @@ internal sealed class FleetSessionPrincipals
     {
         try
         {
-            return (JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetSessionPrincipalJson.Default.ListFleetSessionPrincipal) ?? [], false);
+            return (JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetSessionPrincipalJson.Default.ListFleetSessionPrincipal) ?? [], false);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -429,7 +430,7 @@ internal sealed class FleetPairedOwner(string fleetRoot)
     {
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(_path), FleetSessionPrincipalJson.Default.DictionaryStringString)?.GetValueOrDefault(organizationId);
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_path), FleetSessionPrincipalJson.Default.DictionaryStringString)?.GetValueOrDefault(organizationId);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {
@@ -442,7 +443,7 @@ internal sealed class FleetPairedOwner(string fleetRoot)
         Dictionary<string, string> owners;
         try
         {
-            owners = JsonSerializer.Deserialize(File.ReadAllBytes(_path), FleetSessionPrincipalJson.Default.DictionaryStringString) ?? new(StringComparer.Ordinal);
+            owners = JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(_path), FleetSessionPrincipalJson.Default.DictionaryStringString) ?? new(StringComparer.Ordinal);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {

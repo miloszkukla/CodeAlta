@@ -4,6 +4,7 @@ using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
 using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -56,7 +57,7 @@ public sealed class AttachedDocumentConverter
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("The path of the document must be a full path.", nameof(path));
         var destination = AgentAttachedFiles.ConvertedPath(path);
-        if (File.Exists(destination)) return destination;
+        if (ProfileFile.Exists(destination)) return destination;
         if (_dotnet is null)
         {
             Warn("No dotnet was found to convert an attached document to Markdown.");
@@ -65,16 +66,30 @@ public sealed class AttachedDocumentConverter
 
         // Written under another name, then renamed: a request never reads half a conversion.
         var temporary = destination + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+        DirectoryInfo? scratch = null;
         try
         {
-            var exitCode = await _run(CreateStartInfo(_dotnet, path, temporary), Timeout, cancellationToken).ConfigureAwait(false);
+            var input = path;
+            if (ProfileFile.IsRemote(path))
+            {
+                // dnx requires local paths. Only this invocation's input and output are temporary.
+                scratch = Directory.CreateTempSubdirectory("codealta-conversion-");
+                input = Path.Combine(scratch.FullName, "input" + Path.GetExtension(path));
+                temporary = Path.Combine(scratch.FullName, "output.md");
+                await File.WriteAllBytesAsync(input, await ProfileFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            var exitCode = await _run(CreateStartInfo(_dotnet, input, temporary), Timeout, cancellationToken).ConfigureAwait(false);
             if (exitCode != 0 || !File.Exists(temporary))
             {
                 Warn($"The conversion of an attached document to Markdown failed (exit code {exitCode}).");
                 return null;
             }
 
-            await StagedFileReplacement.MoveOverAsync(temporary, destination).ConfigureAwait(false);
+            if (scratch is null)
+                await StagedFileReplacement.MoveOverAsync(temporary, destination).ConfigureAwait(false);
+            else
+                ProfileFile.TryCreate(destination, await File.ReadAllBytesAsync(temporary, cancellationToken).ConfigureAwait(false));
             return destination;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or TimeoutException)
@@ -86,7 +101,8 @@ public sealed class AttachedDocumentConverter
         {
             try
             {
-                File.Delete(temporary);
+                if (scratch is null) File.Delete(temporary);
+                else scratch.Delete(recursive: true);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

@@ -7,6 +7,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.SystemPrompts;
 
@@ -318,21 +319,21 @@ public sealed class SystemPromptBuilder
 
     private static void ValidateRoots(SystemPromptContentRoots roots, List<SystemPromptDiagnostic> diagnostics)
     {
-        if (!Directory.Exists(roots.ShippedPromptRoot))
+        if (!ProfileDirectory.Exists(roots.ShippedPromptRoot))
         {
             diagnostics.Add(SystemPromptDiagnostic.Error("missing_shipped_content_root", $"Shipped prompt root '{roots.ShippedPromptRoot}' was not found.", roots.ShippedPromptRoot));
             throw new InvalidOperationException($"Shipped prompt root '{roots.ShippedPromptRoot}' was not found.");
         }
 
         var systemPath = Path.Combine(roots.ShippedPromptRoot, "system", "default.system-prompt.md");
-        if (!File.Exists(systemPath))
+        if (!ProfileFile.Exists(systemPath))
         {
             diagnostics.Add(SystemPromptDiagnostic.Error("missing_shipped_system", $"Required shipped system prompt '{systemPath}' was not found.", systemPath));
             throw new InvalidOperationException($"Required shipped system prompt '{systemPath}' was not found.");
         }
 
         var promptPath = Path.Combine(roots.ShippedPromptRoot, "agents", "default.prompt.md");
-        if (!File.Exists(promptPath))
+        if (!ProfileFile.Exists(promptPath))
         {
             diagnostics.Add(SystemPromptDiagnostic.Error("missing_shipped_prompt", $"Required shipped default agent prompt '{promptPath}' was not found.", promptPath));
             throw new InvalidOperationException($"Required shipped default agent prompt '{promptPath}' was not found.");
@@ -343,7 +344,7 @@ public sealed class SystemPromptBuilder
     {
         foreach (var root in EnumerateExistingRoots(roots))
         {
-            foreach (var directory in Directory.EnumerateDirectories(root.Path))
+            foreach (var directory in ProfileDirectory.EnumerateDirectories(root.Path))
             {
                 var name = Path.GetFileName(directory);
                 if (!string.Equals(name, "system", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "agents", StringComparison.OrdinalIgnoreCase))
@@ -352,14 +353,14 @@ public sealed class SystemPromptBuilder
                 }
             }
 
-            foreach (var entry in Directory.EnumerateFileSystemEntries(root.Path))
+            foreach (var entry in ProfileDirectory.EnumerateFileSystemEntries(root.Path))
             {
                 if (KnownTopLevelEntries.Contains(Path.GetFileName(entry), StringComparer.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                if (File.Exists(entry))
+                if (ProfileFile.Exists(entry))
                 {
                     diagnostics.Add(SystemPromptDiagnostic.Warning("ignored_unknown_prompt_file", $"Ignoring unknown prompt resource file '{entry}'.", entry));
                 }
@@ -373,12 +374,12 @@ public sealed class SystemPromptBuilder
     private static void WarnWrongSuffix(SystemPromptContentRoots roots, string root, string folder, string suffix, List<SystemPromptDiagnostic> diagnostics)
     {
         var directory = Path.Combine(root, folder);
-        if (!roots.PrivatePlugins.Allows(directory) || !Directory.Exists(directory))
+        if (!roots.PrivatePlugins.Allows(directory) || !ProfileDirectory.Exists(directory))
         {
             return;
         }
 
-        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+        foreach (var file in ProfileDirectory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
         {
             if (!file.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
@@ -550,7 +551,7 @@ public sealed class SystemPromptBuilder
     private static PromptResource? LoadResource(PromptRoot root, string folder, string suffix, string name, List<SystemPromptDiagnostic> diagnostics, SystemPromptResourceKind resourceKind)
     {
         var path = Path.Combine(root.Path, folder, name + suffix);
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             return null;
         }
@@ -558,7 +559,7 @@ public sealed class SystemPromptBuilder
         string text;
         try
         {
-            text = File.ReadAllText(path);
+            text = ProfileFile.ReadAllText(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -862,7 +863,7 @@ public sealed class SystemPromptBuilder
         }
 
         // The user guide that ships with the application: the agent answers questions about CodeAlta from it.
-        if (roots is not null && File.Exists(Path.Combine(roots.ShippedUserGuideRoot, "readme.md")))
+        if (roots is not null && ProfileFile.Exists(Path.Combine(roots.ShippedUserGuideRoot, "readme.md")))
         {
             lines.Add($"- CodeAlta user guide: {MarkdownCode(roots.ShippedUserGuideRoot)} (start with `readme.md`; the pictures its pages name are in `img/`). For a question about CodeAlta itself (what a feature does, where a setting is, how to do something in its interface), read the guide and answer from it; you can guide the user step by step.");
         }
@@ -1295,7 +1296,7 @@ public sealed class SystemPromptBuilder
                 {
                     var entryDir = Path.GetDirectoryName(entry.Path);
                     if (!string.IsNullOrWhiteSpace(entryDir)
-                        && Directory.Exists(entryDir)
+                        && ProfileDirectory.Exists(entryDir)
                         && new DirectoryInfo(entryDir) is { LinkTarget: null } entryDirInfo
                         && !entryDirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)
                         && InstructionDocumentLoader.TryResolvePhysical(entryDir, out var physEntryDir))
@@ -1706,7 +1707,7 @@ public sealed class SystemPromptBuilder
 
     // The worktree a session works in: the one it records, while its folder is there.
     private static string? ExistingWorktree(SessionViewDescriptor session)
-        => NormalizeOptionalRoot(session.WorktreeDirectory) is { } worktree && Directory.Exists(worktree) ? worktree : null;
+        => NormalizeOptionalRoot(session.WorktreeDirectory) is { } worktree && ProfileDirectory.Exists(worktree) ? worktree : null;
 
     private static (string FromPrefix, string ToRoot)? WorktreeDirectoryMap(SessionViewDescriptor session)
     {
@@ -1763,7 +1764,7 @@ public sealed class SystemPromptBuilder
 
         void AddWalk(string? root)
         {
-            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            if (string.IsNullOrWhiteSpace(root) || !ProfileDirectory.Exists(root))
             {
                 return;
             }
@@ -1772,7 +1773,7 @@ public sealed class SystemPromptBuilder
             {
                 if (!seenDirectories.Add(directory)) continue;
                 var mappedDir = MapDirectoryToWorktree(directory, worktreeMap);
-                var searchDir = mappedDir is not null && Directory.Exists(mappedDir) ? mappedDir : directory;
+                var searchDir = mappedDir is not null && ProfileDirectory.Exists(mappedDir) ? mappedDir : directory;
 
                 if (excludeClaude)
                 {
@@ -1820,7 +1821,7 @@ public sealed class SystemPromptBuilder
 
     private static IEnumerable<PromptRoot> EnumerateExistingRoots(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
     {
-        if (roots.PrivatePlugins.Allows(roots.ShippedPromptRoot) && Directory.Exists(roots.ShippedPromptRoot))
+        if (roots.PrivatePlugins.Allows(roots.ShippedPromptRoot) && ProfileDirectory.Exists(roots.ShippedPromptRoot))
         {
             yield return new PromptRoot("built-in", 0, roots.ShippedPromptRoot);
         }
@@ -1829,21 +1830,21 @@ public sealed class SystemPromptBuilder
         {
             foreach (var pluginRoot in pluginPromptRoots)
             {
-                if (!string.IsNullOrWhiteSpace(pluginRoot) && roots.PrivatePlugins.Allows(pluginRoot) && Directory.Exists(pluginRoot))
+                if (!string.IsNullOrWhiteSpace(pluginRoot) && roots.PrivatePlugins.Allows(pluginRoot) && ProfileDirectory.Exists(pluginRoot))
                 {
                     yield return new PromptRoot("built-in", 0, pluginRoot);
                 }
             }
         }
 
-        if (roots.PrivatePlugins.Allows(roots.GlobalPromptRoot) && Directory.Exists(roots.GlobalPromptRoot))
+        if (roots.PrivatePlugins.Allows(roots.GlobalPromptRoot) && ProfileDirectory.Exists(roots.GlobalPromptRoot))
         {
             yield return new PromptRoot("user-global", 1, roots.GlobalPromptRoot);
         }
 
         foreach (var (precedence, root) in roots.ProjectPromptRoots(2))
         {
-            if (roots.PrivatePlugins.Allows(root) && Directory.Exists(root)) yield return new PromptRoot("project", precedence, root);
+            if (roots.PrivatePlugins.Allows(root) && ProfileDirectory.Exists(root)) yield return new PromptRoot("project", precedence, root);
         }
     }
 

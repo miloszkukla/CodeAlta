@@ -1,4 +1,5 @@
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Identity;
 
@@ -43,7 +44,7 @@ internal static class FleetFiles
     /// <summary>Makes an existing file readable by its owner only on macOS and Linux.</summary>
     public static void RestrictToOwner(string path)
     {
-        if (!OperatingSystem.IsWindows() && File.GetUnixFileMode(path) != OwnerOnlyFile)
+        if (!ProfileFile.IsRemote(path) && !OperatingSystem.IsWindows() && File.GetUnixFileMode(path) != OwnerOnlyFile)
         {
             File.SetUnixFileMode(path, OwnerOnlyFile);
         }
@@ -51,6 +52,12 @@ internal static class FleetFiles
 
     private static bool Publish(string path, ReadOnlySpan<byte> bytes, bool overwrite)
     {
+        if (ProfileFile.IsRemote(path))
+        {
+            if (!overwrite) return ProfileFile.TryCreate(path, bytes.ToArray());
+            ProfileFile.WriteAllBytes(path, bytes);
+            return true;
+        }
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))
             ?? throw new ArgumentException("A file path with a parent folder is required.", nameof(path));
         EnsurePrivateDirectory(directory);

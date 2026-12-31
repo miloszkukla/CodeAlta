@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Plugin.Mcp;
 
 internal sealed class McpConfigWriter
@@ -8,10 +10,10 @@ internal sealed class McpConfigWriter
         ArgumentNullException.ThrowIfNull(definition);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var created = !File.Exists(path);
+        var created = !ProfileFile.Exists(path);
         var document = created
             ? McpConfigFormatAdapter.CreateEmptyDocument()
-            : McpConfigFormatAdapter.ParseDocument(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+            : McpConfigFormatAdapter.ParseDocument(await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
         McpConfigFormatAdapter.AddOrUpdateServer(document, definition);
         await WriteDocumentAsync(path, document, cancellationToken).ConfigureAwait(false);
         return new McpConfigMutationResult
@@ -30,7 +32,7 @@ internal sealed class McpConfigWriter
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             return new McpConfigMutationResult
             {
@@ -42,7 +44,7 @@ internal sealed class McpConfigWriter
             };
         }
 
-        var document = McpConfigFormatAdapter.ParseDocument(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+        var document = McpConfigFormatAdapter.ParseDocument(await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
         var changed = McpConfigFormatAdapter.RemoveServer(document, key);
         if (changed)
         {
@@ -64,10 +66,10 @@ internal sealed class McpConfigWriter
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(directory))
         {
-            Directory.CreateDirectory(directory);
+            ProfileDirectory.CreateDirectory(directory);
         }
 
         var content = McpConfigFormatAdapter.Serialize(document.Root);
-        await File.WriteAllTextAsync(path, content, cancellationToken).ConfigureAwait(false);
+        await ProfileFile.WriteAllTextAsync(path, content, cancellationToken).ConfigureAwait(false);
     }
 }

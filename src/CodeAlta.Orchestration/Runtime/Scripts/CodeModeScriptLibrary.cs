@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using CodeAlta.Plugins;
 
 namespace CodeAlta.Orchestration.Runtime.Scripts;
@@ -143,7 +144,7 @@ public sealed partial class CodeModeScriptLibrary
 
     /// <summary>Gets the folder of the samples shipped with CodeAlta, <c>content/scripts</c> beside its executable, or null when it has none.</summary>
     public static string? ShippedRoot
-        => System.IO.Path.Combine(AppContext.BaseDirectory, "content", "scripts") is var folder && Directory.Exists(folder) ? folder : null;
+        => System.IO.Path.Combine(AppContext.BaseDirectory, "content", "scripts") is var folder && ProfileDirectory.Exists(folder) ? folder : null;
 
     /// <summary>Gets the folder of your scripts.</summary>
     public string GlobalFolder => System.IO.Path.Combine(_catalog.GlobalRoot, "scripts");
@@ -198,8 +199,8 @@ public sealed partial class CodeModeScriptLibrary
         var byName = new Dictionary<string, CodeModeLibraryScript>(StringComparer.Ordinal);
         foreach (var (scope, folder) in Folders(projectRoot))
         {
-            if (!paths.Allows(folder) || !Directory.Exists(folder)) continue;
-            foreach (var file in Directory.EnumerateFiles(folder, "*.js"))
+            if (!paths.Allows(folder) || !ProfileDirectory.Exists(folder)) continue;
+            foreach (var file in ProfileDirectory.EnumerateFiles(folder, "*.js"))
             {
                 var name = System.IO.Path.GetFileNameWithoutExtension(file);
                 if (IsName(name) && paths.Allows(file) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) byName[name] = script;
@@ -229,7 +230,7 @@ public sealed partial class CodeModeScriptLibrary
         foreach (var (scope, folder) in Folders(projectRoot).Reverse())
         {
             var file = System.IO.Path.Combine(folder, name + ".js");
-            if (PrivatePaths.Allows(file) && File.Exists(file) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) return script;
+            if (PrivatePaths.Allows(file) && ProfileFile.Exists(file) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) return script;
         }
 
         return null;
@@ -256,7 +257,7 @@ public sealed partial class CodeModeScriptLibrary
             var file = System.IO.Path.Combine(folder, name + ".js");
             try
             {
-                if (PrivatePaths.Allows(file) && File.Exists(file)) return HashOf(File.ReadAllText(file));
+                if (PrivatePaths.Allows(file) && ProfileFile.Exists(file)) return HashOf(ProfileFile.ReadAllText(file));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -292,10 +293,10 @@ public sealed partial class CodeModeScriptLibrary
         var folder = scope == CodeModeScriptScope.Project ? ProjectFolder(projectRoot!) : GlobalFolder;
         var file = System.IO.Path.Combine(folder, name + ".js");
         if (!PrivatePaths.Allows(file)) return (null, "The script path overlaps private plugin files.");
-        if (expectedHash is not null && File.Exists(file) && !string.Equals(HashOf(File.ReadAllText(file)), expectedHash, StringComparison.OrdinalIgnoreCase))
+        if (expectedHash is not null && ProfileFile.Exists(file) && !string.Equals(HashOf(ProfileFile.ReadAllText(file)), expectedHash, StringComparison.OrdinalIgnoreCase))
             return (null, $"The library copy of '{name}' changed since it was edited: edit it again from `alta script edit {name}`, then save.");
-        Directory.CreateDirectory(folder);
-        File.WriteAllText(file, content, new UTF8Encoding(false));
+        ProfileDirectory.CreateDirectory(folder);
+        ProfileFile.WriteAllText(file, content, new UTF8Encoding(false));
         return (Read(name, scope, file), null);
     }
 
@@ -309,8 +310,8 @@ public sealed partial class CodeModeScriptLibrary
     {
         if (!IsName(name) || !IsSaved(scope) || scope == CodeModeScriptScope.Project && string.IsNullOrWhiteSpace(projectRoot)) return false;
         var file = System.IO.Path.Combine(scope == CodeModeScriptScope.Project ? ProjectFolder(projectRoot!) : GlobalFolder, name + ".js");
-        if (!PrivatePaths.Allows(file) || !File.Exists(file)) return false;
-        File.Delete(file);
+        if (!PrivatePaths.Allows(file) || !ProfileFile.Exists(file)) return false;
+        ProfileFile.Delete(file);
         return true;
     }
 
@@ -329,8 +330,8 @@ public sealed partial class CodeModeScriptLibrary
     {
         for (var current = string.IsNullOrWhiteSpace(folder) ? null : new DirectoryInfo(folder); current is not null; current = current.Parent)
         {
-            if (Directory.Exists(System.IO.Path.Combine(current.FullName, ".alta")) || Directory.Exists(System.IO.Path.Combine(current.FullName, ".git"))
-                || File.Exists(System.IO.Path.Combine(current.FullName, ".git")))
+            if (ProfileDirectory.Exists(System.IO.Path.Combine(current.FullName, ".alta")) || ProfileDirectory.Exists(System.IO.Path.Combine(current.FullName, ".git"))
+                || ProfileFile.Exists(System.IO.Path.Combine(current.FullName, ".git")))
             {
                 return current.FullName;
             }
@@ -384,7 +385,7 @@ public sealed partial class CodeModeScriptLibrary
     {
         try
         {
-            var content = File.ReadAllText(file);
+            var content = ProfileFile.ReadAllText(file);
             return new CodeModeLibraryScript(name, scope, file, HashOf(content), CodeModeSource.Prepare(content, name + ".js"));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

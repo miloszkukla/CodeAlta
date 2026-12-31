@@ -8,6 +8,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Catalog.Storage;
+using CodeAlta.Core.Storage;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugins;
@@ -759,7 +760,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             if (!readOnlyGlobalState) applicationDatabase.StartMaintenance();
             // The owner of the global root keeps the coordinator instructions current; a second instance on a
             // separate state root is usually another build, and only supplies them when they are missing.
-            if (!readOnlyGlobalState && (!catalogOptions.HasSeparateStateRoot || !File.Exists(Path.Combine(globalRoot, "AGENTS.md"))))
+            if (!readOnlyGlobalState && (!catalogOptions.HasSeparateStateRoot || !ProfileFile.Exists(Path.Combine(globalRoot, "AGENTS.md"))))
                 _ = CoordinatorAgentsBootstrapper.Ensure(globalRoot);
             if (options.OwnsLogging && !LogManager.IsInitialized)
             {

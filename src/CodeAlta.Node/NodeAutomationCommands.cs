@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using CodeAlta.Automations;
 using CodeAlta.Hosting;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Node;
 
@@ -141,8 +142,8 @@ internal sealed class NodeAutomationCommands(TextWriter output, TextWriter error
         try
         {
             var path = Path.Combine(fleetRoot, NodeAutomations.AssignmentsFileName);
-            if (!File.Exists(path)) return new(StringComparer.Ordinal);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!ProfileFile.Exists(path)) return new(StringComparer.Ordinal);
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return new(JsonSerializer.Deserialize(stream, NodeAutomationJsonContext.Default.DictionaryStringNodeAutomationAssignment) ?? [], StringComparer.Ordinal);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -157,8 +158,8 @@ internal sealed class NodeAutomationCommands(TextWriter output, TextWriter error
         try
         {
             var path = Path.Combine(fleetRoot, NodeAutomations.AssignedFileName);
-            if (!File.Exists(path)) return new(StringComparer.Ordinal);
-            var (definitions, _) = AutomationConfig.Read(File.ReadAllText(path), new AutomationSource(path, null, null) { IsAssigned = true });
+            if (!ProfileFile.Exists(path)) return new(StringComparer.Ordinal);
+            var (definitions, _) = AutomationConfig.Read(ProfileFile.ReadAllText(path), new AutomationSource(path, null, null) { IsAssigned = true });
             return definitions.ToDictionary(static definition => definition.Id, static definition => definition.Name, StringComparer.Ordinal);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

@@ -9,6 +9,7 @@ using CodeAlta.Sandbox;
 using CodeAlta.Sandbox.Mxc;
 using CodeAlta.Sandbox.Network;
 using CodeAlta.Sandbox.Worker;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -504,6 +505,7 @@ public sealed partial class SessionRuntimeService
         try
         {
             return await GetAttachmentDirectoryAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } folder
+                && !ProfileFile.IsRemote(folder) // A document namespace has no local directory to mount.
                 && new PrivatePluginPaths([_catalogOptions.GlobalRoot, _catalogOptions.StateRoot]).Allows(folder)
                 ? [Directory.CreateDirectory(folder).FullName]
                 : [];

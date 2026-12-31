@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -202,7 +203,7 @@ public sealed class FleetNodePeople
     {
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllBytes(path), FleetNodePeopleJson.Default.PeopleState) ?? PeopleState.Empty;
+            return JsonSerializer.Deserialize(ProfileFile.ReadAllBytes(path), FleetNodePeopleJson.Default.PeopleState) ?? PeopleState.Empty;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {

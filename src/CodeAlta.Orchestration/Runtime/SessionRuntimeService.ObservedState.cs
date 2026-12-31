@@ -2,6 +2,7 @@ using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -227,6 +228,13 @@ internal sealed class ObservedProjectOwnership
         var text = new StringBuilder();
         try
         {
+            if (ProfileFile.IsRemote(root))
+            {
+                foreach (var entry in ProfileDirectory.EnumerateMetadata(root).OrderBy(static item => item.Path, StringComparer.Ordinal))
+                    text.Append(entry.Path).Append('|').Append(entry.Version).Append('\n');
+                return text.ToString();
+            }
+
             // Every ancestor, as the scan checks them from the root of the file system down to the catalog folder: only
             // their attributes count, not their times, which change with every file created beside them.
             FileAttributes? folder = null;

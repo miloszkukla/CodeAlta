@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Plugin.Mcp;
 
 // Limit the actual read, not a preliminary file-size check that a concurrent writer can invalidate.
@@ -5,7 +7,7 @@ internal static class McpBoundedTextReader
 {
     internal static string Read(string path)
     {
-        using var stream = File.OpenRead(path);
+        using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read);
         using var reader = new StreamReader(stream);
         var buffer = new char[1024 * 1024 + 1];
         var count = reader.ReadBlock(buffer);

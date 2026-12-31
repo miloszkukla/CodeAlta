@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Fleet.Server;
 
@@ -28,7 +29,7 @@ public static class FleetMachineLimits
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(Path.Combine(fleetRoot, FileName));
+            bytes = ProfileFile.ReadAllBytes(Path.Combine(fleetRoot, FileName));
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {

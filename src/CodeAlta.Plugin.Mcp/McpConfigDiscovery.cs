@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -30,7 +31,7 @@ internal sealed class McpConfigDiscovery
             {
                 if (file.Origin == McpConfigOrigin.CodeAlta)
                 {
-                    if (File.Exists(file.Path)) external.Add(ReadSource(file.Scope, file.Path, probeWritability: false, boundedRead: true) with { IsWritable = false, InheritedIndex = inheritedIndex });
+                    if (ProfileFile.Exists(file.Path)) external.Add(ReadSource(file.Scope, file.Path, probeWritability: false, boundedRead: true) with { IsWritable = false, InheritedIndex = inheritedIndex });
                 }
                 else
                 {
@@ -159,8 +160,8 @@ internal sealed class McpConfigDiscovery
     private static McpConfigSource ReadSource(McpConfigScope scope, string path, bool probeWritability, bool boundedRead)
     {
         var directory = Path.GetDirectoryName(path);
-        var directoryExists = !string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory);
-        if (!File.Exists(path))
+        var directoryExists = !string.IsNullOrWhiteSpace(directory) && (ProfileFile.IsRemote(path) || Directory.Exists(directory));
+        if (!ProfileFile.Exists(path))
         {
             return new McpConfigSource
             {
@@ -168,13 +169,13 @@ internal sealed class McpConfigDiscovery
                 Path = path,
                 Exists = false,
                 DirectoryExists = directoryExists,
-                IsWritable = probeWritability && (directoryExists ? IsDirectoryWritable(directory!) : CanCreateDirectory(directory)),
+                IsWritable = probeWritability && (ProfileFile.IsRemote(path) || (directoryExists ? IsDirectoryWritable(directory!) : CanCreateDirectory(directory))),
             };
         }
 
         try
         {
-            var document = McpConfigFormatAdapter.ParseDocument(boundedRead ? McpBoundedTextReader.Read(path) : File.ReadAllText(path));
+            var document = McpConfigFormatAdapter.ParseDocument(boundedRead ? McpBoundedTextReader.Read(path) : ProfileFile.ReadAllText(path));
             var servers = McpConfigFormatAdapter.ReadServers(document, scope, path);
             return new McpConfigSource
             {
@@ -182,7 +183,7 @@ internal sealed class McpConfigDiscovery
                 Path = path,
                 Exists = true,
                 DirectoryExists = directoryExists,
-                IsWritable = probeWritability && CanWriteFile(path),
+                IsWritable = probeWritability && (ProfileFile.IsRemote(path) || CanWriteFile(path)),
                 Flavor = document.Flavor,
                 RootKey = document.RootKey,
                 Servers = servers,
@@ -197,7 +198,7 @@ internal sealed class McpConfigDiscovery
                 Path = path,
                 Exists = true,
                 DirectoryExists = directoryExists,
-                IsWritable = probeWritability && CanWriteFile(path),
+                IsWritable = probeWritability && (ProfileFile.IsRemote(path) || CanWriteFile(path)),
                 IsValid = false,
                 Diagnostic = ex.Message,
             };
@@ -208,7 +209,7 @@ internal sealed class McpConfigDiscovery
     // CodeAlta does not create it.
     private static void AddExternalSource(List<McpConfigSource> sources, McpConfigScope scope, McpConfigOrigin origin, string path, McpExternalContext context, int? inheritedIndex = null)
     {
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             return;
         }

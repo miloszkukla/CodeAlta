@@ -9,6 +9,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Memory;
 using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.Memory;
 
@@ -522,7 +523,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
     {
         if (maxRunsPerDay <= 0) return false;
         var root = _runtime.MemoryStore.MemoryRoot;
-        Directory.CreateDirectory(root);
+        ProfileDirectory.CreateDirectory(root);
         var statePath = Path.Combine(root, BackgroundStateFileName);
         var lockPath = Path.Combine(root, ".background.lock");
 
@@ -531,11 +532,11 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
 
         var today = _timeProvider.GetUtcNow().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         BackgroundRunStateDto state = new() { UtcDate = today, RunsToday = 0 };
-        if (File.Exists(statePath))
+        if (ProfileFile.Exists(statePath))
         {
             try
             {
-                var raw = await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
+                var raw = await ProfileFile.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
                 var loaded = JsonSerializer.Deserialize(raw, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
                 if (loaded is null || string.IsNullOrWhiteSpace(loaded.UtcDate) || loaded.RunsToday < 0)
                 {
@@ -573,10 +574,10 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
     {
         var root = _runtime.MemoryStore.MemoryRoot;
         var statePath = Path.Combine(root, BackgroundStateFileName);
-        if (!File.Exists(statePath)) return null;
+        if (!ProfileFile.Exists(statePath)) return null;
         try
         {
-            var raw = await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
+            var raw = await ProfileFile.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
             var loaded = JsonSerializer.Deserialize(raw, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
             if (loaded?.LastConsolidatedUtc is not null &&
                 loaded.LastConsolidatedUtc.TryGetValue(scopeKey, out var iso) &&
@@ -595,7 +596,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
     private async Task RecordScopeConsolidatedAsync(string scopeKey, CancellationToken cancellationToken)
     {
         var root = _runtime.MemoryStore.MemoryRoot;
-        Directory.CreateDirectory(root);
+        ProfileDirectory.CreateDirectory(root);
         var statePath = Path.Combine(root, BackgroundStateFileName);
         var lockPath = Path.Combine(root, ".background.lock");
         using var processLock = await _stateLocks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
@@ -604,11 +605,11 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         var now = _timeProvider.GetUtcNow();
         var today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         BackgroundRunStateDto state = new() { UtcDate = today, RunsToday = 0 };
-        if (File.Exists(statePath))
+        if (ProfileFile.Exists(statePath))
         {
             try
             {
-                var raw = await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
+                var raw = await ProfileFile.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
                 var loaded = JsonSerializer.Deserialize(raw, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
                 if (loaded is not null) state = loaded;
             }

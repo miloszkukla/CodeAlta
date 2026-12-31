@@ -5,6 +5,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -356,7 +357,7 @@ public static class PromptImageHistory
         return status;
     }
 
-    private static PromptImageReadStatus OpenFile(string directory, string path, out string? fullPath, out FileStream? opened)
+    private static PromptImageReadStatus OpenFile(string directory, string path, out string? fullPath, out Stream? opened)
     {
         fullPath = null;
         opened = null;
@@ -372,6 +373,20 @@ public static class PromptImageHistory
                 return PromptImageReadStatus.OutsideStore;
             // Keep the session's own spelling of the root even on case-sensitive Windows directories.
             if (OperatingSystem.IsWindows()) full = string.Concat(root, full.AsSpan(root.Length));
+            // A stored attachment is a document at the exact key checked above. A local file with
+            // that name must never take its place, including when a stored attachment was removed.
+            if (ProfileFile.IsRemote(root))
+            {
+                if (!ProfileFile.IsRemote(full)) return PromptImageReadStatus.OutsideStore;
+                try { opened = ProfileFile.Open(full, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+                catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    return PromptImageReadStatus.MissingFile;
+                }
+
+                fullPath = full;
+                return PromptImageReadStatus.Ok;
+            }
             // Resolve links above the session's attachment folder (for example a relocated ~/.alta),
             // while checking the attachment folder itself and every segment below it without following links.
             var parent = Path.GetDirectoryName(root);

@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.Scripts;
 
@@ -178,7 +179,7 @@ public sealed class CodeModeRunStore
             var sourcePath = Path.Combine(folder, SourceFile);
             return info with
             {
-                Source = File.Exists(sourcePath) ? File.ReadAllText(sourcePath) : string.Empty,
+                Source = ProfileFile.Exists(sourcePath) ? ProfileFile.ReadAllText(sourcePath) : string.Empty,
                 Steps = ReadSteps(Path.Combine(folder, StepsFile)),
                 InFlightCalls = ReadCalls(Path.Combine(folder, CallsFile), out var completed),
                 CompletedCalls = completed,
@@ -227,7 +228,7 @@ public sealed class CodeModeRunStore
         var path = Path.Combine(Root, runId, ResultFile);
         try
         {
-            return File.Exists(path) ? File.ReadAllText(path) : null;
+            return ProfileFile.Exists(path) ? ProfileFile.ReadAllText(path) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -255,8 +256,8 @@ public sealed class CodeModeRunStore
                 }
 
                 // It ended when it last wrote.
-                var endedAt = new[] { RunFile, StepsFile, CallsFile, SleepsFile }.Select(name => Path.Combine(folder, name)).Where(File.Exists)
-                    .Select(static path => new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero)).DefaultIfEmpty(_time.GetUtcNow()).Max();
+                var endedAt = new[] { RunFile, StepsFile, CallsFile, SleepsFile }.Select(name => Path.Combine(folder, name)).Where(ProfileFile.Exists)
+                    .Select(static path => new DateTimeOffset(ProfileFile.GetLastWriteTimeUtc(path), TimeSpan.Zero)).DefaultIfEmpty(_time.GetUtcNow()).Max();
                 var ended = info with { EndedAt = endedAt, Status = "interrupted" };
                 WriteInfo(folder, ended);
                 marked.Add(ended);
@@ -302,7 +303,7 @@ public sealed class CodeModeRunStore
         {
             try
             {
-                Directory.Delete(folder, recursive: true);
+                ProfileDirectory.Delete(folder, recursive: true);
                 removed++;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -329,8 +330,8 @@ public sealed class CodeModeRunStore
         var writer = new Writer(this, folder, info, start.IsIdempotent);
         writer.Enqueue(() =>
         {
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Combine(folder, SourceFile), start.Source);
+            ProfileDirectory.CreateDirectory(folder);
+            ProfileFile.WriteAllText(Path.Combine(folder, SourceFile), start.Source);
             WriteInfo(folder, info);
         });
         return writer;
@@ -340,7 +341,7 @@ public sealed class CodeModeRunStore
     {
         try
         {
-            return Directory.Exists(Root) ? Directory.GetDirectories(Root) : [];
+            return ProfileDirectory.Exists(Root) ? ProfileDirectory.EnumerateDirectories(Root).ToArray() : [];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -351,14 +352,14 @@ public sealed class CodeModeRunStore
     private static CodeModeStoredRun? ReadInfo(string folder)
     {
         var path = Path.Combine(folder, RunFile);
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             return null;
         }
 
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            using var document = JsonDocument.Parse(ProfileFile.ReadAllBytes(path));
             var root = document.RootElement;
             if (Text(root, "id") is not { } id || Text(root, "sessionId") is not { } sessionId)
             {
@@ -411,13 +412,7 @@ public sealed class CodeModeRunStore
             writer.WriteEndObject();
         }
 
-        // Written whole, then moved over the previous one: a reader never sees half of it.
-        var path = Path.Combine(folder, RunFile);
-        var temporary = path + ".tmp";
-        File.WriteAllBytes(temporary, buffer.ToArray());
-        // On Windows a file being read cannot be replaced by a plain move: a list of the runs that reads it as the run ends would
-        // leave the run without its end. The replacement waits for a reader, which holds it for a moment only.
-        CodeAlta.Core.IO.StagedFileReplacement.MoveOver(temporary, path);
+        CodeAlta.Core.IO.SafeFile.WriteAllBytes(Path.Combine(folder, RunFile), buffer.ToArray());
     }
 
     private static List<CodeModeReplayStep> ReadSteps(string path)
@@ -556,7 +551,7 @@ public sealed class CodeModeRunStore
 
     // The lines of a file written line by line: the last one may be cut by the end of the process.
     private static IEnumerable<string> Lines(string path)
-        => File.Exists(path) ? File.ReadLines(path).Where(static line => line.Length > 0) : [];
+        => ProfileFile.Exists(path) ? ProfileFile.ReadLines(path).Where(static line => line.Length > 0) : [];
 
     private static JsonElement? Parse(string line)
     {
@@ -653,7 +648,7 @@ public sealed class CodeModeRunStore
                 return;
             }
 
-            Enqueue(() => File.AppendAllText(Path.Combine(_folder, StepsFile), Line(writer =>
+            Enqueue(() => ProfileFile.AppendAllText(Path.Combine(_folder, StepsFile), Line(writer =>
             {
                 writer.WriteNumber("index", record.Index);
                 writer.WriteString("key", record.Key);
@@ -681,7 +676,7 @@ public sealed class CodeModeRunStore
                 return;
             }
 
-            Enqueue(() => File.AppendAllText(Path.Combine(_folder, CallsFile), Line(writer =>
+            Enqueue(() => ProfileFile.AppendAllText(Path.Combine(_folder, CallsFile), Line(writer =>
             {
                 writer.WriteString("event", "started");
                 writer.WriteString("call", CallKey(call.Scope, call.Index));
@@ -692,14 +687,14 @@ public sealed class CodeModeRunStore
         }
 
         public void SleepStarted(CodeModeSleep sleep)
-            => Enqueue(() => File.AppendAllText(Path.Combine(_folder, SleepsFile), Line(writer =>
+            => Enqueue(() => ProfileFile.AppendAllText(Path.Combine(_folder, SleepsFile), Line(writer =>
             {
                 writer.WriteString("key", sleep.Key);
                 writer.WriteString("wakeAt", sleep.WakeAt);
             })));
 
         public void SleepEnded(CodeModeSleep sleep)
-            => Enqueue(() => File.AppendAllText(Path.Combine(_folder, SleepsFile), Line(writer =>
+            => Enqueue(() => ProfileFile.AppendAllText(Path.Combine(_folder, SleepsFile), Line(writer =>
             {
                 writer.WriteString("key", sleep.Key);
                 writer.WriteBoolean("ended", true);
@@ -712,7 +707,7 @@ public sealed class CodeModeRunStore
                 return;
             }
 
-            Enqueue(() => File.AppendAllText(Path.Combine(_folder, CallsFile), Line(writer =>
+            Enqueue(() => ProfileFile.AppendAllText(Path.Combine(_folder, CallsFile), Line(writer =>
             {
                 writer.WriteString("event", "ended");
                 writer.WriteString("call", CallKey(record.Scope, record.Index));
@@ -738,11 +733,11 @@ public sealed class CodeModeRunStore
             Enqueue(() =>
             {
                 _info = _info with { EndedAt = _store._time.GetUtcNow(), Status = status };
-                if (Directory.Exists(_folder))
+                if (ProfileDirectory.Exists(_folder))
                 {
                     if (result is not null)
                     {
-                        File.WriteAllText(Path.Combine(_folder, ResultFile), result);
+                        ProfileFile.WriteAllText(Path.Combine(_folder, ResultFile), result);
                     }
 
                     WriteInfo(_folder, _info);

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security;
 using CodeAlta.CodeMode;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Orchestration.Runtime.Scripts;
 
@@ -87,15 +88,15 @@ public sealed record CodeModeResultImages(IReadOnlyList<CodeModeResultImage> Ima
 
         try
         {
-            var file = new FileInfo(image.Path);
-            if (!file.Exists)
+            var file = ProfileFile.Stat(image.Path);
+            if (file is null)
             {
                 return (null, "no such file.");
             }
 
             return file.Length > PromptImageHistory.MaximumImageBytes
                 ? (null, $"larger than {PromptImageHistory.MaximumImageBytes / (1024 * 1024)} MB.")
-                : (File.ReadAllBytes(file.FullName), null);
+                : (ProfileFile.ReadAllBytes(image.Path), null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
         {
