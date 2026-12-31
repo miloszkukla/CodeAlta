@@ -611,6 +611,7 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await evaluate(tapMenuItem("#menu-delete"));
     await waitFor(shown("#delete-confirm"), "the confirmation");
     assert.equal(await evaluate("document.getElementById('delete-name').textContent"), "Faster parser");
+    assert.match(await evaluate<string>("document.getElementById('delete-detail').textContent"), /uncounted activity/);
     await click("#delete-keep");
     assert.equal(count("POST", "/api/sessions/new1/delete"), 0, "Keep it deletes nothing");
     // A browser history change is not blocked by a modal sheet. It must not retarget the confirmation.

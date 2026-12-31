@@ -71,6 +71,7 @@ test("the child sessions of a session show their tree across projects, chats and
     await evaluate(`${deleteButton}.click()`);
     assert.equal(await wait(confirm), true);
     assert.match(await evaluate<string>(`${confirm}.textContent`), /Delete 4 sessions\?.*Plan the release.*the 3 sessions below it are deleted with their history\. Projects and their files are kept\./s);
+    assert.match(await evaluate<string>(`${confirm}.textContent`), /Statistics is off or still catching up/);
     // The worktree the sessions work in is kept, unless the question is told to remove it; there is no Do not ask again.
     assert.match(await evaluate<string>(`${confirm}.textContent`), /These sessions work in the worktree quiet-heron, in \/trees\/parser\/quiet-heron\. It is kept, with its branch\./);
     assert.deepEqual(await evaluate(`[...${confirm}.querySelectorAll('label')].filter(label=>label.querySelector('input[type=checkbox]')).map(label=>label.textContent.trim())`), ["Also remove the worktree"]);

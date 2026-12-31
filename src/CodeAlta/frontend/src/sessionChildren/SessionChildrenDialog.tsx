@@ -6,6 +6,7 @@ import { AppIcon } from "../AppIcon";
 import { AppWindow } from "../AppWindow";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { MachineChip } from "../explorer/ExplorerSessions";
+import { deletionStatisticsWarning } from "../sessionDeletionMessages";
 import { plainTitle } from "../sessionTitle";
 import { useShellLanguage } from "../shellLanguage";
 import { SpaceIcon } from "../spaces/SpaceViews";
@@ -210,7 +211,8 @@ export function SessionChildrenDialog({ title, deleting, read, activityKey, proj
             subject={plainTitle(tree.root.title)} confirmLabel={t("Delete all")}
             detail={(tree.total === 1 ? t("This session and the session below it are deleted with their history. Projects and their files are kept.")
               : t("This session and the {count} sessions below it are deleted with their history. Projects and their files are kept.", { count: tree.total }))
-              + (remoteChildren(tree).length > 0 ? " " + t("Other machines are asked first. Older versions keep their sessions. A refusal does not restore sessions already deleted.") : "")}
+              + (remoteChildren(tree).length > 0 ? " " + t("Other machines are asked first. Older versions keep their sessions. A refusal does not restore sessions already deleted.") : "")
+              + " " + t(deletionStatisticsWarning)}
             onConfirm={() => void remove()} onCancel={() => { checks.current++; setChecking(false); setConfirming(false); }}>
             <DeletedWorktreesChoice worktrees={worktrees} checking={checking} removing={removingWorktrees} setRemoving={setRemovingWorktrees}
               busy={busy} projectName={projectName} />

@@ -184,7 +184,7 @@ Archive a session you are done with for now but may come back to. In CodeAlta De
 - **Restore**, in the session browser or in the message shown just after archiving, puts the session back where it was, with the sessions archived below it.
 - In the session browser, **Info…** shows what is recorded of an archived session, and **Delete** deletes it. Check several sessions to archive, restore or delete them together, in one project or in all the projects of the space (see [Session browser](../workspace/readme.md#session-browser)).
 - A prompt sent to an archived session by an agent, a reminder or an automation restores it first, with a message **Restored to run …**.
-- Statistics keep counting archived sessions.
+- Statistics keeps counting archived sessions. Before deleting, let [Statistics](../plugins/statistics.md) finish reading your history. Once you delete a session, Statistics can no longer count any activity it missed.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-archived-sessions.webp" alt="The session browser of CodeAlta Desktop showing the archived sessions of a project, with when each was archived, and the Restore, Info and Delete buttons" loading="lazy">

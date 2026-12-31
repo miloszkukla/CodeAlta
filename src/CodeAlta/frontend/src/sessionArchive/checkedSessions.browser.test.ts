@@ -148,6 +148,7 @@ test("sessions checked in the saved sessions are archived, restored and deleted 
     assert.equal(await evaluate(`!!${confirm}.querySelector('.confirm-subject')`), false);
     assert.doesNotMatch(await evaluate<string>(`${confirm}.textContent`), /Review the parser|Check the lexer/);
     assert.match(await evaluate<string>(`${confirm}.textContent`), /Delete 2 sessions\?Their history is deleted/);
+    assert.match(await evaluate<string>(`${confirm}.textContent`), /Statistics is off or still catching up/);
     await evaluate(`[...${confirm}.querySelectorAll('button')].find(button=>button.textContent==='Delete').click()`);
     assert.equal(await wait(`!${confirm}`), true);
     assert.deepEqual((await state<string[][]>("removed"))[1], ["check", "review"]);

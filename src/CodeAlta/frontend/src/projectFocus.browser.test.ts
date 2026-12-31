@@ -301,6 +301,7 @@ test("the Explorer keeps what is open; closing the window asks first; Ctrl+O foc
       };
       await openDelete();
       assert.equal(await evaluate(`${form}.querySelector('.confirm-subject').textContent`), "Project");
+      assert.equal(await evaluate(`${form}.textContent.includes('uncounted activity')`), true);
       assert.equal(await evaluate(`${form}.querySelector('input[type=checkbox]')`), null, "the question cannot be skipped");
       await key("Escape", "Escape", 27);
       assert.equal(await wait(`!${form}`), true);

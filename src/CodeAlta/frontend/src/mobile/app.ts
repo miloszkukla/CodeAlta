@@ -4,6 +4,7 @@ import { applyAppearance, fontStepKey, fontSteps, readFontStep, readThemeChoice,
 import { createBarMenu } from "./barMenu";
 import { coalesce, composerView } from "./composer";
 import { createApprovalPanel } from "./approvalPanel";
+import { deletionStatisticsWarning } from "../sessionDeletionMessages";
 import { createWaitingRuns } from "./waitingRuns";
 import { createAskPanel } from "./askPanel";
 import { createBackgroundJobs } from "./backgroundJobs";
@@ -2172,6 +2173,7 @@ export function startMobile(window: Window & typeof globalThis) {
     if (!id || !canRenameOrDelete(id)) return;
     deleteTarget = id;
     $("delete-name").textContent = sessions.view(id)?.title || "Untitled session";
+    $("delete-statistics").textContent = deletionStatisticsWarning;
     deleteSheet.open($("delete-keep"));
   }));
   $("delete-keep").addEventListener("click", () => deleteSheet.close());

@@ -361,6 +361,7 @@ test("provider presentation preserves literal decisions and input owners across 
     assert.deepEqual(await evaluate(`(()=>{const d=document.querySelector('.command-permission-panel');return [d.querySelector('h3').textContent,d.querySelector('[data-permission-session-deletion]').textContent,
       !!d.querySelector('b'),[...d.querySelectorAll('[data-permission-decision]')].map(b=>b.textContent)]})()`),
       ["Delete 3 archived sessions?", "\"Old <b>work</b>\" — chat, updated 2026-11-01, 1 session below\n\"Spike\" — project \"Site\", updated 2026-10-02", false, ["1Delete", "2Deny"]]);
+    assert.equal(await evaluate("document.querySelector('.command-permission-panel').textContent.includes('uncounted activity')"), true);
     await evaluate("document.querySelector('[data-permission-decision=allow_once]').click()");
     assert.equal(await wait("providerFixture.decisions.length===1"), true);
     assert.equal(await evaluate("providerFixture.decisions[0].request.decision"), "allow_once", "Delete allows it once");

@@ -3,6 +3,7 @@ import { useEffect, useState, type RefObject } from "react";
 import type { WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
 import { inCloud } from "../cloudSessions/cloudSessions";
 import { ConfirmPopover } from "../ConfirmPopover";
+import { sessionDeletionDetail } from "../sessionDeletionMessages";
 import { plainTitle } from "../sessionTitle";
 import type { useShellLanguage } from "../shellLanguage";
 import { deletedSessionWorktree, type DeletedWorktree } from "../worktrees/worktrees";
@@ -54,8 +55,7 @@ export function useSessionDeleteQuestion({ railVisible, pending, alive, catalog,
     const worktree = found && sharing ? { ...found, shared: true } : found;
     const checking = !!found && !found.shared && sharing === null;
     return <ConfirmPopover title={t("Delete this session?")} subject={plainTitle(session.title)}
-      detail={inCloud(session) ? `${t("Its history is deleted and cannot be restored. The files of the project are kept.")} ${t("The cloud session stays on claude.ai: archive or delete it there.")}`
-        : t("Its history is deleted and cannot be restored. The files of the project are kept.")}
+      detail={sessionDeletionDetail(t) + (inCloud(session) ? " " + t("The cloud session stays on claude.ai: archive or delete it there.") : "")}
       confirmLabel={t("Delete")} intent="danger" busy={busy} error={error || null}
       onConfirm={remember => onDelete(session, remember, worktree && !worktree.shared && removeWorktree ? worktree : null)}
       onCancel={() => { close(); setError(""); }}>
