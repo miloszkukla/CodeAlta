@@ -302,31 +302,42 @@ no strategy. An attached session picks up changes on its next run.
   the session strips this tag and `<session_title>` from the timeline, journal content events, parent notifications
   and plugin events. The raw assistant message keeps both tags. Only inline mode uses the tagged suggestion.
 - **Separate** leaves prediction instructions out of the main request. After a successful turn reaches idle,
-  `IPredictionEligibilityPolicy` checks the caller, permission mode, process host, model exclusions and sampling rate.
-  Confidential sessions, delegated work and hidden side questions cannot trigger this request.
-  `IPredictionContextProvider` builds a bounded transcript from completed, masked messages tied to the source run.
-  `IPredictionSafetyPolicy` checks source metadata and screens the parsed result before publication. Provider refusals
-  suppress predictions independently of any confidence scores in the prediction.
+  `IPredictionEligibilityPolicy` checks the caller, effective permission mode, sandbox and model before sampling.
+  The runtime rechecks managed policy, provider access, space assignment and session visibility at admission and
+  after waiting for capacity. It excludes confidential sessions, delegated work, signed agent prompts, hidden side
+  questions, Plan mode and sandboxed turns, including raw providers with tools in a sandbox worker.
+  Model exclusions cover the session, a one-turn override, the reported foreground model and the prediction model.
+  `IPredictionContextProvider` extracts typed user text and completed answers for the source run and recent history.
+  It reapplies the current secret masker before truncation and checks the outgoing transcript after the provider wait.
+  A provider refusal cuts off the exchange and earlier history even after a restart. Codex moderation uses separate
+  prompt and generation labels. Embedders can set label lists and inclusive prompt score thresholds through
+  `OpenAIPromptPredictionModerationPolicy`. The default blocks flagged, blocked, labeled or malformed data.
+  `IPredictionSafetyPolicy` checks source metadata and screens the parsed result before publication.
 
 `StandalonePromptPrediction` calls `AgentHub.AskPromptPredictionAsync` on the same provider. The hub limits predictions
 to four at a time and also takes the provider's ordinary request slot. The request has a new identity, no continuation,
 tools or native memory, and fast mode off. Overrides require an exact catalog match. Codex CLI uses a fresh ephemeral
 thread because sampling the original thread can inherit its tools and unfiltered conversation.
-The journal records provider-reported usage under `prompt-prediction`, including for an abstention. This operation
-has no foreground run and does not replace the live session's context usage.
+The OpenAI API adapters request standard service. Automatic requests skip stream retries and keep reported
+usage on filtered, truncated and empty terminal responses. The journal counts `prompt-prediction` operations in
+aggregate totals even if settings change or a new turn supersedes the result. The original provider and journal
+must still match. Foreground usage, recovery, compaction and per-turn statistics ignore these operations.
 
 `AgentSession` cancels a pending prediction on a new run, abort or disposal. `IPredictionPublisher` serializes
 publication with provider changes and external imports on the session actor. It checks the original attachment,
 provider and run, then rechecks settings and cancellation. The desktop's explicit catch-up can predict the last
-newly imported human turn under the same policies. That session is detached, so the actor validates its journal
-revision and provider state before appending the result. Polls and the catch-up before sending never start predictions.
+newly imported human turn under the same policies. An explicit positive catch-up rate can also defer a local turn
+the live sampler skipped. On open, the actor checks the latest idle event in the attachment’s history or
+a bounded journal tail and records a claim before sampling. Opens cannot retry an abstention, a failed request or an
+unmarked old turn. The actor validates the journal revision and provider state before publishing the result.
+Polls and the catch-up before sending never start predictions.
 
 Both modes emit `AgentPromptSuggestionEvent` after idle and store the result in the summary with the run it answers
 (`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`). The run ID lets a frontend distinguish identical
 text suggested for different turns. The event stays out of conversation history.
 
 A saved suggestion survives idle detach and restart. Admitting the next run clears it before that run can fail or
-abort. Fork, rewind and changes to the conversation through catch-up or cloud import also invalidate it.
+abort. Provider transfer, fork, rewind and changes through catch-up or cloud import also invalidate it.
 The projection cache supplies the suggestion to new runtime entries and to `GetShownStateAsync` and
 `ObserveOwnedStateAsync` for sessions without an entry. Restoration requires a host that shows suggestions, the
 setting enabled and a session the user writes in.
