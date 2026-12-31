@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="CodeAlta.Agent.Codex.Tests" />
+    <ProjectReference Include="../CodeAlta.Agent/CodeAlta.Agent.csproj" />
+    <ProjectReference Include="../CodeAlta.CodexAppServer/CodeAlta.CodexAppServer.csproj" />
+  </ItemGroup>
+</Project>
