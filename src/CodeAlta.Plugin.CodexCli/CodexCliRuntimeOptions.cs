@@ -69,7 +69,7 @@ internal sealed class CodexCliRuntimeOptions
     {
         if (Settings.Command is { } command)
         {
-            return CodexAppServerCommand.FromUserCommand(command)
+            return CodexAppServerCommand.FromUserCommand(command, Settings.NativeMode)
                 ?? throw new AgentProviderFailureException(
                     $"{command} was not found: {ProviderName} cannot start. Install Codex, or clear its command in Settings > Providers to use the version CodeAlta downloads.",
                     new AgentFailureInfo(AgentFailureKind.Unavailable));

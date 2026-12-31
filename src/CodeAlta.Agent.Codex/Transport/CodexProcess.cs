@@ -34,7 +34,8 @@ internal sealed class CodexProcess : IAsyncDisposable
     internal CodexProcess(CodexProcessOptions options)
     {
         if (string.IsNullOrWhiteSpace(options.ExecutablePath) || !Path.IsPathFullyQualified(options.ExecutablePath)) throw new ArgumentException("Supply the absolute path to the Codex executable.", nameof(options));
-        if (Path.GetExtension(options.ExecutablePath) is ".cmd" or ".bat") throw new ArgumentException("Supply the native Codex executable rather than a command shim.", nameof(options));
+        if (options.ExecutablePath.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || options.ExecutablePath.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Supply the native Codex executable rather than a command shim.", nameof(options));
         var start = new ProcessStartInfo(options.ExecutablePath) { UseShellExecute = false, CreateNoWindow = true };
         if (options.DisableAgents)
         {

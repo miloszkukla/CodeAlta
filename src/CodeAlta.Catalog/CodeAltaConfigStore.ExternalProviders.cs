@@ -22,10 +22,11 @@ public sealed partial class CodeAltaConfigStore
 {
     private const string ProvidersSection = "providers";
     private const string LegacyCodexType = "codex-app-server";
+    private const string CodexCliType = "codex-cli";
 
     // Both the plugin lookup and a config editor checking for unknown types must see the same owner.
     private static string ExternalProviderType(string type)
-        => type.Equals(LegacyCodexType, StringComparison.OrdinalIgnoreCase) ? "codex-cli" : type;
+        => type.Equals(LegacyCodexType, StringComparison.OrdinalIgnoreCase) ? CodexCliType : type;
 
     /// <summary>
     /// Loads the providers of the global configuration whose type is not a built-in one, with the values of their sections.
@@ -42,20 +43,25 @@ public sealed partial class CodeAltaConfigStore
             return [];
         }
 
-        TomlTable root;
         try
         {
             var content = ChangesGlobalContent ? LoadGlobalConfigContent() : SharedTextFile.ReadAllText(_options.ConfigPath);
-            root = string.IsNullOrWhiteSpace(content)
-                ? new TomlTable()
-                : TomlSerializer.Deserialize<TomlTable>(content, TomlSerializerOptions.Default with { SourceName = _options.ConfigPath }) ?? new TomlTable();
+            return ReadExternalProviders(content, _options.ConfigPath, document);
         }
         catch (Exception ex) when (IsConfigLoadException(ex))
         {
             throw new InvalidDataException($"Failed to parse CodeAlta config '{_options.ConfigPath}'.", ex);
         }
+    }
 
-        if (!root.TryGetValue(ProvidersSection, out var value) || value is not TomlTable providers)
+    // Both the editor draft and runtime registration must see the same aliases and settings.
+    private static IReadOnlyList<CodeAltaExternalProvider> ReadExternalProviders(string content, string? sourcePath, CodeAltaConfigDocument document)
+    {
+        var options = string.IsNullOrWhiteSpace(sourcePath)
+            ? TomlSerializerOptions.Default
+            : TomlSerializerOptions.Default with { SourceName = sourcePath };
+        var root = TomlSerializer.Deserialize<TomlTable>(content, options);
+        if (root is null || !root.TryGetValue(ProvidersSection, out var value) || value is not TomlTable providers)
         {
             return [];
         }
@@ -78,6 +84,10 @@ public sealed partial class CodeAltaConfigStore
                 values["type"] = type;
                 values["native_mode"] = true;
                 values.TryAdd("display_name", "Codex App Server");
+                // The old adapter resolved an omitted or blank command on PATH. Only a new
+                // plugin configuration should opt into the downloaded binary by default.
+                if (!values.TryGetValue("command", out var command) || command is string text && string.IsNullOrWhiteSpace(text))
+                    values["command"] = "codex";
             }
 
             external.Add(new CodeAltaExternalProvider(providerKey, type, values));
@@ -112,7 +122,6 @@ public sealed partial class CodeAltaConfigStore
 
         if (NormalizeProviderType(key, type) is not null)
         {
-            // A section under the key of a built-in provider is read as that provider, whatever its type says.
             throw new InvalidOperationException($"The key '{key}' is the one of a built-in provider.");
         }
 
@@ -135,8 +144,7 @@ public sealed partial class CodeAltaConfigStore
                 var providers = root.TryGetValue(ProvidersSection, out var existing) && existing is TomlTable table ? table : new TomlTable();
                 var written = FindKey(providers, key);
                 if (written is not null && providers[written] is TomlTable current &&
-                    current.TryGetValue("type", out var currentType) && currentType is string currentText &&
-                    NormalizeProviderType(key, currentText) is not null)
+                    NormalizeProviderType(key, current.TryGetValue("type", out var currentType) ? currentType as string : null) is not null)
                 {
                     throw new InvalidOperationException($"The provider '{key}' is a built-in provider.");
                 }

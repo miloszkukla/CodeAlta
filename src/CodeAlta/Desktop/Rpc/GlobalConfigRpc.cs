@@ -96,10 +96,13 @@ internal sealed partial class GlobalConfigService
         ArgumentNullException.ThrowIfNull(request);
         if (request.Content is null || request.Content.Length > MaximumContentLength)
             return new(false, "The configuration exceeds the editor limit.", null, null);
-        // The types of the running plugins (acp...) are known: only the providers of a type nothing knows are warned about.
-        var result = CodeAltaConfigStore.ValidateGlobalConfigContent(request.Content, sourcePath: null, type => PluginProviderTypes?.Find(type) is not null);
+        var result = ValidateContent(request.Content);
         return new(result.IsValid, Bound(result.Message), result.Line, result.Column) { Warning = Bound(result.Warning) };
     }
+
+    private CodeAltaConfigValidationResult ValidateContent(string content)
+        => PluginProviderTypes?.ValidateGlobalConfigContent(content, sourcePath: null)
+            ?? CodeAltaConfigStore.ValidateGlobalConfigContent(content);
 
     /// <summary>
     /// Saves configuration text when it is valid and the file still has the revision the editor read,
@@ -112,7 +115,7 @@ internal sealed partial class GlobalConfigService
         if (_store is null || _registry is null) return Failure("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return Failure("stale_epoch");
         if (request.Content is null || request.Content.Length > MaximumContentLength) return Failure("too_large");
-        var validation = CodeAltaConfigStore.ValidateGlobalConfigContent(request.Content);
+        var validation = ValidateContent(request.Content);
         if (!validation.IsValid) return new("invalid", null, Bound(validation.Message), validation.Line, validation.Column, 0);
         lock (_gate)
         {

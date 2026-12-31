@@ -110,7 +110,11 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
     {
         foreach (var key in UnsupportedNativeSettings)
         {
-            if (settings.Values.ContainsKey(key)) problems.Add($"Native Codex does not support {key}.");
+            // Legacy config files may contain blank text fields or empty request tables.
+            if (!settings.Values.TryGetValue(key, out var value) || value is null ||
+                value is string text && string.IsNullOrWhiteSpace(text) ||
+                value is IReadOnlyDictionary<string, object?> { Count: 0 }) continue;
+            problems.Add($"Native Codex does not support {key}.");
         }
 
         // The original provider permitted a placeholder args = [] but never forwarded CLI flags.
@@ -128,8 +132,7 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
             problems.Add($"permission_mode must be one of {string.Join(", ", CodexCliSession.PermissionModes)}.");
         }
 
-        if (settings.GetString(HomeKey) is { } home && !Path.IsPathFullyQualified(home) &&
-            home != "~" && !home.StartsWith("~/", StringComparison.Ordinal) && !home.StartsWith("~\\", StringComparison.Ordinal))
+        if (settings.GetString(HomeKey) is { } home && !CodexAppServerHome.IsNativeProfilePath(home))
         {
             problems.Add("codex_home must be an absolute path or a path relative to your home directory (~/).");
         }

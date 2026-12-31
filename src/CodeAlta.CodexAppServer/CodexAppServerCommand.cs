@@ -29,10 +29,13 @@ public sealed record CodexAppServerCommand(string FileName, IReadOnlyList<string
     /// </summary>
     /// <param name="command">The program.</param>
     /// <returns>The command, or <see langword="null"/> when the program is not found.</returns>
-    public static CodexAppServerCommand? FromUserCommand(string command)
+    public static CodexAppServerCommand? FromUserCommand(string command) => FromUserCommand(command, nativeMode: false);
+
+    /// <summary>Resolves the configured program, requiring a native Windows executable for native sessions.</summary>
+    public static CodexAppServerCommand? FromUserCommand(string command, bool nativeMode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
-        if (ResolveExecutable(command.Trim()) is not { } path)
+        if (ResolveExecutable(command.Trim(), Environment.GetEnvironmentVariable("PATH"), nativeMode && OperatingSystem.IsWindows()) is not { } path)
         {
             return null;
         }
@@ -64,19 +67,26 @@ public sealed record CodexAppServerCommand(string FileName, IReadOnlyList<string
         return version.Length > 0 && char.IsAsciiDigit(version[0]) ? version : null;
     }
 
-    private static string? ResolveExecutable(string command)
+    internal static string? ResolveExecutable(string command, string? searchPath, bool nativeWindows)
     {
+        // An npm folder may precede the real binary and contain both a shell script and a .cmd shim.
+        if (nativeWindows && !command.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (command.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || command.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+                return null;
+            command += ".exe";
+        }
         if (Path.IsPathFullyQualified(command) || command.Contains(Path.DirectorySeparatorChar) || command.Contains(Path.AltDirectorySeparatorChar))
         {
             var full = Path.GetFullPath(command);
             return FindWithExtensions(full);
         }
 
-        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var directory in (searchPath ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (FindWithExtensions(Path.Combine(directory, command)) is { } found)
             {
-                return found;
+                return Path.GetFullPath(found);
             }
         }
 
@@ -110,6 +120,12 @@ public sealed record CodexAppServerCommand(string FileName, IReadOnlyList<string
 /// <summary>The <c>CODEX_HOME</c> folders CodeAlta owns: one per provider, so that several accounts are several providers.</summary>
 public static class CodexAppServerHome
 {
+    /// <summary>Whether an explicit native home is independent of the current working directory.</summary>
+    /// <param name="path">The configured home, before expanding a leading tilde.</param>
+    public static bool IsNativeProfilePath(string path)
+        => Path.IsPathFullyQualified(path) || path == "~" ||
+            path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal);
+
     /// <summary>The home inherited by the native Codex CLI when no profile is specified.</summary>
     public static string NativeDefault => Environment.GetEnvironmentVariable("CODEX_HOME") is { } home && !string.IsNullOrWhiteSpace(home)
         ? home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");

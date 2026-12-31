@@ -225,13 +225,16 @@ api_key_secret = "VAULT_KEY"
     }
 
     [TestMethod]
-    public async Task SavePluginProvider_EditsNativeCodexFiltersWithoutChangingModelVisibility()
+    [DataRow("work", "custom-codex")]
+    [DataRow("codex", "")]
+    [DataRow("copilot", "custom-codex")]
+    public async Task SavePluginProvider_EditsNativeCodexFiltersWithoutChangingModelVisibility(string key, string command)
     {
-        await using var fixture = new Fixture("""
-            [providers.work]
+        await using var fixture = new Fixture($$"""
+            [providers.{{key}}]
             type = "codex-app-server"
             enabled = false
-            command = "custom-codex"
+            command = "{{command}}"
             single_model_id = "previous"
             models_include_regex = "^prev"
             models_hide = ["internal"]
@@ -241,7 +244,9 @@ api_key_secret = "VAULT_KEY"
         var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
         types.Attach(() => plugin.GetModelProviders().ToArray());
         var service = new GlobalConfigService(fixture.Store, fixture.Registry, Path.GetDirectoryName(fixture.ConfigPath)!, Epoch) { PluginProviderTypes = types };
-        GlobalConfigProvider Listed() => service.Providers(new(Epoch)).Providers.Single(static provider => provider.Key == "work");
+        fixture.Store.SaveGlobalDefaultProvider(key);
+        StringAssert.Contains(File.ReadAllText(fixture.ConfigPath), "codex-app-server");
+        GlobalConfigProvider Listed() => service.Providers(new(Epoch)).Providers.Single(provider => provider.Key == key);
         var before = Listed();
         Assert.AreEqual("codex-cli", before.Type);
         var fields = before.Plugin!.Values.ToDictionary(static field => field.Key);
@@ -249,7 +254,7 @@ api_key_secret = "VAULT_KEY"
         Assert.AreEqual("previous", fields["single_model_id"].Text);
         Assert.AreEqual("^prev", fields["models_include_regex"].Text);
 
-        var saved = service.SavePluginProvider(new(Epoch, service.Providers(new(Epoch)).Revision, "work", "work", before.Type, false,
+        var saved = service.SavePluginProvider(new(Epoch, service.Providers(new(Epoch)).Revision, key, key, before.Type, false,
             null, null, null, [new("single_model_id") { Text = "selected" }, new("models_include_regex") { Text = "^selected$" }], false));
         Assert.AreEqual("ok", saved.Status, saved.Message);
         var after = Listed();
@@ -257,8 +262,68 @@ api_key_secret = "VAULT_KEY"
         Assert.IsTrue(values["native_mode"].Flag);
         Assert.AreEqual("selected", values["single_model_id"].Text);
         Assert.AreEqual("^selected$", values["models_include_regex"].Text);
-        Assert.AreEqual("custom-codex", values["command"].Text);
+        Assert.AreEqual(command.Length == 0 ? "codex" : command, values["command"].Text);
         CollectionAssert.AreEqual(new[] { "internal" }, after.ModelsHide!.ToArray());
+        var migrated = fixture.Store.LoadGlobalExternalProviders().Single();
+        Assert.AreEqual(key, migrated.ProviderKey);
+        Assert.AreEqual("codex-cli", migrated.ProviderType);
+        Assert.IsFalse(File.ReadAllText(fixture.ConfigPath).Contains("codex-app-server", StringComparison.Ordinal));
+        Assert.IsTrue(fixture.Store.RemoveGlobalExternalProvider(key));
+        Assert.AreEqual(0, fixture.Store.LoadGlobalExternalProviders().Count);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    [DataRow("codex-app-server", "permission_mode", "\"plan\"")]
+    [DataRow("codex-app-server", "models_include_regex", "\"[\"")]
+    [DataRow("codex-app-server", "args", "[\"--flag\"]")]
+    [DataRow("codex-app-server", "api_key", "\"not-a-secret\"")]
+    [DataRow("codex-cli", "codex_home", "\"relative/profile\"")]
+    public async Task RawConfig_RejectsInvalidNativeSettingsBeforeWriting(string type, string key, string value)
+    {
+        const string original = "[providers.work]\ntype = \"codex\"";
+        await using var fixture = new Fixture(original);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, Path.GetDirectoryName(fixture.ConfigPath)!, Epoch) { PluginProviderTypes = types };
+        var content = $"[providers.codex]\ntype = \"{type}\"\n{key} = {value}\n";
+        if (type == "codex-cli") content += "native_mode = true\n";
+
+        var validation = service.Validate(new(content));
+        Assert.IsFalse(validation.Valid);
+        StringAssert.Contains(validation.Message, "providers.codex");
+        StringAssert.Contains(validation.Message, key);
+        var result = service.Save(new(Epoch, content, service.Read(new(Epoch)).Revision, true));
+        Assert.AreEqual("invalid", result.Status);
+        Assert.AreEqual(validation.Message, result.Message);
+        Assert.AreEqual(original, File.ReadAllText(fixture.ConfigPath));
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public async Task NativeCodexSignIn_InvalidProfileIsRejectedBeforeStartingCodex()
+    {
+        await using var fixture = new Fixture("""
+            [providers.codex]
+            type = "codex-app-server"
+            command = "missing-codex-test-command"
+            codex_home = "relative/profile"
+            """);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        var plugin = new CodeAlta.Plugin.CodexCli.CodexCliPlugin();
+        types.Attach(() => plugin.GetModelProviders().ToArray());
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, Path.GetDirectoryName(fixture.ConfigPath)!, Epoch) { PluginProviderTypes = types };
+
+        var details = await service.PluginProviderDetailsAsync(new(Epoch, "codex", true), CancellationToken.None);
+        Assert.AreEqual("read_failed", details.Status);
+        StringAssert.Contains(details.Detail, "codex_home");
+        var events = new List<GlobalConfigPluginSignInEvent>();
+        await foreach (var item in service.SignInAsync(new(Epoch, "codex", "chatgpt"), CancellationToken.None)) events.Add(item);
+        Assert.AreEqual("failed", events.Single().Kind);
+        StringAssert.Contains(events.Single().Message, "codex_home");
         await plugin.OnDeactivatingAsync();
     }
 

@@ -29,6 +29,8 @@ public sealed class CodexCliNativeModeTests
             display_name = "My Codex"
             command = "custom-codex"
             args = []
+            api_key = "  "
+            request = {}
             codex_home = '{{home}}'
             single_model_id = "selected"
             models_include_regex = "^selected$"
@@ -53,7 +55,9 @@ public sealed class CodexCliNativeModeTests
         Assert.IsFalse(disabled.IsEnabled);
         Assert.AreEqual("Codex App Server", disabled.DisplayName);
         Assert.IsTrue(disabled.GetBoolean("native_mode"));
+        Assert.AreEqual("codex", CodexCliSettings.Read(disabled).Command);
         Assert.IsFalse(byKey["managed"].Values.ContainsKey("native_mode"));
+        Assert.IsFalse(byKey["managed"].Values.ContainsKey("command"));
 
         var provider = byKey["work"];
         var settings = PluginModelProviderTypes.CreateSettings(provider, "work");
@@ -253,6 +257,13 @@ public sealed class CodexCliNativeModeTests
 
         Assert.AreEqual("codex-app-server-signed-out", probe.ErrorCategory, probe.StatusMessage);
         Assert.IsNotEmpty(probe.Models);
+        var usageProvider = ConfiguredProviderUsage.DescribePluginProvider(new("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["command"] = command, ["native_mode"] = true, ["codex_home"] = home,
+        }));
+        using var http = new HttpClient();
+        var usage = await ConfiguredProviderUsage.ReadAsync(usageProvider!, root.Path, http, default);
+        Assert.AreEqual(AgentSubscriptionUsageReading.ToolSignedOut, usage.Status);
         Assert.AreEqual(original, File.ReadAllText(config));
         await plugin.OnDeactivatingAsync();
     }

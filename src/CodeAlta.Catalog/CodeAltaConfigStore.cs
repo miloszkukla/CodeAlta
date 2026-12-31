@@ -650,11 +650,29 @@ public sealed partial class CodeAltaConfigStore
     /// <param name="isKnownProviderType">Says whether a type this version does not know is one a running plugin adds; null for none.</param>
     /// <returns>The validation result, including the first diagnostic location when available.</returns>
     public static CodeAltaConfigValidationResult ValidateGlobalConfigContent(string? content, string? sourcePath, Func<string, bool>? isKnownProviderType)
+        => ValidateGlobalConfigContent(content, sourcePath, isKnownProviderType, validateProvider: null);
+
+    /// <summary>Validates an editor draft, including the settings of the providers its host recognizes.</summary>
+    /// <param name="content">The unsaved TOML text.</param>
+    /// <param name="sourcePath">The path for diagnostics, if known.</param>
+    /// <param name="isKnownProviderType">Identifies the provider types the host supports through plugins.</param>
+    /// <param name="validateProvider">Returns the problem with a plugin provider, or null when valid.</param>
+    public static CodeAltaConfigValidationResult ValidateGlobalConfigContent(string? content, string? sourcePath,
+        Func<string, bool>? isKnownProviderType, Func<CodeAltaExternalProvider, string?>? validateProvider)
     {
         try
         {
             var document = ParseDocument(content ?? string.Empty, sourcePath);
             ValidateGlobalDocument(document);
+            if (validateProvider is not null && document.UnsupportedProviders.Count != 0)
+            {
+                foreach (var provider in ReadExternalProviders(content!, sourcePath, document))
+                {
+                    if (isKnownProviderType?.Invoke(provider.ProviderType) == true && validateProvider(provider) is { } problem)
+                        return new(false, $"providers.{provider.ProviderKey}: {problem}", null, null);
+                }
+            }
+
             var unknown = isKnownProviderType is null
                 ? document.UnsupportedProviders
                 : [.. document.UnsupportedProviders.Where(provider => !isKnownProviderType(provider.ProviderType))];
@@ -3728,6 +3746,9 @@ public sealed partial class CodeAltaConfigStore
     private static string? NormalizeProviderType(string providerKey, string? value)
     {
         var normalized = NormalizeText(value)?.ToLowerInvariant();
+        // A native provider may already own the key codex or copilot. Its explicit type, including
+        // the plugin type a save writes, takes precedence over the built-in inferred from the key.
+        if (normalized is LegacyCodexType or CodexCliType) return null;
         normalized = normalized switch
         {
             null => null,

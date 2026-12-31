@@ -23,7 +23,9 @@ internal sealed class CodexCliAccount(CodexCliPlugin plugin) : IPluginProviderAc
     private static readonly TimeSpan SignInTimeout = TimeSpan.FromMinutes(15);
 
     public Task<IReadOnlyList<PluginProviderSignInMethod>> GetSignInMethodsAsync(PluginProviderSettings settings, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<PluginProviderSignInMethod>>(
+    {
+        ValidateSettings(settings);
+        return Task.FromResult<IReadOnlyList<PluginProviderSignInMethod>>(
         [
             new PluginProviderSignInMethod(BrowserMethod, "Sign in with ChatGPT", "Opens the ChatGPT sign-in of Codex in the browser. It works for ChatGPT Business and Enterprise workspaces."),
             new PluginProviderSignInMethod(DeviceMethod, "Sign in with a device code", "Shows a code to enter on the ChatGPT sign-in page, for a computer whose browser cannot return to CodeAlta.")
@@ -31,6 +33,13 @@ internal sealed class CodexCliAccount(CodexCliPlugin plugin) : IPluginProviderAc
                 ShowsCode = true,
             },
         ]);
+    }
+
+    private static void ValidateSettings(PluginProviderSettings settings)
+    {
+        if (CodexCliSettings.Validate(settings) is { Count: > 0 } problems)
+            throw new InvalidOperationException(string.Join(" ", problems));
+    }
 
     public Task SignInAsync(PluginProviderSettings settings, string methodId, CancellationToken cancellationToken)
         => throw new InvalidOperationException("The sign-in of Codex shows an address to open: sign in from Settings > Providers in CodeAlta Desktop.");
@@ -44,6 +53,7 @@ internal sealed class CodexCliAccount(CodexCliPlugin plugin) : IPluginProviderAc
             throw new InvalidOperationException($"Codex has no sign-in '{methodId}'.");
         }
 
+        ValidateSettings(settings);
         var options = plugin.CreateOptions(settings, toolEndpoints: null, logger: plugin.Logger, catalog: null);
         await SignInAsync(options, methodId == DeviceMethod, onPrompt, plugin.Logger, cancellationToken).ConfigureAwait(false);
     }

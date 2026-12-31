@@ -113,6 +113,39 @@ public sealed class PluginModelProviderTypes
             ? null
             : Types.FirstOrDefault(type => string.Equals(type.ProviderType, providerType.Trim(), StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Checks that a running plugin has validated a configured provider before probing it outside its runtime.</summary>
+    /// <param name="provider">The provider section, including any legacy aliases resolved by the catalog.</param>
+    public bool HasValidatedSettings(CodeAltaExternalProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        return Find(provider.ProviderType) is { Validate: not null } type && Validate(type, CreateSettings(provider, null)).Count == 0;
+    }
+
+    /// <summary>Checks an unsaved configuration using the running providers' validators, without resolving secrets or starting a runtime.</summary>
+    /// <param name="content">The unsaved TOML text.</param>
+    /// <param name="sourcePath">The path for diagnostics, if known.</param>
+    public CodeAltaConfigValidationResult ValidateGlobalConfigContent(string? content, string? sourcePath)
+    {
+        var types = Types;
+        PluginModelProviderContribution? Contribution(string name)
+            => types.FirstOrDefault(type => string.Equals(type.ProviderType, name, StringComparison.OrdinalIgnoreCase));
+        return CodeAltaConfigStore.ValidateGlobalConfigContent(content, sourcePath, name => Contribution(name) is not null,
+            provider => Contribution(provider.ProviderType) is { } type && Validate(type, CreateSettings(provider, null)) is { Count: > 0 } problems
+                ? string.Join(" ", problems) : null);
+    }
+
+    private static IReadOnlyList<string> Validate(PluginModelProviderContribution contribution, PluginProviderSettings settings)
+    {
+        try
+        {
+            return contribution.Validate?.Invoke(settings) ?? [];
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return [ex.Message];
+        }
+    }
+
     /// <summary>Creates the settings of a provider of the configuration, as a plugin is given them.</summary>
     /// <param name="provider">The provider.</param>
     /// <param name="defaultProviderKey">The key of the default provider of the configuration, or <see langword="null"/>.</param>
@@ -197,16 +230,7 @@ public sealed class PluginModelProviderTypes
             return false;
         }
 
-        IReadOnlyList<string> problems;
-        try
-        {
-            problems = contribution.Validate?.Invoke(settings) ?? [];
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            problems = [ex.Message];
-        }
-
+        var problems = Validate(contribution, settings);
         if (problems.Count > 0)
         {
             Logger.Warn($"Skipped model provider key={settings.ProviderKey} type={settings.ProviderType}: {string.Join(" ", problems)}");

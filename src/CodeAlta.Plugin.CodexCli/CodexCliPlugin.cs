@@ -203,7 +203,7 @@ public sealed class CodexCliPlugin : PluginBase
         var home = codex.ResolveHome(UserDataDirectory, settings.ProviderKey);
         if (codex.Command is { } command)
         {
-            return Task.FromResult<PluginProviderDescription?>(CodexAppServerCommand.FromUserCommand(command) is { } found
+            return Task.FromResult<PluginProviderDescription?>(CodexAppServerCommand.FromUserCommand(command, codex.NativeMode) is { } found
                 ? new PluginProviderDescription(string.Join(' ', [found.FileName, .. found.Arguments]), $"Its home is {home}. CodeAlta is tested with Codex {CodexPinnedRelease.Version}.")
                 : new PluginProviderDescription(command, $"{command} was not found."));
         }

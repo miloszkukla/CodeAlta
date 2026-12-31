@@ -141,6 +141,21 @@ command = "cursor-agent"
         });
 
     [TestMethod]
+    [DataRow("codex")]
+    [DataRow("copilot")]
+    public void ExternalProvider_ProtectsTheBuiltInInferredFromItsKey(string key)
+    {
+        var original = $"[providers.{key}]\nenabled = false\n";
+        WithGlobalConfig(original, (store, options) =>
+        {
+            Assert.AreEqual(key, store.LoadGlobalProviderDefinitions(includeDisabled: true).Single().ProviderType);
+            Assert.ThrowsExactly<InvalidOperationException>(() => store.SaveGlobalExternalProvider(key, "codex-cli", new Dictionary<string, object?>()));
+            Assert.IsFalse(store.RemoveGlobalExternalProvider(key));
+            Assert.AreEqual(original, File.ReadAllText(options.ConfigPath));
+        });
+    }
+
+    [TestMethod]
     public void ProviderOfATypeThisVersionDoesNotKnow_IsSetAside_AndTheFileLoads()
         => WithGlobalConfig(NewerVersionConfig, static (store, options) =>
         {
