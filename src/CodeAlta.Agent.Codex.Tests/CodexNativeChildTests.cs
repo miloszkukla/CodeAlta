@@ -333,7 +333,8 @@ internal sealed class CodexNativeChildFixture : IAsyncDisposable
     private byte[] _image = [];
     private bool _rootFinished;
 
-    internal CodexNativeChildFixture() => Host = new() { PrepareAsync = PrepareAsync, AttachedAsync = AttachedAsync };
+    internal CodexNativeChildFixture(Func<AgentNativeSessionBinding, AgentRunId, CancellationToken, Task<AgentSessionCreateOptions>>? prepareTurn = null)
+        => Host = new() { PrepareAsync = PrepareAsync, PrepareTurnAsync = prepareTurn, AttachedAsync = AttachedAsync };
     internal string ChildPath(string thread) => System.IO.Path.Combine(Core.Path, thread);
     internal async Task StartAsync(Func<AgentSessionState, Task>? beforeState = null, TimeSpan? controlTimeout = null, Func<IReadOnlyList<AgentEvent>, Task>? beforeAppend = null, Func<IReadOnlyList<AgentEvent>, bool>? failAppend = null)
     {

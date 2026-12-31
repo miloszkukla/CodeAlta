@@ -92,6 +92,31 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task NativeTurn_InvokesAnMcpToolImmediatelyAfterActivatingIt()
+    {
+        using var project = TempDirectory.Create();
+        WriteTinyServerConfig(project.Path, "tiny", logPath: null);
+        await using var plugin = new McpPlugin(null, _home.Path);
+        var owner = Guid.NewGuid();
+        var policy = new AgentSessionToolPolicy(new AgentSessionCreateOptions
+        {
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
+            CreatePluginToolWrapperAsync = (session, _) => ValueTask.FromResult<AgentPluginToolWrapper>((id, tool) =>
+                session == "session" && id == owner ? tool with { PluginOwner = owner } : null),
+        }, project.Path, null);
+        var tools = await policy.CreateRunToolsAsync("session", AgentToolBridge.CreateDefinitionMap([]), native: true, default);
+        Assert.IsNull(tools.Find("mcp__tiny__echo"));
+
+        var result = await McpCommandAsync(plugin, project.Path, tools.ForPlugin(owner), null, "activate", "tiny/echo");
+
+        StringAssert.Contains(result, "\"toolsAvailable\":\"now\"");
+        var echo = tools.Find("mcp__tiny__echo");
+        Assert.IsNotNull(echo);
+        Assert.AreEqual(owner, echo.PluginOwner);
+        Assert.AreEqual("echo:now", await EchoAsync([echo], "session", "now"));
+    }
+
+    [TestMethod]
     public async Task ProgressiveDiscovery_IndexesTheWholeEligibleListingWithoutDemotingOrKeepingTools()
     {
         using var project = TempDirectory.Create();

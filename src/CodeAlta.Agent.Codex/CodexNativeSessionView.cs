@@ -98,28 +98,30 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
         var options = host.PrepareTurnAsync is { } prepare
             ? await prepare(binding, runId, execution.Token).ConfigureAwait(false)
             : await host.PrepareAsync(binding, execution.Token).ConfigureAwait(false);
-        var tools = new AgentRunTools(AgentToolBridge.CreateDefinitionMap(options.Tools ?? []));
         var workers = new List<Task>();
         Exception? workerFailure = null;
         Exception? failure = null;
-        engine.AttachRun(new(SessionId, runId, async (request, ct) =>
-        {
-            if (context.SecretMasker is { } masker)
-            {
-                var masked = (AgentPermissionRequest)masker.MaskEvents([request])[0];
-                request = masked with { SessionId = request.SessionId, ProviderId = request.ProviderId, RunId = request.RunId, InteractionId = request.InteractionId };
-            }
-            await AppendAsync([request], ct).ConfigureAwait(false);
-            return await options.OnPermissionRequest(request, ct).ConfigureAwait(false);
-        }, options.OnUserInputRequest is { } ask ? async (request, ct) =>
-        {
-            await AppendAsync([request], ct).ConfigureAwait(false);
-            return await ask(request, ct).ConfigureAwait(false);
-        } : null, ProviderInitiated: true) { RunTools = tools, ExecutionToken = execution.Token });
-        lock (_gate) _activeRun = (runId, turnId);
         var phase = AgentActivityPhase.Completed;
         try
         {
+            var policy = new AgentSessionToolPolicy(options, binding.WorkingDirectory, context.SecretMasker);
+            var available = policy.Prepare(options.Tools ?? []);
+            var tools = await policy.CreateRunToolsAsync(SessionId, AgentToolBridge.CreateDefinitionMap(available), native: true, execution.Token).ConfigureAwait(false);
+            engine.AttachRun(new(SessionId, runId, async (request, ct) =>
+            {
+                if (context.SecretMasker is { } masker)
+                {
+                    var masked = (AgentPermissionRequest)masker.MaskEvents([request])[0];
+                    request = masked with { SessionId = request.SessionId, ProviderId = request.ProviderId, RunId = request.RunId, InteractionId = request.InteractionId };
+                }
+                await AppendAsync([request], ct).ConfigureAwait(false);
+                return await options.OnPermissionRequest(request, ct).ConfigureAwait(false);
+            }, options.OnUserInputRequest is { } ask ? async (request, ct) =>
+            {
+                await AppendAsync([request], ct).ConfigureAwait(false);
+                return await ask(request, ct).ConfigureAwait(false);
+            } : null, ProviderInitiated: true) { RunTools = tools, ExecutionToken = execution.Token });
+            lock (_gate) _activeRun = (runId, turnId);
             await AppendAsync([new AgentActivityEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, AgentActivityKind.Turn, AgentActivityPhase.Started,
                 runId.Value, null, "Codex native child", null), new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, AgentSessionUpdateKind.Started, "Native child turn started.")], token).ConfigureAwait(false);
             while (true)
@@ -128,7 +130,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
                 AgentConversationMessage[] snapshot;
                 try { snapshot = _conversation.ToArray(); } finally { _journalGate.Release(); }
                 var request = RequestCheckpoint() with { RunId = runId, WorkingDirectory = binding.WorkingDirectory, ModelId = options.Model,
-                    Conversation = snapshot, Tools = options.Tools ?? [], State = _state };
+                    Conversation = snapshot, Tools = available, State = _state };
                 var response = await engine.ExecuteAsync(request, async (delta, ct) =>
                 {
                     var item = delta.IsDraft == false
@@ -154,7 +156,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
                     await AppendMessageAsync(assistant, events, token).ConfigureAwait(false);
                 }
                 foreach (var call in response.AssistantMessage.Parts.OfType<AgentMessagePart.ToolCall>())
-                    workers.Add(SuperviseToolAsync(call));
+                    workers.Add(SuperviseToolAsync(call, tools));
                 if (!response.RequiresProviderFollowUp) break;
             }
             await Task.WhenAll(workers).ConfigureAwait(false);
@@ -183,7 +185,7 @@ internal sealed class CodexNativeSessionView(AgentNativeSessionBinding binding, 
         }
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
 
-        async Task SuperviseToolAsync(AgentMessagePart.ToolCall call)
+        async Task SuperviseToolAsync(AgentMessagePart.ToolCall call, AgentRunTools tools)
         {
             try { await ProjectToolAsync(call, runId, tools, execution.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (execution.IsCancellationRequested && workerFailure is null) { }

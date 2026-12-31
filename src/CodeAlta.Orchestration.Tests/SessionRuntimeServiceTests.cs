@@ -3,10 +3,13 @@ using System.Text.Json;
 
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
+using CodeAlta.Plugins;
 
 namespace CodeAlta.Orchestration.Tests;
 
@@ -61,7 +64,27 @@ public sealed class SessionRuntimeServiceTests
         Assert.AreEqual("acceptEdits", saved?.PermissionMode);
         var run = new AgentRunId("codex:child-thread:turn");
         using var lifetime = new CancellationTokenSource(TestTime.Seconds(5));
+        runtime.SetDisabledToolPatterns(root.SessionId, ["mcp__private__*"]);
+        runtime.ToolPatternGate = (session, _) => ValueTask.FromResult<IReadOnlyList<string>?>(session.SessionId == binding.SessionId ? ["write_file"] : []);
+        string? grantsFor = null;
+        runtime.ToolPlugins = new PluginOrchestrationBridge(new PluginContributionAdapterService(new PluginContributionRegistry()), static () => [])
+        {
+            SandboxMcpServersOf = (id, _) =>
+            {
+                grantsFor = id;
+                return ValueTask.FromResult<IReadOnlyList<string>?>(null);
+            },
+        };
+        var interceptor = AgentToolInterceptor.ReadOnly(null);
+        runtime.ToolInterceptorOf = scope => scope.SessionId == binding.SessionId && scope.ParentSessionId == root.SessionId
+            && scope.WorkingDirectory == binding.WorkingDirectory ? interceptor : null;
         var turn = await host.PrepareTurnAsync!(binding, run, lifetime.Token);
+        Assert.AreSame(interceptor, turn.ToolInterceptor);
+        Assert.IsNotNull(turn.CreatePluginToolWrapperAsync);
+        await turn.CreatePluginToolWrapperAsync(binding.SessionId, lifetime.Token);
+        Assert.AreEqual(binding.SessionId, grantsFor);
+        Assert.IsTrue(AgentToolPatterns.IsDisabled("mcp__private__echo", turn.DisabledToolPatterns));
+        Assert.IsTrue(turn.DisabledBuiltInTools!.Contains("write_file"));
         var request = new AgentAdditionalPermissionRequest(provider, binding.SessionId, DateTimeOffset.UtcNow, run, "grant", [], [], true, null) { RequiresUserDecision = true };
         Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await turn.OnPermissionRequest!(request with { SessionId = root.SessionId }, default)).Kind);
         await host.TurnClosedAsync!(binding, run);

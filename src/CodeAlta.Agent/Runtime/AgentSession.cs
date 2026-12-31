@@ -938,20 +938,17 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             if (_options.BuiltInToolRouter is { } router
                 && await router.RefuseRunAsync(providerToolHost is not null, linkedCts.Token).ConfigureAwait(false) is { } refusal)
                 throw new InvalidOperationException(refusal);
-            var allTools = Intercepted(WithoutDisabledTools(AppendSendTools(BuildAvailableTools(permissionRequestHandler,
-                userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools)));
+            var toolPolicy = new AgentSessionToolPolicy(_options, _summary.ExecutionDirectory, SecretMasker);
+            var allTools = toolPolicy.Prepare(AppendSendTools(BuildAvailableTools(permissionRequestHandler,
+                userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools));
             var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
-            var wrap = _options.CreatePluginToolWrapperAsync is { } createWrapper
-                ? await createWrapper(SessionId, linkedCts.Token).ConfigureAwait(false) : null;
-            var runTools = new AgentRunTools(toolMap, wrap, IsDisabled, _turnExecutor is IAgentProviderNativeContext ? InterceptedTool : null)
-            {
-                Interactive = !options.IsNonHumanCaller && !options.IsRelayed && !options.IsProviderInitiated
-                    && options.SourceSessionId is null && options.Provenance is null && options.AskId is null,
-            };
+            var runTools = await toolPolicy.CreateRunToolsAsync(SessionId, toolMap, _turnExecutor is IAgentProviderNativeContext, linkedCts.Token).ConfigureAwait(false);
+            runTools.Interactive = !options.IsNonHumanCaller && !options.IsRelayed && !options.IsProviderInitiated
+                && options.SourceSessionId is null && options.Provenance is null && options.AskId is null;
             run.Tools = runTools;
             if (run.Relayed) runTools.Interactive = false;
-            var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools, linkedCts.Token) { Tools = toolMap, Intercept = InterceptedTool };
+            var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools, linkedCts.Token) { Tools = toolMap, Intercept = toolPolicy.Intercept };
             using var endToolRun = new ToolRunEnd(toolRun);
             providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
                 options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated,
@@ -972,7 +969,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 if (runTools.Take() is { Count: > 0 } addedTools)
                 {
                     // A tool registered again under a name of the run (a plugin that was built again) takes its place.
-                    var updates = Intercepted(WithoutDisabledTools(addedTools)).ToDictionary(static tool => AgentToolBridge.GetRegisteredToolName(tool.Spec.Name), StringComparer.Ordinal);
+                    var updates = toolPolicy.Prepare(addedTools).ToDictionary(static tool => AgentToolBridge.GetRegisteredToolName(tool.Spec.Name), StringComparer.Ordinal);
                     // Replace in place: moving a tool past another with the same truncated name changes both aliases.
                     var next = new List<AgentToolDefinition>(allTools.Count + updates.Count);
                     foreach (var (name, tool) in toolMap)
@@ -2971,46 +2968,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             ? [.. builtIns, .. _options.Tools]
             : builtIns;
     }
-
-    // Every tool the session runs goes through the tool hooks and secret masker of the session, before its handler
-    // returns to either the session or a harness MCP endpoint: the guards, permissions, sandbox and masking apply to
-    // every direct, matched, promoted and unmatched call.
-    private IReadOnlyList<AgentToolDefinition> Intercepted(IReadOnlyList<AgentToolDefinition> tools)
-        => _options.ToolInterceptor is null && SecretMasker is null ? tools : [.. tools.Select(InterceptedTool)];
-
-    private AgentToolDefinition InterceptedTool(AgentToolDefinition tool)
-    {
-        var intercepted = _options.ToolInterceptor is { } interceptor ? interceptor.Intercept(tool, _summary.ExecutionDirectory) : tool;
-        return SecretMasker is { } masker ? MaskToolHandler(intercepted, masker) : intercepted;
-    }
-
-    private static AgentToolDefinition MaskToolHandler(AgentToolDefinition tool, AgentSecretMasker masker)
-        => tool with
-        {
-            Handler = async (invocation, cancellationToken) =>
-            {
-                try
-                {
-                    var result = await tool.Handler(invocation, cancellationToken).ConfigureAwait(false);
-                    return masker.MaskResult(result);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    throw masker.MaskException(ex);
-                }
-            },
-        };
-
-    private bool IsDisabled(string name)
-        => _options.DisabledBuiltInTools?.Contains(name) == true || AgentToolPatterns.IsDisabled(name, _options.DisabledToolPatterns);
-
-    // Disabled tools are never offered, nor run when a model names them anyway.
-    private IReadOnlyList<AgentToolDefinition> WithoutDisabledTools(IReadOnlyList<AgentToolDefinition> tools)
-        => tools.Any(tool => IsDisabled(tool.Spec.Name)) ? [.. tools.Where(tool => !IsDisabled(tool.Spec.Name))] : tools;
 
     // Registration uses normalized/truncated names and suffixes duplicate session tools. Preserve that
     // legacy behavior, but never let an additional per-send tool silently acquire another alias.
