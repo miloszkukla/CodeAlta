@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Skills;
 
@@ -33,7 +34,7 @@ internal static class SkillBoundedTextReader
 
         try
         {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            await using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
             var buffer = new byte[maxBytes + 1];
             var read = 0;

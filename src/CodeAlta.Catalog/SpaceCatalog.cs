@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Core.Storage;
 using SharpYaml;
 
 namespace CodeAlta.Catalog;
@@ -132,8 +133,8 @@ public sealed class SpaceCatalog
     }
 
     private IEnumerable<string> SpaceFiles()
-        => Directory.Exists(_options.SpacesRoot)
-            ? Directory.EnumerateFiles(_options.SpacesRoot, "*.md", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal)
+        => ProfileDirectory.Exists(_options.SpacesRoot)
+            ? ProfileDirectory.EnumerateFiles(_options.SpacesRoot, "*.md", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal)
             : [];
 
     // The default space first, then the others by their place and their name.
@@ -319,7 +320,7 @@ public sealed class SpaceCatalog
             var space = (await LoadAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(value => string.Equals(value.Id, id, StringComparison.Ordinal));
             if (space?.SourcePath is null) return new(SpaceChangeStatus.NotFound, Message: $"No space has the id '{id}'.");
             cancellationToken.ThrowIfCancellationRequested();
-            File.Delete(space.SourcePath);
+            ProfileFile.Delete(space.SourcePath);
             // From here the space is gone whatever happens: a project file that still names it means nothing.
             foreach (var project in await _projects.LoadAsync(CancellationToken.None).ConfigureAwait(false))
             {
@@ -428,8 +429,8 @@ public sealed class SpaceCatalog
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (Directory.Exists(_options.SpacesRoot)) return false;
-            Directory.CreateDirectory(_options.SpacesRoot);
+            if (ProfileDirectory.Exists(_options.SpacesRoot)) return false;
+            ProfileDirectory.CreateDirectory(_options.SpacesRoot);
             SpaceDescriptor[] first =
             [
                 new() { Id = "work", Name = "Work", Icon = "briefcase", Color = "#2d72d2", Order = 1 },
@@ -539,7 +540,7 @@ public sealed class SpaceCatalog
         if (!SpaceDescriptor.IsValidId(id)) return null;
         try
         {
-            return Parse(id, path, await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+            return Parse(id, path, await ProfileFile.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
         }
         catch (Exception ex) when (IsUnreadable(ex))
         {
@@ -553,7 +554,7 @@ public sealed class SpaceCatalog
         if (!SpaceDescriptor.IsValidId(id)) return null;
         try
         {
-            return Parse(id, path, File.ReadAllText(path));
+            return Parse(id, path, ProfileFile.ReadAllText(path));
         }
         catch (Exception ex) when (IsUnreadable(ex))
         {
@@ -589,7 +590,7 @@ public sealed class SpaceCatalog
     {
         var text = _serializer.SerializeSpaceMarkdown(space);
         var path = PathOf(space.Id);
-        if (!File.Exists(path))
+        if (!ProfileFile.Exists(path))
         {
             if (!await _files.TryCreateAsync(path, text, cancellationToken).ConfigureAwait(false)) return false;
             space.SourcePath = path;

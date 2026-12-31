@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Scenes;
 
@@ -105,8 +106,8 @@ public sealed class SceneTrustStore
         {
             var directory = Path.GetDirectoryName(_path);
             if (directory is not null) LinkFreePath.Check(directory, _path);
-            if (!File.Exists(_path)) return state;
-            var bytes = File.ReadAllBytes(_path);
+            if (!ProfileFile.Exists(_path)) return state;
+            var bytes = ProfileFile.ReadAllBytes(_path);
             if (bytes.Length == 0 || bytes.Length > 256 * 1024) return state;
             using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 6 });
             var root = doc.RootElement;
@@ -126,7 +127,7 @@ public sealed class SceneTrustStore
     private void Mutate(Action<TrustState> edit)
     {
         var directory = Path.GetDirectoryName(_path)!;
-        Directory.CreateDirectory(directory);
+        ProfileDirectory.CreateDirectory(directory);
         LinkFreePath.Check(directory, _path);
 
         using var processLock = _locks.Acquire(_path);
@@ -155,6 +156,12 @@ public sealed class SceneTrustStore
         }
 
         stream.WriteByte((byte)'\n');
+        if (ProfileFile.IsRemote(_path))
+        {
+            ProfileFile.WriteAllBytes(_path, stream.ToArray());
+            return;
+        }
+
         var staging = Path.Combine(directory, $".scene-trust.{Guid.NewGuid():N}.tmp");
         try
         {

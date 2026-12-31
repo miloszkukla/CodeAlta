@@ -1,4 +1,5 @@
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using Tomlyn.Model;
 
 namespace CodeAlta.Catalog;
@@ -139,7 +140,7 @@ public sealed partial class CodeAltaConfigStore
         _ = ParseLoadedContent(path, text);
 
         RejectLinkedConfig(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         RejectLinkedConfig(path);
         // A text editor does not take the store's mutex. Check again after parsing and applying the batch.
         if (SharedTextFile.TryReadAllText(path, out var latestEncoding) != original || !encoding.Equals(latestEncoding))
@@ -185,7 +186,7 @@ public sealed partial class CodeAltaConfigStore
             current = Path.Combine(current, part);
             try
             {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                if ((ProfileFile.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
                     throw new UnauthorizedAccessException("Plugin sources require an unlinked configuration path.");
             }
             catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)

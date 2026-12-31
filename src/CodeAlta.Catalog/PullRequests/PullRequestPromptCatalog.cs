@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.PullRequests;
 
@@ -114,7 +115,7 @@ public sealed class PullRequestPromptCatalog
         var body = content.ReplaceLineEndings("\n").Trim();
         if (body.Length is 0 or > MaximumContent) throw new ArgumentException($"The instructions hold between 1 and {MaximumContent} characters.", nameof(content));
         var folder = projectPath is null ? GlobalFolder : ProjectFolder(projectPath);
-        Directory.CreateDirectory(folder);
+        ProfileDirectory.CreateDirectory(folder);
         var text = new StringBuilder("---\n");
         // A header is always written: without one, instructions that begin with a rule would be read as a header.
         text.Append("name: ").Append(Quote(OneLine(name) ?? key)).Append('\n');
@@ -133,8 +134,8 @@ public sealed class PullRequestPromptCatalog
     {
         if (NormalizeId(id) is not { } key) return false;
         var path = Path.Combine(projectPath is null ? GlobalFolder : ProjectFolder(projectPath), key + Extension);
-        if (!File.Exists(path)) return false;
-        File.Delete(path);
+        if (!ProfileFile.Exists(path)) return false;
+        ProfileFile.Delete(path);
         return true;
     }
 
@@ -152,8 +153,8 @@ public sealed class PullRequestPromptCatalog
         string[] files;
         try
         {
-            if (!Directory.Exists(folder)) return [];
-            files = Directory.GetFiles(folder, "*" + Extension, SearchOption.TopDirectoryOnly);
+            if (!ProfileDirectory.Exists(folder)) return [];
+            files = ProfileDirectory.GetFiles(folder, "*" + Extension, SearchOption.TopDirectoryOnly);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -166,10 +167,9 @@ public sealed class PullRequestPromptCatalog
             if (NormalizeId(Path.GetFileName(file)[..^Extension.Length]) is not { } id) continue;
             try
             {
-                var info = new FileInfo(file);
                 // A link could show any file of whoever opens the project.
-                if (info.LinkTarget is not null || info.Length > MaximumContent * 4) continue;
-                prompts.Add(Parse(id, File.ReadAllText(file), source, file));
+                if (new FileInfo(file).LinkTarget is not null || ProfileFile.Length(file) > MaximumContent * 4) continue;
+                prompts.Add(Parse(id, ProfileFile.ReadAllText(file), source, file));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

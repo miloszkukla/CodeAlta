@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog.Skills;
 
 /// <summary>What a folder of skills the user added is on the disk now.</summary>
@@ -201,8 +203,8 @@ public static class AddedSkillFolders
         if (full is null || Check(written, userProfileRoot, codeAltaRoot, projectRoot) != AddedSkillFolderProblem.None) return (AddedSkillFolderState.Invalid, full);
         try
         {
-            if (!Directory.Exists(full)) return (AddedSkillFolderState.Missing, full);
-            using var entries = Directory.EnumerateFileSystemEntries(full).GetEnumerator();
+            if (!ProfileDirectory.Exists(full)) return (AddedSkillFolderState.Missing, full);
+            using var entries = ProfileDirectory.EnumerateFileSystemEntries(full).GetEnumerator();
             _ = entries.MoveNext();
             return (AddedSkillFolderState.Ready, full);
         }

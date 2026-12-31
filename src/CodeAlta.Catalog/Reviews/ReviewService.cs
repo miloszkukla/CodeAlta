@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Reviews;
 
@@ -715,7 +716,7 @@ public sealed class ReviewService
         try
         {
             // A folder that is gone is in no checkout any more: the nearest one above it would be another one.
-            if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder) || GitWorktreeService.FindCheckoutRoot(folder) is not { } root)
+            if (!Path.IsPathFullyQualified(folder) || !ProfileDirectory.Exists(folder) || GitWorktreeService.FindCheckoutRoot(folder) is not { } root)
             {
                 return new(project, folder);
             }
@@ -737,16 +738,16 @@ public sealed class ReviewService
     public IReadOnlyList<(string Checkout, bool Missing)> ListCheckouts(string projectId)
     {
         var folder = ProjectFolder(projectId);
-        if (folder is null || !Directory.Exists(folder)) return [];
+        if (folder is null || !ProfileDirectory.Exists(folder)) return [];
         var checkouts = new List<(string, bool)>();
-        foreach (var path in Directory.EnumerateFiles(folder, "*.json"))
+        foreach (var path in ProfileDirectory.EnumerateFiles(folder, "*.json"))
         {
             try
             {
                 using var stream = OpenToRead(path);
                 if (JsonSerializer.Deserialize(stream, ReviewJsonContext.Default.ReviewFile)?.Checkout is { Length: > 0 } checkout)
                 {
-                    checkouts.Add((checkout, !Directory.Exists(checkout)));
+                    checkouts.Add((checkout, !ProfileDirectory.Exists(checkout)));
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
@@ -769,12 +770,12 @@ public sealed class ReviewService
     {
         ArgumentNullException.ThrowIfNull(project);
         var folder = ProjectFolder(project.Id);
-        if (folder is null || !Directory.Exists(folder)) return [];
+        if (folder is null || !ProfileDirectory.Exists(folder)) return [];
         var entries = new List<ReviewOverviewEntry>();
         string[] files;
         try
         {
-            files = Directory.GetFiles(folder, "*.json");
+            files = ProfileDirectory.GetFiles(folder, "*.json");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -792,7 +793,7 @@ public sealed class ReviewService
             }
 
             var checkout = data.Checkout is { } stored && !SameFolder(stored, project.ProjectPath) ? stored : null;
-            var missing = checkout is not null && !Directory.Exists(checkout);
+            var missing = checkout is not null && !ProfileDirectory.Exists(checkout);
             var keys = data.Threads.Select(static thread => (thread.Target, Path: thread.Target == ReviewTargets.File ? thread.Path : null))
                 .Concat(data.Requests.Select(static request => (request.Target, request.Path)))
                 .Concat(data.Rounds.Select(static round => (round.Target, round.Path)))
@@ -829,7 +830,7 @@ public sealed class ReviewService
         {
             try
             {
-                if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+                if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true);
                 foreach (var key in _cache.Keys.Where(key => key.StartsWith(folder, StringComparison.Ordinal)).ToArray()) _cache.Remove(key);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -855,8 +856,8 @@ public sealed class ReviewService
         {
             try
             {
-                if (!File.Exists(path)) return false;
-                File.Delete(path);
+                if (!ProfileFile.Exists(path)) return false;
+                ProfileFile.Delete(path);
                 _cache.Remove(path);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -907,7 +908,7 @@ public sealed class ReviewService
     {
         try
         {
-            return File.Exists(Path.Combine(folder, path));
+            return ProfileFile.Exists(Path.Combine(folder, path));
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -1015,24 +1016,14 @@ public sealed class ReviewService
             copy.ProjectId = scope.Project.Id;
             copy.Checkout = scope.Checkout is null ? scope.Project.ProjectPath : Path.GetFullPath(scope.Checkout);
             if (!change(copy)) return;
-            var staged = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                using (var stream = File.Create(staged))
-                {
-                    JsonSerializer.Serialize(stream, copy, ReviewJsonContext.Default.ReviewFile);
-                }
-
-                // A reader of the file (an indexer, the list of the checkouts) refuses a plain replace on Windows:
-                // the replacement goes through while it reads, or is tried again for a moment.
-                StagedFileReplacement.MoveOver(staged, path);
+                ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
+                SafeFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(copy, ReviewJsonContext.Default.ReviewFile));
                 _cache[path] = new(Stamp(path), copy, null);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                try { File.Delete(staged); }
-                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { /* Left for the next save of the folder. */ }
                 throw new ReviewException("writeFailed", "The review could not be saved: " + exception.Message);
             }
         }
@@ -1075,15 +1066,15 @@ public sealed class ReviewService
     }
 
     // A read shares the file with a save that replaces it meanwhile: it keeps the content it opened.
-    private static FileStream OpenToRead(string path)
-        => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    private static Stream OpenToRead(string path)
+        => ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static (long Length, long Ticks)? Stamp(string path)
     {
         try
         {
-            var info = new FileInfo(path);
-            return info.Exists ? (info.Length, info.LastWriteTimeUtc.Ticks) : null;
+            var info = ProfileFile.Stat(path);
+            return info is not null ? (info.Length, info.LastWriteTimeUtc.Ticks) : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

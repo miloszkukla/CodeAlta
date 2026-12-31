@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog;
 
 /// <summary>
@@ -28,8 +30,8 @@ public sealed class CachedSpaceAssignments
     /// <returns>The assignments; empty when the file does not exist.</returns>
     public SpaceAssignments Current()
     {
-        var file = new FileInfo(_store.ConfigPath);
-        var stamp = file.Exists ? (file.LastWriteTimeUtc, file.Length) : (DateTime.MinValue, -1L);
+        var file = ProfileFile.Stat(_store.ConfigPath);
+        var stamp = file is not null ? (file.LastWriteTimeUtc, file.Length) : (DateTime.MinValue, -1L);
         lock (_gate)
         {
             if (stamp == _stamp) return _current;

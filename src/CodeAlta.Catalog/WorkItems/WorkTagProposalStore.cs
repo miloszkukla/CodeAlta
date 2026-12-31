@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.WorkItems;
 
@@ -89,8 +90,8 @@ internal sealed class WorkTagProposalStore
 
         try
         {
-            _proposals = File.Exists(_path)
-                ? JsonSerializer.Deserialize(File.ReadAllText(_path), WorkTagProposalJsonContext.Default.ListWorkTagProposal) ?? []
+            _proposals = ProfileFile.Exists(_path)
+                ? JsonSerializer.Deserialize(ProfileFile.ReadAllText(_path), WorkTagProposalJsonContext.Default.ListWorkTagProposal) ?? []
                 : [];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
@@ -106,7 +107,7 @@ internal sealed class WorkTagProposalStore
         _proposals = proposals;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_path)!);
             SafeFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(proposals, WorkTagProposalJsonContext.Default.ListWorkTagProposal));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

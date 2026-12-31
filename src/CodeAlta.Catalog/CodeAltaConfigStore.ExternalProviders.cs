@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeAlta.Core.Storage;
 using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Serialization;
@@ -32,7 +33,7 @@ public sealed partial class CodeAltaConfigStore
     public IReadOnlyList<CodeAltaExternalProvider> LoadGlobalExternalProviders()
     {
         var document = LoadGlobal();
-        if (document.UnsupportedProviders.Count == 0 || (!ChangesGlobalContent && !File.Exists(_options.ConfigPath)))
+        if (document.UnsupportedProviders.Count == 0 || (!ChangesGlobalContent && !ProfileFile.Exists(_options.ConfigPath)))
         {
             return [];
         }

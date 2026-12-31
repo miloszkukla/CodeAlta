@@ -4,6 +4,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Agent.Runtime.Compaction;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Core.Storage;
 using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Serialization;
@@ -548,7 +549,7 @@ public sealed partial class CodeAltaConfigStore
             throw new InvalidDataException(validation.Message ?? "CodeAlta configuration is invalid.");
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(_options.ConfigPath)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(_options.ConfigPath)!);
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
         try
         {
@@ -1212,7 +1213,7 @@ public sealed partial class CodeAltaConfigStore
         var path = Path.Combine(projectRoot, ".alta", "config.toml");
         try
         {
-            return ConfigFileExists(path) && ParseDocument(File.ReadAllText(path), path).Sandbox is not null;
+            return ConfigFileExists(path) && ParseDocument(ProfileFile.ReadAllText(path), path).Sandbox is not null;
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {
@@ -1400,7 +1401,7 @@ public sealed partial class CodeAltaConfigStore
             throw new InvalidDataException($"Failed to parse CodeAlta config '{path}'.", ex);
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         SharedTextFile.WriteAllText(path, updated);
         return true;
     }
@@ -2829,7 +2830,7 @@ public sealed partial class CodeAltaConfigStore
     {
         try
         {
-            return (File.GetAttributes(path) & FileAttributes.Directory) == 0;
+            return (ProfileFile.GetAttributes(path) & FileAttributes.Directory) == 0;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or ArgumentException or NotSupportedException)
         {
@@ -2960,7 +2961,7 @@ public sealed partial class CodeAltaConfigStore
         var content = string.IsNullOrWhiteSpace(existing)
             ? TomlSerializer.Serialize(document)
             : MergeIntoExistingContent(existing, document, path);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         SharedTextFile.WriteAllText(path, content);
     }
 
@@ -3210,7 +3211,7 @@ public sealed partial class CodeAltaConfigStore
         // Validate the edited document before writing; this remains ordinary config-owner persistence,
         // not a multi-file transaction or external-writer compare-and-swap.
         _ = ParseDocument(updated, path);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         SharedTextFile.WriteAllText(path, updated);
     }
 

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Storage;
 using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Serialization;
@@ -75,7 +76,7 @@ public sealed partial class CodeAltaConfigStore
     private CodeAltaConfigDocument ReadSharedGlobalDocument()
     {
         var path = _options.ConfigPath;
-        return _config.IgnoreUserConfig || !File.Exists(path)
+        return _config.IgnoreUserConfig || !ProfileFile.Exists(path)
             ? _overlaysOnly.Value
             : _globalDocuments.Read(path, _parseGlobalFile);
     }

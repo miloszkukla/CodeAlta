@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog.WorkItems;
 
 /// <summary>What gives a task or a plan to the session that carries it out.</summary>
@@ -58,7 +60,7 @@ public static class WorkItemPrompts
         var folder = WorkItemFiles.NormalizePlansFolderOrDefault(plansFolder);
         var file = $"{folder}/{plan.Id}.md";
         var worktreeFile = Path.Combine(WorkItemFiles.PlansDirectory(workingDirectory, folder), plan.Id + ".md");
-        if (File.Exists(worktreeFile) && !WorkItemFiles.IsLinked(workingDirectory, worktreeFile))
+        if (ProfileFile.Exists(worktreeFile) && !WorkItemFiles.IsLinked(workingDirectory, worktreeFile))
         {
             return $"Execute the approved plan at `{file}`. Run `alta plan status {plan.Id} in-progress` first, keep the checkboxes of the plan up to date as you go, and run `alta plan status {plan.Id} done` when everything is implemented and verified.";
         }

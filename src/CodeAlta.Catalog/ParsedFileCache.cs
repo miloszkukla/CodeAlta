@@ -1,3 +1,5 @@
+using CodeAlta.Core.Storage;
+
 namespace CodeAlta.Catalog;
 
 /// <summary>
@@ -137,6 +139,13 @@ internal sealed class ParsedFileCache<T> where T : class
         var now = _time.GetUtcNow().UtcDateTime;
         try
         {
+            if (ProfileFile.IsRemote(path))
+            {
+                var metadata = ProfileFile.Stat(path);
+                if (metadata is null) return null;
+                return new Observation(new FileStamp(metadata.Length, metadata.LastWriteTimeUtc, 0, metadata.Version), true);
+            }
+
             var file = new FileInfo(path);
             if (!file.Exists) return null;
             var stamp = new FileStamp(file.Length, file.LastWriteTimeUtc, OperatingSystem.IsWindows() ? 0 : (int)file.UnixFileMode);
@@ -149,7 +158,7 @@ internal sealed class ParsedFileCache<T> where T : class
         }
     }
 
-    private readonly record struct FileStamp(long Length, DateTime LastWriteTimeUtc, int Mode);
+    private readonly record struct FileStamp(long Length, DateTime LastWriteTimeUtc, int Mode, string? Version = null);
 
     private readonly record struct Observation(FileStamp Stamp, bool Settled);
 

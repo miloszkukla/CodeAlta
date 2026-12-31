@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.Scenes;
 
@@ -129,13 +130,13 @@ public sealed class SceneCatalog
     /// <summary>Counts scene subdirectories containing a <c>scene.json</c> inside <paramref name="folder"/> without throwing on I/O errors.</summary>
     public static int CountScenesInFolder(string folder)
     {
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return 0;
+        if (string.IsNullOrWhiteSpace(folder) || !ProfileDirectory.Exists(folder)) return 0;
         try
         {
             var count = 0;
-            foreach (var dir in Directory.EnumerateDirectories(folder))
+            foreach (var dir in ProfileDirectory.EnumerateDirectories(folder))
             {
-                if (File.Exists(Path.Combine(dir, SceneDescriptor.FileName)))
+                if (ProfileFile.Exists(Path.Combine(dir, SceneDescriptor.FileName)))
                 {
                     count++;
                     if (count >= MaximumScenesPerScope) break;
@@ -303,7 +304,7 @@ public sealed class SceneCatalog
             return new SceneValidationResult(false, null, errors, warnings, null, assets);
         }
 
-        if (!Directory.Exists(folderPath))
+        if (!ProfileDirectory.Exists(folderPath))
         {
             errors.Add("Scene folder does not exist.");
             return new SceneValidationResult(false, null, errors, warnings, null, assets);
@@ -320,7 +321,7 @@ public sealed class SceneCatalog
             return new SceneValidationResult(false, null, errors, warnings, null, assets);
         }
 
-        if (!File.Exists(descriptorPath))
+        if (!ProfileFile.Exists(descriptorPath))
         {
             errors.Add($"Missing {SceneDescriptor.FileName}.");
             return new SceneValidationResult(false, null, errors, warnings, null, assets);
@@ -329,14 +330,13 @@ public sealed class SceneCatalog
         byte[] descriptorBytes;
         try
         {
-            var info = new FileInfo(descriptorPath);
-            if (info.Length > SceneDescriptor.MaximumDescriptorBytes)
+            if (ProfileFile.Length(descriptorPath) > SceneDescriptor.MaximumDescriptorBytes)
             {
                 errors.Add($"scene.json exceeds the {SceneDescriptor.MaximumDescriptorBytes / 1024} KiB limit.");
                 return new SceneValidationResult(false, null, errors, warnings, null, assets);
             }
 
-            descriptorBytes = File.ReadAllBytes(descriptorPath);
+            descriptorBytes = ProfileFile.ReadAllBytes(descriptorPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -415,7 +415,7 @@ public sealed class SceneCatalog
         LinkFreePath.Check(trustedParent, folder);
 
         using var scopeLock = _locks.Acquire(scopeRoot);
-        if (Directory.Exists(folder))
+        if (ProfileDirectory.Exists(folder))
             throw new InvalidOperationException($"A scene named '{normalizedId}' already exists in {SceneRef.ScopeName(scope)} scope.");
 
         long incomingBytes = descriptor.ToUtf8Bytes().Length;
@@ -426,7 +426,7 @@ public sealed class SceneCatalog
 
         EnforceScopeQuotas(scopeRoot, incomingBytes: incomingBytes);
 
-        Directory.CreateDirectory(folder);
+        ProfileDirectory.CreateDirectory(folder);
         try
         {
             if (cloneFrom is not null)
@@ -436,9 +436,9 @@ public sealed class SceneCatalog
                     cancellationToken.ThrowIfCancellationRequested();
                     var dst = Path.Combine(folder, asset.RelativePath.Replace('/', Path.DirectorySeparatorChar));
                     LinkFreePath.Check(folder, dst);
-                    Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-                    var bytes = await File.ReadAllBytesAsync(asset.FullPath, cancellationToken).ConfigureAwait(false);
-                    await File.WriteAllBytesAsync(dst, bytes, cancellationToken).ConfigureAwait(false);
+                    ProfileDirectory.CreateDirectory(Path.GetDirectoryName(dst)!);
+                    var bytes = await ProfileFile.ReadAllBytesAsync(asset.FullPath, cancellationToken).ConfigureAwait(false);
+                    await ProfileFile.WriteAllBytesAsync(dst, bytes, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -451,7 +451,7 @@ public sealed class SceneCatalog
         }
         catch
         {
-            try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); } catch { /* best-effort cleanup */ }
+            try { if (ProfileDirectory.Exists(folder)) ProfileDirectory.Delete(folder, recursive: true); } catch { /* best-effort cleanup */ }
             throw;
         }
     }
@@ -467,7 +467,7 @@ public sealed class SceneCatalog
         var scopeRoot = Path.GetDirectoryName(entry.FolderPath)!;
         using var scopeLock = _locks.Acquire(scopeRoot);
         var descriptorPath = Path.Combine(entry.FolderPath, SceneDescriptor.FileName);
-        var backup = File.Exists(descriptorPath) ? File.ReadAllBytes(descriptorPath) : null;
+        var backup = ProfileFile.Exists(descriptorPath) ? ProfileFile.ReadAllBytes(descriptorPath) : null;
         try
         {
             var nextBytes = updated.ToUtf8Bytes();
@@ -546,15 +546,15 @@ public sealed class SceneCatalog
 
         // Re-read the latest descriptor under the lock so concurrent edits/captures never clobber newer changes.
         var descriptorPath = Path.Combine(entry.FolderPath, SceneDescriptor.FileName);
-        var descriptorBackup = File.Exists(descriptorPath) ? await File.ReadAllBytesAsync(descriptorPath, cancellationToken).ConfigureAwait(false) : null;
+        var descriptorBackup = ProfileFile.Exists(descriptorPath) ? await ProfileFile.ReadAllBytesAsync(descriptorPath, cancellationToken).ConfigureAwait(false) : null;
         var baseDescriptor = entry.Descriptor;
         if (descriptorBackup is not null && SceneDescriptor.TryParse(descriptorBackup, out var latestDescriptor, out _) && latestDescriptor is not null)
         {
             baseDescriptor = latestDescriptor;
         }
 
-        var hadPreviousTarget = File.Exists(targetPath);
-        var targetBackup = hadPreviousTarget ? await File.ReadAllBytesAsync(targetPath, cancellationToken).ConfigureAwait(false) : null;
+        var hadPreviousTarget = ProfileFile.Exists(targetPath);
+        var targetBackup = hadPreviousTarget ? await ProfileFile.ReadAllBytesAsync(targetPath, cancellationToken).ConfigureAwait(false) : null;
         var byteDelta = Math.Max(0L, bytesToWrite.Length - (targetBackup?.Length ?? 0L));
         EnforceScopeQuotas(scopeRoot, byteDelta, countNewScene: false);
 
@@ -580,7 +580,7 @@ public sealed class SceneCatalog
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
             WriteBytesAtomic(targetPath, bytesToWrite);
             WriteDescriptorAtomic(entry.FolderPath, updatedDescriptor);
             var validation = ValidateFolder(entry.FolderPath, entry.TrustedScopeRoot);
@@ -595,7 +595,7 @@ public sealed class SceneCatalog
             {
                 if (descriptorBackup is not null) WriteBytesAtomic(descriptorPath, descriptorBackup);
                 if (hadPreviousTarget && targetBackup is not null) WriteBytesAtomic(targetPath, targetBackup);
-                else if (!hadPreviousTarget && File.Exists(targetPath)) File.Delete(targetPath);
+                else if (!hadPreviousTarget && ProfileFile.Exists(targetPath)) ProfileFile.Delete(targetPath);
             }
             catch
             {
@@ -614,7 +614,7 @@ public sealed class SceneCatalog
         LinkFreePath.Check(entry.TrustedScopeRoot, entry.FolderPath);
         var scopeRoot = Path.GetDirectoryName(entry.FolderPath)!;
         using var scopeLock = _locks.Acquire(scopeRoot);
-        if (Directory.Exists(entry.FolderPath)) Directory.Delete(entry.FolderPath, recursive: true);
+        if (ProfileDirectory.Exists(entry.FolderPath)) ProfileDirectory.Delete(entry.FolderPath, recursive: true);
     }
 
     /// <summary>Duplicates any readable scene (built-in, skill, or user) into an editable target scope.</summary>
@@ -652,14 +652,14 @@ public sealed class SceneCatalog
         LinkFreePath.Check(skillsRoot, sceneDir);
 
         using var pathLock = _locks.Acquire(skillDir);
-        Directory.CreateDirectory(sceneDir);
+        ProfileDirectory.CreateDirectory(sceneDir);
         foreach (var asset in source.Assets.Values)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var dst = Path.Combine(sceneDir, asset.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             LinkFreePath.Check(sceneDir, dst);
-            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-            var bytes = await File.ReadAllBytesAsync(asset.FullPath, cancellationToken).ConfigureAwait(false);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            var bytes = await ProfileFile.ReadAllBytesAsync(asset.FullPath, cancellationToken).ConfigureAwait(false);
             WriteBytesAtomic(dst, bytes);
         }
 
@@ -667,7 +667,7 @@ public sealed class SceneCatalog
 
         var skillMdPath = Path.Combine(skillDir, "SKILL.md");
         var createdDoc = false;
-        if (!File.Exists(skillMdPath))
+        if (!ProfileFile.Exists(skillMdPath))
         {
             LinkFreePath.Check(skillDir, skillMdPath);
             var safeDescription = $"Session scene pack containing {source.Descriptor.Name}.".Replace("'", "''", StringComparison.Ordinal);
@@ -703,18 +703,18 @@ public sealed class SceneCatalog
         var preserved = new List<string>();
         if (!SpaceDescriptor.IsValidId(spaceId) || string.IsNullOrWhiteSpace(_options.GlobalRoot)) return preserved;
         var spaceScenesDir = _options.SpaceScenesRoot(spaceId);
-        if (!Directory.Exists(spaceScenesDir)) return preserved;
+        if (!ProfileDirectory.Exists(spaceScenesDir)) return preserved;
         LinkFreePath.Check(_options.SpacesRoot, spaceScenesDir);
 
         if (deleteScenes)
         {
-            Directory.Delete(spaceScenesDir, recursive: true);
+            ProfileDirectory.Delete(spaceScenesDir, recursive: true);
             TryRemoveEmptyDirectory(Path.GetDirectoryName(spaceScenesDir)!);
             return preserved;
         }
 
-        Directory.CreateDirectory(_options.ScenesRoot);
-        foreach (var child in Directory.EnumerateDirectories(spaceScenesDir))
+        ProfileDirectory.CreateDirectory(_options.ScenesRoot);
+        foreach (var child in ProfileDirectory.EnumerateDirectories(spaceScenesDir))
         {
             var id = Path.GetFileName(child);
             if (!SceneRef.IsValidId(id)) continue;
@@ -723,7 +723,7 @@ public sealed class SceneCatalog
             if (!SceneRef.IsValidId(baseTarget)) baseTarget = id;
 
             var candidate = baseTarget;
-            for (var n = 2; Directory.Exists(Path.Combine(_options.ScenesRoot, candidate)) && n <= 99; n++)
+            for (var n = 2; ProfileDirectory.Exists(Path.Combine(_options.ScenesRoot, candidate)) && n <= 99; n++)
             {
                 var suffix = $"-{n}";
                 var prefix = baseTarget.Length + suffix.Length <= SceneRef.MaximumIdLength
@@ -733,9 +733,9 @@ public sealed class SceneCatalog
             }
 
             var destination = Path.Combine(_options.ScenesRoot, candidate);
-            if (Directory.Exists(destination)) continue;
+            if (ProfileDirectory.Exists(destination)) continue;
             LinkFreePath.Check(_options.GlobalRoot, destination);
-            Directory.Move(child, destination);
+            ProfileDirectory.Move(child, destination);
             preserved.Add(SceneRef.Global(candidate).Canonical);
         }
 
@@ -749,11 +749,11 @@ public sealed class SceneCatalog
     {
         if (!SpaceDescriptor.IsValidId(spaceId) || string.IsNullOrWhiteSpace(_options.GlobalRoot)) return 0;
         var dir = _options.SpaceScenesRoot(spaceId);
-        if (!Directory.Exists(dir)) return 0;
+        if (!ProfileDirectory.Exists(dir)) return 0;
         try
         {
             LinkFreePath.Check(_options.SpacesRoot, dir);
-            return Directory.EnumerateDirectories(dir).Count(static d => SceneRef.IsValidId(Path.GetFileName(d)));
+            return ProfileDirectory.EnumerateDirectories(dir).Count(static d => SceneRef.IsValidId(Path.GetFileName(d)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -792,7 +792,7 @@ public sealed class SceneCatalog
             if (!skill.IsValid || !skill.IsEnabled || skill.IsShadowed || skill.IsOutsideSpace) continue;
             if (string.IsNullOrWhiteSpace(skill.SkillRootPath)) continue;
             var skillScenesDir = Path.Combine(skill.SkillRootPath, SkillScenesSubfolder);
-            if (!Directory.Exists(skillScenesDir)) continue;
+            if (!ProfileDirectory.Exists(skillScenesDir)) continue;
             if (!SceneRef.IsValidOwner(skill.Name)) continue;
 
             var before = scenes.Count;
@@ -834,7 +834,7 @@ public sealed class SceneCatalog
         HashSet<string>? deduplicateIds = null,
         int maxCount = MaximumScenesPerScope)
     {
-        if (!Directory.Exists(scenesRoot)) return;
+        if (!ProfileDirectory.Exists(scenesRoot)) return;
         try
         {
             LinkFreePath.Check(trustedParent, scenesRoot);
@@ -848,7 +848,7 @@ public sealed class SceneCatalog
         string[] dirs;
         try
         {
-            dirs = Directory.EnumerateDirectories(scenesRoot)
+            dirs = ProfileDirectory.EnumerateDirectories(scenesRoot)
                 .OrderBy(static p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
@@ -964,7 +964,7 @@ public sealed class SceneCatalog
             return false;
         }
 
-        if (!File.Exists(fullPath))
+        if (!ProfileFile.Exists(fullPath))
         {
             errors.Add($"Missing {role.ToString().ToLowerInvariant()} asset '{relativePath}'.");
             return false;
@@ -974,14 +974,13 @@ public sealed class SceneCatalog
         byte[] bytes;
         try
         {
-            var info = new FileInfo(fullPath);
-            if (info.Length > maxBytes)
+            if (ProfileFile.Length(fullPath) > maxBytes)
             {
                 errors.Add($"{role} asset '{relativePath}' exceeds {maxBytes / 1024} KiB limit.");
                 return false;
             }
 
-            bytes = File.ReadAllBytes(fullPath);
+            bytes = ProfileFile.ReadAllBytes(fullPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1071,17 +1070,17 @@ public sealed class SceneCatalog
 
     private static void EnforceScopeQuotas(string scopeRoot, long incomingBytes, bool countNewScene = true)
     {
-        if (!Directory.Exists(scopeRoot)) return;
-        var dirs = Directory.EnumerateDirectories(scopeRoot).Count(static d => !Path.GetFileName(d).StartsWith('.'));
+        if (!ProfileDirectory.Exists(scopeRoot)) return;
+        var dirs = ProfileDirectory.EnumerateDirectories(scopeRoot).Count(static d => !Path.GetFileName(d).StartsWith('.'));
         if (countNewScene && dirs >= MaximumScenesPerScope)
             throw new InvalidOperationException($"This scope already contains the maximum of {MaximumScenesPerScope} scenes.");
 
         long total = incomingBytes;
-        foreach (var file in Directory.EnumerateFiles(scopeRoot, "*", SearchOption.AllDirectories))
+        foreach (var file in ProfileDirectory.EnumerateFiles(scopeRoot, "*", SearchOption.AllDirectories))
         {
             try
             {
-                total += new FileInfo(file).Length;
+                total += ProfileFile.Length(file);
                 if (total > MaximumScopeBytes)
                     throw new InvalidOperationException($"Scene storage for this scope would exceed the {MaximumScopeBytes / (1024 * 1024)} MiB limit.");
             }
@@ -1096,6 +1095,12 @@ public sealed class SceneCatalog
 
     private static void WriteBytesAtomic(string targetPath, byte[] bytes)
     {
+        if (ProfileFile.IsRemote(targetPath))
+        {
+            ProfileFile.WriteAllBytes(targetPath, bytes);
+            return;
+        }
+
         var dir = Path.GetDirectoryName(targetPath)!;
         var name = Path.GetFileName(targetPath);
         var staging = Path.Combine(dir, $".{name}.{Guid.NewGuid():N}.tmp");
@@ -1126,8 +1131,8 @@ public sealed class SceneCatalog
     {
         try
         {
-            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
-                Directory.Delete(dir, recursive: false);
+            if (ProfileDirectory.Exists(dir) && !ProfileDirectory.EnumerateFileSystemEntries(dir).Any())
+                ProfileDirectory.Delete(dir, recursive: false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

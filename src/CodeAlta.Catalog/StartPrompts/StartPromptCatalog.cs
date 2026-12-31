@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Catalog.StartPrompts;
 
@@ -138,19 +139,9 @@ public sealed class StartPromptCatalog
         if (body.Length is 0 or > MaximumContent) throw new ArgumentException($"The text holds between 1 and {MaximumContent} characters.", nameof(content));
         var (root, path) = Locate(projectPath, key);
         CheckNotLinked(root, path);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
         CheckNotLinked(root, path);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, body + "\n", new UTF8Encoding(false));
-            StagedFileReplacement.MoveOver(temporary, path);
-        }
-        finally
-        {
-            // A write that failed leaves no staged file beside the prompt.
-            try { File.Delete(temporary); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
-        }
+        SafeFile.WriteAllText(path, body + "\n");
 
         return new(key, projectPath is null ? StartPromptSource.Global : StartPromptSource.Project, path, body);
     }
@@ -165,9 +156,9 @@ public sealed class StartPromptCatalog
     {
         if (NormalizeId(id) is not { } key) return false;
         var (root, path) = Locate(projectPath, key);
-        if (!File.Exists(path)) return false;
+        if (!ProfileFile.Exists(path)) return false;
         CheckNotLinked(root, path);
-        File.Delete(path);
+        ProfileFile.Delete(path);
         return true;
     }
 
@@ -225,8 +216,8 @@ public sealed class StartPromptCatalog
         var (root, path) = Locate(projectPath, id);
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaximumContent * 4) return null;
+            var info = ProfileFile.Stat(path);
+            if (info is null || info.Length > MaximumContent * 4) return null;
             CheckNotLinked(root, path);
             // A save may replace the file while it is read: the read shares it with writers and deletes.
             var content = SharedTextFile.ReadAllText(path).ReplaceLineEndings("\n").Trim();

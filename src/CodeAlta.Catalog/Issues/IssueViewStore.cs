@@ -1,3 +1,4 @@
+using CodeAlta.Core.Storage;
 using Tomlyn;
 using Tomlyn.Model;
 
@@ -665,8 +666,8 @@ public sealed class IssueViewStore
             throw new InvalidDataException($"'{path}' would not be valid TOML.", exception);
         }
 
-        Directory.CreateDirectory(folder);
-        if (source == IssueViewSource.Personal)
+        ProfileDirectory.CreateDirectory(folder);
+        if (source == IssueViewSource.Personal && !ProfileFile.IsRemote(path))
         {
             var ignore = System.IO.Path.Combine(folder, ".gitignore");
             if (!File.Exists(ignore)) File.WriteAllText(ignore, "*\n");

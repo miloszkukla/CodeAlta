@@ -5,6 +5,7 @@ using System.IO.Enumeration;
 using System.Text;
 using System.Text.Unicode;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Storage;
 using SharpYaml;
 using XenoAtom.Glob.Git;
 using XenoAtom.Glob.IO;
@@ -13,7 +14,7 @@ using XenoAtom.Glob.Ignore;
 namespace CodeAlta.Catalog.Skills;
 
 /// <summary>
-/// Discovers and reads skills stored on disk.
+/// Discovers and reads skills from profile and project directories.
 /// </summary>
 public sealed class SkillCatalog
 {
@@ -245,7 +246,7 @@ public sealed class SkillCatalog
         var descriptor = await ResolveDescriptorAsync(query, skillName, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Skill '{skillName}' was not found.");
         var resolvedPath = ResolveResourcePath(descriptor.SkillRootPath, relativePath);
-        if (!PrivatePaths(query).Allows(resolvedPath) || !File.Exists(resolvedPath))
+        if (!PrivatePaths(query).Allows(resolvedPath) || !ProfileFile.Exists(resolvedPath))
         {
             throw new FileNotFoundException("Skill resource was not found.", resolvedPath);
         }
@@ -255,7 +256,7 @@ public sealed class SkillCatalog
             Descriptor = descriptor,
             RelativePath = NormalizeRelativePath(relativePath),
             FullPath = resolvedPath,
-            Content = await File.ReadAllBytesAsync(resolvedPath, cancellationToken).ConfigureAwait(false),
+            Content = await ProfileFile.ReadAllBytesAsync(resolvedPath, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -375,7 +376,7 @@ public sealed class SkillCatalog
         PrivatePluginPaths paths,
         CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(root.RootPath))
+        if (!ProfileDirectory.Exists(root.RootPath))
         {
             _parsedSkillFiles.TryRemove(root, out _);
             return [];
@@ -440,6 +441,15 @@ public sealed class SkillCatalog
     private IReadOnlyList<string> DiscoverSkillFilesOnce(SkillRootRegistration root, IgnoreRuleSet? extraExclusions, PrivatePluginPaths paths, CancellationToken cancellationToken)
     {
         var normalizedRoot = Path.GetFullPath(root.RootPath);
+        if (ProfileFile.IsRemote(normalizedRoot))
+        {
+            var discovered = EnumerateProfileFiles(normalizedRoot, extraExclusions, paths, cancellationToken)
+                .Where(path => string.Equals(Path.GetFileName(path), "SKILL.md", StringComparison.OrdinalIgnoreCase)
+                    && !IsIgnoredClaudeInternalSkill(root, path))
+                .ToList();
+            return SelectOutermost(discovered);
+        }
+
         var walkKey = (normalizedRoot, root.SourceKind);
         var repository = RepositoryDiscovery.TryDiscover(normalizedRoot, out var repositoryContext) ? repositoryContext : null;
         var repositoryKey = RepositoryKey.Of(repository);
@@ -508,6 +518,11 @@ public sealed class SkillCatalog
             discovered.Add(fullPath);
         }
 
+        return SelectOutermost(discovered);
+    }
+
+    private static IReadOnlyList<string> SelectOutermost(List<string> discovered)
+    {
         discovered.Sort(static (left, right) =>
         {
             var depthComparison = GetPathDepth(left).CompareTo(GetPathDepth(right));
@@ -532,6 +547,49 @@ public sealed class SkillCatalog
         }
 
         return selected;
+    }
+
+    // Profile documents have logical names and versions, with no physical directory timestamps to walk or cache.
+    private static IEnumerable<string> EnumerateProfileFiles(
+        string root, IgnoreRuleSet? extraExclusions, PrivatePluginPaths paths, CancellationToken cancellationToken)
+    {
+        var rules = new List<IgnoreRuleSet> { FixedExclusionRules };
+        if (extraExclusions is not null) rules.Add(extraExclusions);
+        var exclusions = new IgnoreMatcher(rules);
+        var candidates = new List<(string FullPath, string RelativePath)>();
+        foreach (var file in ProfileDirectory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!paths.Allows(file)) continue;
+            var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (relative.StartsWith(".skill-staging-", StringComparison.Ordinal) || Ignored(exclusions, relative)) continue;
+            candidates.Add((file, relative));
+        }
+
+        foreach (var file in candidates.Where(static item => Path.GetFileName(item.FullPath) == ".gitignore")
+                     .OrderBy(static item => GetPathDepth(item.RelativePath)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var folder = Path.GetDirectoryName(file.RelativePath)?.Replace('\\', '/') ?? string.Empty;
+            rules.Add(IgnoreRuleSet.ParseGitIgnore(ProfileFile.ReadAllText(file.FullPath), baseDirectory: folder, sourcePath: file.FullPath));
+        }
+
+        var matcher = new IgnoreMatcher(rules);
+        foreach (var file in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Ignored(matcher, file.RelativePath)) yield return file.FullPath;
+        }
+
+        static bool Ignored(IgnoreMatcher matcher, string relative)
+        {
+            for (var index = relative.IndexOf('/'); index >= 0; index = relative.IndexOf('/', index + 1))
+            {
+                if (matcher.Evaluate(relative.AsSpan(0, index), true).IsIgnored) return true;
+            }
+
+            return matcher.Evaluate(relative, false).IsIgnored;
+        }
     }
 
     private FileTreeWalkOptions CreateWalkOptions(string rootPath, PrivatePluginPaths paths, CancellationToken cancellationToken)
@@ -597,7 +655,7 @@ public sealed class SkillCatalog
             }
 
             var baseDirectory = Path.GetDirectoryName(entry.RelativePath)?.Replace('\\', '/') ?? string.Empty;
-            ruleSets.Add(IgnoreRuleSet.ParseGitIgnore(File.ReadAllText(entry.FullPath), baseDirectory: baseDirectory, sourcePath: entry.FullPath));
+            ruleSets.Add(IgnoreRuleSet.ParseGitIgnore(ProfileFile.ReadAllText(entry.FullPath), baseDirectory: baseDirectory, sourcePath: entry.FullPath));
         }
 
         return ruleSets;
@@ -615,7 +673,7 @@ public sealed class SkillCatalog
         Interlocked.Increment(ref _skillFileReadCount);
         try
         {
-            rawContent = await File.ReadAllTextAsync(skillFilePath, cancellationToken).ConfigureAwait(false);
+            rawContent = await ProfileFile.ReadAllTextAsync(skillFilePath, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1167,7 +1225,7 @@ public sealed class SkillCatalog
         SkillDescriptor descriptor,
         CancellationToken cancellationToken)
     {
-        var rawContent = await File.ReadAllTextAsync(descriptor.SkillFilePath, cancellationToken).ConfigureAwait(false);
+        var rawContent = await ProfileFile.ReadAllTextAsync(descriptor.SkillFilePath, cancellationToken).ConfigureAwait(false);
         var rawFrontmatter = string.Empty;
         var body = rawContent;
         _ = TrySplitFrontmatter(rawContent, out rawFrontmatter, out body);
@@ -1210,12 +1268,22 @@ public sealed class SkillCatalog
         int maxCount,
         CancellationToken cancellationToken)
     {
-        if (!paths.Allows(skillRootPath) || !Directory.Exists(skillRootPath))
+        if (!paths.Allows(skillRootPath) || !ProfileDirectory.Exists(skillRootPath))
         {
             return [];
         }
 
         var normalizedRoot = Path.GetFullPath(skillRootPath);
+        if (ProfileFile.IsRemote(normalizedRoot))
+        {
+            return EnumerateProfileFiles(normalizedRoot, null, paths, cancellationToken)
+                .Where(static path => !string.Equals(Path.GetFileName(path), "SKILL.md", StringComparison.OrdinalIgnoreCase))
+                .Select(path => Path.GetRelativePath(normalizedRoot, path).Replace('\\', '/'))
+                .OrderBy(static path => path, StringComparer.OrdinalIgnoreCase)
+                .Take(maxCount)
+                .ToArray();
+        }
+
         var walkOptions = CreateWalkOptions(normalizedRoot, paths, cancellationToken);
         var files = new List<string>();
         foreach (var entry in _walker.Enumerate(normalizedRoot, walkOptions))
@@ -1672,6 +1740,12 @@ public sealed class SkillCatalog
         public static PathStamp Read(string path, bool isDirectory)
         {
             var kind = isDirectory ? PathStampKind.Directory : PathStampKind.File;
+            if (!isDirectory && ProfileFile.IsRemote(path))
+            {
+                var file = ProfileFile.Stat(path);
+                return new PathStamp(path, kind, file?.Version, file?.Length ?? -1, file?.LastWriteTimeUtc ?? DateTime.MinValue);
+            }
+
             FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
             if (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0)
             {
