@@ -1,12 +1,61 @@
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Tests;
 
 [TestClass]
 public sealed class FileSystemAgentSessionStoreTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DeleteSessionAsync_PreservesAConcurrentDocumentAppend(bool scoped)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var layout = new AgentRuntimePathLayout(root);
+        var session = CreateSession("shared", createdAt: "2026-04-05T10:00:00+00:00", updatedAt: "2026-04-05T11:00:00+00:00");
+        var path = layout.GetSessionFilePath(session.SessionId, session.CreatedAt);
+        var append = new AgentContentCompletedEvent(session.ProviderId, session.SessionId, session.UpdatedAt.AddMinutes(1),
+            null, AgentContentKind.Assistant, "turn", null, "Another client's answer").ToJson() + Environment.NewLine;
+        using var registration = ProfileDocuments.Register(root, new AppendBeforeDelete(path, append));
+        var store = new FileSystemAgentSessionStore(layout);
+        await store.UpsertSessionAsync(session).ConfigureAwait(false);
+        var original = ProfileFile.ReadAllText(path);
+
+        Task<bool> DeleteAsync() => scoped
+            ? store.DeleteSessionAsync(session.ProtocolFamily, session.ProviderKey, session.SessionId)
+            : store.DeleteSessionAsync(session.SessionId);
+
+        Assert.IsFalse(await DeleteAsync().ConfigureAwait(false));
+        Assert.AreEqual(original + append, ProfileFile.ReadAllText(path));
+        Assert.IsTrue(await DeleteAsync().ConfigureAwait(false));
+        Assert.IsFalse(ProfileFile.Exists(path));
+    }
+
+    // Commit another writer's append after the caller inspected the journal and immediately before
+    // the provider checks the delete's version. No timers or thread scheduling are involved.
+    private sealed class AppendBeforeDelete(string path, string append) : IProfileDocuments
+    {
+        private readonly CodeAlta.Testing.InMemoryProfileDocuments _documents = new();
+        private bool _appended;
+
+        public ProfileDocument? Get(string name) => _documents.Get(name);
+
+        public IReadOnlyList<ProfileDocument> List(string prefix) => _documents.List(prefix);
+
+        public IReadOnlyList<string?> Commit(IReadOnlyList<ProfileChange> changes)
+        {
+            if (!_appended && changes.Any(change => change.Path == path && change.Content is null))
+            {
+                _appended = true;
+                ProfileFile.AppendAllText(path, append);
+            }
+            return _documents.Commit(changes);
+        }
+    }
+
     [TestMethod]
     public async Task DeleteSessionAsync_DoesNotFollowAShardDirectoryOutsideTheSessionsRoot()
     {
