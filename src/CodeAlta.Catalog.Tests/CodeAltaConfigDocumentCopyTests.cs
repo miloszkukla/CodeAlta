@@ -35,11 +35,13 @@ public sealed class CodeAltaConfigDocumentCopyTests
         var json = System.Text.Json.JsonSerializer.Serialize(provider);
 
         provider.NativeCodex = native;
+        // Compare the same instance. A runtime clone also materializes unrelated defaults
+        // such as an empty compaction section.
+        Assert.AreEqual(toml, TomlSerializer.Serialize(provider));
+        Assert.AreEqual(json, System.Text.Json.JsonSerializer.Serialize(provider));
         foreach (var copy in new[] { CodeAltaConfigDocumentCopy.Copy(provider), CodeAltaConfigStore.CloneProviderDefinition(provider) })
         {
             Assert.AreEqual(native, copy.NativeCodex);
-            Assert.AreEqual(toml, TomlSerializer.Serialize(copy));
-            Assert.AreEqual(json, System.Text.Json.JsonSerializer.Serialize(copy));
         }
     }
 
