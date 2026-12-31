@@ -39,6 +39,7 @@ let rootWorking = false;
 // Another session, outside the tree, works in the same worktree: one the window lists, or one only the host knows of.
 let shared = false;
 let hostShares = false;
+let finishWorktreeCheck: (() => void) | undefined;
 // What the next deletion answers: an error code, or nothing for a deletion that is made.
 let answer: string | null = null;
 
@@ -55,7 +56,8 @@ function Fixture() {
       checkWorktrees={async (worktrees, deleted) => {
         state.checked.push([...deleted]);
         if (!hostShares) return worktrees;
-        await new Promise(resolve => setTimeout(resolve, 150));
+        // The test observes the pending state before letting the host reply.
+        await new Promise<void>(resolve => { finishWorktreeCheck = resolve; });
         return worktrees.map(item => ({ ...item, shared: true }));
       }}
       onOpen={value => { state.opened.push(value.id); setShown(null); }}
@@ -79,6 +81,7 @@ dismissDialogsOnOutsidePress(document);
 Object.assign(window, { childrenFixture: { state,
   show(deleting: boolean, atWork = false, sharedWorktree = false, sharedByHost = false, rootAtWork = false) { working = atWork; rootWorking = rootAtWork; shared = sharedWorktree; hostShares = sharedByHost; flushSync(() => show!({ deleting, revision: ++revision })); },
   finish() { working = false; rootWorking = false; flushSync(() => show!({ deleting: false, revision })); },
+  finishWorktreeCheck() { finishWorktreeCheck!(); finishWorktreeCheck = undefined; },
   /** What the next deletion answers. */
   answer(code: string | null) { answer = code; },
 } });
