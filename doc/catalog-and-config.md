@@ -101,11 +101,12 @@ Two roots, because two instances may run on one profile:
   application database, view state, drafts, scratchpads. It is the global root for the normal instance and `~/.alta/dev/`
   for the developer instance (`--dev`, `CodeAltaInstanceProfile` in `CodeAlta.Hosting`).
 
-Why: two processes must never write the same journal or database, but a developer instance must see the user's real
-providers, prompts and plugins. Each instance holds the lock of its state root (`alta.lock`), so one instance of each
-kind runs at a time. The command line runs beside an instance on the same state root without that lock: it writes only
-the journals of its sessions (with a private database), names them in markers, and the lease of each session keeps one
-writer per session ([runtime](runtime.md#sessions-shared-with-other-processes)). A host with a separate state root only creates the coordinator
+Each instance holds the lock of its state root (`alta.lock`), so one instance of each kind runs at a time.
+The developer instance can still see the user's providers, prompts and plugins. The CLI runs alongside
+an instance without taking that lock. An ordinary run shares the profile database for bookmarks and
+plugin data and uses a private session index. Isolated and ephemeral runs use private databases.
+Session markers and leases keep one writer per journal ([runtime](runtime.md#sessions-shared-with-other-processes)).
+A host with a separate state root only creates the coordinator
 `AGENTS.md` of the global root when it is missing, and on its first run seeds its view state from the normal instance's
 per-project provider preferences.
 
