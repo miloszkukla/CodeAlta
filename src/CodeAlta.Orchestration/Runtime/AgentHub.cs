@@ -20,6 +20,9 @@ namespace CodeAlta.Orchestration.Runtime;
 /// </remarks>
 public sealed partial class AgentHub : IAsyncDisposable
 {
+    // Background requests also acquire the provider's ordinary request gate.
+    internal SemaphoreSlim PredictionSlots { get; } = new(4, 4);
+
     private readonly ModelProviderRegistry _modelProviderRegistry;
     private readonly string? _stateRootPath;
     private readonly IAgentSessionProjectionCache? _sessionProjectionCache;
@@ -622,6 +625,7 @@ public sealed partial class AgentHub : IAsyncDisposable
         if (failures.Any(OwnedProviderEventForwarding.HasRetention))
             throw new AgentDependencyRetentionException("hub", "session disposal", failures, new { Owner = this, Entries = _disposalEntries, Disposals = disposals });
         _sessions.Clear();
+        PredictionSlots.Dispose();
         _gate.Dispose();
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1) throw new AggregateException(failures);

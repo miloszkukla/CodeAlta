@@ -91,6 +91,78 @@ public sealed class SideQuestionTests
     }
 
     [TestMethod]
+    public async Task Prediction_RejectsAnUnmarkedRawExecutorWithoutSendingARequest()
+    {
+        var runtime = new StreamingProvider();
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
+        await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => hub.AskPromptPredictionAsync("streaming", "default", null, false,
+            null, Environment.CurrentDirectory, "predict", "transcript", static () => true, CancellationToken.None));
+        Assert.IsNull(runtime.Request);
+    }
+
+    [TestMethod]
+    public async Task Prediction_RejectsAnAgentThatOnlySupportsStandaloneQuestions()
+    {
+        var runtime = new KeptConversationProvider(standalone: true);
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
+        await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => hub.AskPromptPredictionAsync("kept", "default", null, false,
+            null, Environment.CurrentDirectory, "predict", "transcript", static () => true, CancellationToken.None));
+        Assert.IsNull(runtime.StandaloneRequest);
+        Assert.AreEqual(0, runtime.SessionTurns);
+    }
+
+    [TestMethod]
+    public async Task Prediction_UsesCachedAgentModelsWithoutStartingDiscovery()
+    {
+        var runtime = new CachedAgent();
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
+        await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        Task<(string Text, AgentSessionUsage? Usage, string Model)> AskAsync(string model)
+            => hub.AskPromptPredictionAsync("streaming", model, null, true, null,
+                Environment.CurrentDirectory, "predict", "transcript", static () => true, CancellationToken.None);
+        await Assert.ThrowsExactlyAsync<UnsupportedPredictionModelException>(() => AskAsync("cheap-model"));
+        Assert.IsNull(runtime.StandaloneRequest);
+        var result = await AskAsync("cached");
+        Assert.AreEqual("cached", runtime.StandaloneRequest?.ModelId);
+        Assert.AreEqual("scripted-model", result.Model, "Billing uses the model reported by the provider.");
+        Assert.AreEqual(0, runtime.CatalogRequests);
+        Assert.IsNull(runtime.Request, "An agent must use its standalone executor.");
+    }
+
+    [TestMethod]
+    public async Task Prediction_RequiresAnExactOverride_UsesStandardSpeedAndReturnsUsage()
+    {
+        var runtime = new PredictionProvider();
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
+        await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        Task<(string Text, AgentSessionUsage? Usage, string Model)> AskAsync(string model, bool canSend)
+            => hub.AskPromptPredictionAsync("streaming", model, AgentReasoningEffort.Low, true,
+                null, Environment.CurrentDirectory, "predict", "transcript", () => canSend, CancellationToken.None);
+        await Assert.ThrowsExactlyAsync<UnsupportedPredictionModelException>(() => AskAsync("cheap-model-2026-01-01", true));
+        Assert.IsNull(runtime.Request, "An alias or fuzzy match is insufficient for a billable override.");
+        await AskAsync("cheap-model", false);
+        Assert.IsNull(runtime.Request);
+        var answer = await AskAsync("cheap-model", true);
+        Assert.AreEqual("answer text", answer.Text);
+        Assert.AreEqual("cheap-model", answer.Model);
+        Assert.AreEqual(13L, answer.Usage?.LastOperation?.InputTokens);
+        Assert.IsNotNull(runtime.Request);
+        Assert.IsTrue(runtime.Request.IsPromptPrediction);
+        Assert.AreEqual(false, runtime.Request.FastMode);
+        Assert.AreEqual(AgentReasoningEffort.Low, runtime.Request.ReasoningEffort);
+        Assert.AreEqual(512, runtime.Request.MaxOutputTokens);
+        Assert.IsTrue(runtime.Request.OmitReasoningSummaries);
+        Assert.IsTrue(runtime.Request.DisableNativeMemory);
+        Assert.IsEmpty(runtime.Request.Tools);
+    }
+
+    [TestMethod]
     public async Task AProviderThatKeepsItsConversation_AnswersInAStandaloneTurn_NeverInATurnOfASession()
     {
         var runtime = new KeptConversationProvider(standalone: true);
@@ -233,7 +305,23 @@ public sealed class SideQuestionTests
         }
     }
 
-    private sealed class StreamingProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor
+    private sealed class PredictionProvider : StreamingProvider, IAgentProviderPromptPredictions
+    {
+    }
+
+    private sealed class CachedAgent : StreamingProvider, IAgentProviderStandaloneTurns, IAgentProviderPromptPredictions
+    {
+        public AgentTurnRequest? StandaloneRequest { get; private set; }
+        public IReadOnlyList<AgentModelInfo> KnownPredictionModels(IModelProviderModelCatalog? catalog) => [new("cached")];
+        public Task<AgentTurnResponse> ExecuteStandaloneTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
+            CancellationToken cancellationToken)
+        {
+            StandaloneRequest = request;
+            return Task.FromResult(ScriptedTurnProvider.Answer("done"));
+        }
+    }
+
+    private class StreamingProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IModelProviderModelCatalog
     {
         public ModelProviderDescriptor Descriptor { get; } = new(new ModelProviderId("streaming"), "Streaming") { DefaultModelId = "default" };
         public ModelProviderRuntimeDescriptor RuntimeDescriptor { get; } = new()
@@ -243,7 +331,13 @@ public sealed class SideQuestionTests
             DisplayName = "Streaming",
             TransportKind = AgentTransportKind.OpenAIResponses,
         };
-        public IModelProviderModelCatalog? ModelCatalog => null;
+        public IModelProviderModelCatalog ModelCatalog => this;
+        public int CatalogRequests { get; private set; }
+        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
+        {
+            CatalogRequests++;
+            return Task.FromResult<IReadOnlyList<AgentModelInfo>>([new("cheap-model")]);
+        }
         public AgentTurnRequest? Request { get; private set; }
         public bool WaitForCancellation { get; init; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -264,7 +358,10 @@ public sealed class SideQuestionTests
             await onUpdate(new AgentTurnDelta { Kind = AgentContentKind.Reasoning, ContentId = "r", Text = "private" }, cancellationToken);
             await onUpdate(new AgentTurnDelta { Kind = AgentContentKind.Assistant, ContentId = "a", Text = "answer " }, cancellationToken);
             await onUpdate(new AgentTurnDelta { Kind = AgentContentKind.Assistant, ContentId = "a", Text = "text" }, cancellationToken);
-            return ScriptedTurnProvider.Answer("answer text");
+            return ScriptedTurnProvider.Answer("answer text") with
+            {
+                Usage = new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(request.ModelId, 13, 2)),
+            };
         }
     }
 }

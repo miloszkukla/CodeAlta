@@ -21,6 +21,9 @@ public static class AgentPromptProvenance
     /// <summary>A review round of the user: the comments and the verdict on changes or on a file.</summary>
     public const string UserReview = "user-review";
 
+    /// <summary>A question in the hidden side panel, including any context prepared by its host.</summary>
+    public const string SideQuestion = "side-question";
+
     /// <summary>A reminder that fired.</summary>
     public const string Reminder = "reminder";
 
@@ -71,6 +74,7 @@ public static class AgentPromptProvenance
     {
         [UserAnswer] = "User Answer",
         [UserReview] = "User Review",
+        [SideQuestion] = "Side Question",
         [Reminder] = "Reminder",
         [BackgroundJob] = "Background Job",
         [AgentSession] = "Agent Session",

@@ -96,6 +96,7 @@ public class AgentSessionCreateOptions
     // Hosts that support more than inline suggestions select a strategy in one settings read at run admission.
     // The existing public options remain the inline contract for sessions created directly by a provider.
     internal Func<AgentPromptSuggestionStrategy?>? PromptSuggestionStrategy { get; init; }
+    internal IPredictionPublisher? PredictionPublisher { get; init; }
 
     /// <summary>
     /// Gets or initializes the configured provider key.

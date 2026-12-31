@@ -267,11 +267,11 @@ public sealed class AgentSessionPromptSuggestionTests
         internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<string?> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal override Task<string?> PredictAsync(string? model, string workingDirectory,
-            IReadOnlyList<AgentContentCompletedEvent> messages, Func<bool> isCurrent, CancellationToken cancellationToken)
+        internal override async Task<AgentPredictionResult> PredictAsync(AgentPredictionInput input,
+            Func<bool> isCurrent, CancellationToken cancellationToken)
         {
             Started.TrySetResult();
-            return Reply.Task.WaitAsync(cancellationToken);
+            return new(await Reply.Task.WaitAsync(cancellationToken));
         }
     }
 

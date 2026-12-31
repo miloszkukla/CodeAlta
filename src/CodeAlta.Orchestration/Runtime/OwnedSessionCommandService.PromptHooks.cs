@@ -48,7 +48,8 @@ public sealed partial class OwnedSessionCommandService
         SessionExecutionOptions options, string? spaceId)
     {
         var request = operation.Request;
-        if (Plugins is null || request.Provenance is not null)
+        // A person also types a question in the side panel. Keep its submit hooks while marking its origin.
+        if (Plugins is null || request.Provenance is not (null or AgentPromptProvenance.SideQuestion))
             return new(request.Text, request.Attachments, request.Images, []);
 
         var attachments = request.Attachments ?? [];

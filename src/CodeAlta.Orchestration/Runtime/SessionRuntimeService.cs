@@ -2294,6 +2294,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ObjectDisposedException.ThrowIf(_forwarding.IsClosed, this);
         if (_transitions.TryGetValue(session.SessionId, out var transition))
             return new CoordinatorPreparation(null, transition);
+        CancelImportedPrediction(session.SessionId);
         _entries.TryGetValue(session.SessionId, out var existing);
         // What the host requires the session to do without, also after a restart that lost what was set on it: an attachment
         // that does not do without it is not reused.
@@ -2658,9 +2659,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 { Enabled: true, Mode: PromptSuggestionMode.Inline } => new AgentPromptSuggestionStrategy.Inline(PromptSuggestionGuidance),
                 { Enabled: true, Mode: PromptSuggestionMode.Separate } settings
                     when providerBoundary.AllowsStandaloneRequest && _agentHub.GetProviderRegistrationVersion(providerKey) == providerVersion
-                    => new StandalonePromptPrediction(_agentHub, providerKey, settings.Model),
+                    => new StandalonePromptPrediction(_agentHub, providerKey, settings),
                 _ => null,
             },
+            PredictionPublisher = new PredictionPublisher(this, session.SessionId, ticket, providerKey),
             ProviderKey = providerKey,
             Model = options.Model,
             ReasoningEffort = options.ReasoningEffort,
@@ -5460,6 +5462,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         lock (_identityGate)
         {
         _disposed = true;
+        foreach (var pending in _importedPredictions.Values) pending.Cancel();
         _sessionViewCatalog.JournalStore.StateAppended -= OnSessionStateAppendedAsync;
         // The commands of the jobs are ended first: none tells its end to a session that is closing.
         var jobs = Jobs.DisposeAsync().AsTask();

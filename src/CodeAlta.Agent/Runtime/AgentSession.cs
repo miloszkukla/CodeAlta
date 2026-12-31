@@ -976,6 +976,7 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                         modelIdOverride: isModelOverridden ? runModelId : null)
                     .ConfigureAwait(false);
 
+                if (response.SuppressPromptPrediction) strategy = null;
                 // The suggestion is the one of the last answer: an answer without one suggests nothing.
                 nextPrompt = await AppendAssistantMessageAsync(
                         response,
@@ -1037,9 +1038,9 @@ public sealed partial class AgentSession : IAgentSession, IAgentCompactionOutcom
                     // After the idle event: those who listen take a suggestion only between the runs.
                     if (strategy is AgentPromptSuggestionStrategy.Inline)
                         await PublishPromptSuggestionAsync(nextPrompt, runId).ConfigureAwait(false);
-                    else if (strategy is AgentPromptSuggestionStrategy.Separate prediction && !options.IsNonHumanCaller
-                        && !options.IsProviderInitiated && options.SourceSessionId is null
-                        && options.Provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview)
+                    else if (strategy is AgentPromptSuggestionStrategy.Separate prediction
+                        && prediction.Eligibility.Allows(options, run.PermissionMode, _options.ProviderBoundary?.IsConfidential == true,
+                            _options.BuiltInToolRouter?.ProcessHost is not null, runModelId))
                         await StartPredictionAsync(prediction, runId, runModelId).ConfigureAwait(false);
                     return runId;
                 }

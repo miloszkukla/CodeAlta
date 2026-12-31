@@ -53,11 +53,19 @@ public sealed partial class SessionRuntimeService
     internal Task<string> CatchUpExternalTurnsAsync(string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        return AdmitAsync(() => CatchUpExternalTurnsCoreAsync(sessionId), CancellationToken.None);
+        // The desktop asks once when showing a session. A send's own catch-up never requests a prediction.
+        return AdmitAsync(async () =>
+        {
+            ImportedTurn? imported = null;
+            var status = await CatchUpExternalTurnsCoreAsync(sessionId, ShowsPromptSuggestions ? turn => imported = turn : null).ConfigureAwait(false);
+            // The import has released its lease and the joiners of the import (including sends) have been told.
+            if (imported is not null) await PredictImportedTurnAsync(imported).ConfigureAwait(false);
+            return status;
+        }, CancellationToken.None);
     }
 
     // The catch-up of a work already admitted (a send).
-    private async Task<string> CatchUpExternalTurnsCoreAsync(string sessionId)
+    private async Task<string> CatchUpExternalTurnsCoreAsync(string sessionId, Action<ImportedTurn>? onImported = null)
     {
         // A session another process runs is written by that process alone. The lease is held from the observation of the
         // session to the end of the append and of the retirement it leads to: a probe alone would let another process take
@@ -87,7 +95,7 @@ public sealed partial class SessionRuntimeService
             string result;
             try
             {
-                result = await CatchUpOnceAsync(sessionId).ConfigureAwait(false);
+                result = await CatchUpOnceAsync(sessionId, onImported).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -104,7 +112,7 @@ public sealed partial class SessionRuntimeService
         }
     }
 
-    private async Task<string> CatchUpOnceAsync(string sessionId)
+    private async Task<string> CatchUpOnceAsync(string sessionId, Action<ImportedTurn>? onImported)
     {
         var actor = GetActorForWork(sessionId);
         var observed = await actor.QueryAsync<(string Status, AgentSessionState? State, string? Directory, long? Length)>(async token =>
@@ -174,9 +182,10 @@ public sealed partial class SessionRuntimeService
                 var images = new PromptImageAttachmentStore(_catalogOptions);
                 var toolImages = new AgentSessionToolImages(store, sessionId);
                 var appending = false;
+                AgentExternalTurnJournal.Prepared prepared;
                 try
                 {
-                    var prepared = await AgentExternalTurnJournal.PrepareAsync(
+                    prepared = await AgentExternalTurnJournal.PrepareAsync(
                         summary.ProviderId,
                         current,
                         read,
@@ -234,6 +243,9 @@ public sealed partial class SessionRuntimeService
                     }
                 }
 
+                if (appends) CancelImportedPrediction(sessionId);
+                if (onImported is not null && read.Turns.Count > 0)
+                    CaptureImportedTurn(session, read.Turns[^1], prepared, onImported);
                 changed = session;
                 return read.Status == AgentExternalTurnsStatus.CannotFollow ? CatchUpCannotFollow : appends ? CatchUpAppended : CatchUpUnchanged;
             }, CancellationToken.None).ConfigureAwait(false);

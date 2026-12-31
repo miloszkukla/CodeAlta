@@ -4,6 +4,11 @@ using CodeAlta.Agent.Runtime;
 
 namespace CodeAlta.Orchestration.Runtime;
 
+internal sealed class UnsupportedPredictionModelException()
+    : NotSupportedException("The provider does not list the requested prediction model.")
+{
+}
+
 public sealed partial class AgentHub
 {
     internal async Task DeleteSideForkCopyAsync(string key, Guid id, string folder, CancellationToken token)
@@ -81,8 +86,6 @@ public sealed partial class AgentHub
     /// <param name="onText">Receives the text of the answer as it streams.</param>
     /// <param name="cancellationToken">Stops the request.</param>
     /// <returns>The whole answer.</returns>
-    /// <param name="maxOutputTokens">Limits output for short answers when supported by the provider.</param>
-    /// <param name="canSend">Rechecks eligibility after waiting for the provider. A refusal returns no text.</param>
     /// <remarks>
     /// Nothing here passes the boundary of a confidential session: whoever calls it has refused what is confidential.
     /// </remarks>
@@ -92,7 +95,29 @@ public sealed partial class AgentHub
     /// <exception cref="OperationCanceledException">The request was stopped.</exception>
     internal async Task<string> AskWithoutSessionAsync(string providerKey, string? modelId, AgentReasoningEffort? reasoningEffort,
         string workingDirectory, string purpose, string systemMessage, Func<AgentModelInfo?, string> prompt,
-        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken, int? maxOutputTokens = null, Func<bool>? canSend = null)
+        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken)
+        => (await AskStandaloneAsync(providerKey, modelId, reasoningEffort, workingDirectory, purpose, systemMessage, prompt,
+            onText, cancellationToken, isOverride: false, predictionAllowed: null).ConfigureAwait(false)).Text;
+
+    // Keep an automatic request distinct from an explicit side question. Never pass the source session's
+    // continuation, provider state, environment or tool definitions to a standalone executor.
+    internal Task<(string Text, AgentSessionUsage? Usage, string Model)> AskPromptPredictionAsync(string providerKey,
+        string? modelId, AgentReasoningEffort? effort, bool isOverride, AgentSessionState? state, string workingDirectory,
+        string instructions, string transcript, Func<bool> canSend, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(canSend);
+        ArgumentException.ThrowIfNullOrWhiteSpace(transcript);
+        if (state is { ProviderKey.Length: > 0 } && !string.Equals(state.ProviderKey, providerKey, StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException("The prediction provider no longer matches the source session.");
+        if (isOverride) ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
+        return AskStandaloneAsync(providerKey, modelId, effort, workingDirectory, "prompt-prediction", instructions,
+            _ => transcript, static (_, _) => ValueTask.CompletedTask, cancellationToken, isOverride, canSend);
+    }
+
+    private async Task<(string Text, AgentSessionUsage? Usage, string Model)> AskStandaloneAsync(string providerKey,
+        string? modelId, AgentReasoningEffort? reasoningEffort, string workingDirectory, string purpose, string systemMessage,
+        Func<AgentModelInfo?, string> prompt, Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken,
+        bool isOverride, Func<bool>? predictionAllowed)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
@@ -107,18 +132,31 @@ public sealed partial class AgentHub
         if (runtime is not IAgentModelProviderRuntime agent)
             throw new NotSupportedException($"The provider '{providerKey}' answers no request without a session.");
         var registration = agent.CreateProviderRegistration();
+        var prediction = predictionAllowed is not null;
+        // Even a raw plugin can add tools, start a process or route a new interaction as user-initiated.
+        // Require an explicit opt-in before model discovery or transmission of any text.
+        if (prediction && registration.TurnExecutor is not IAgentProviderPromptPredictions)
+            throw new NotSupportedException("This provider does not support isolated prompt predictions.");
         // A provider that keeps the context of its sessions runs an agent of its own (Claude Code, Codex CLI, an ACP agent):
         // a turn of it would start a session of that agent, which it keeps, with its tools. Such a provider answers in a
         // turn it does not keep, without tools, when it can run one.
-        var standalone = registration.TurnExecutor is IAgentProviderCompaction ? registration.TurnExecutor as IAgentProviderStandaloneTurns : null;
-        if (registration.TurnExecutor is IAgentProviderCompaction && standalone is null)
+        var requiresStandalone = registration.TurnExecutor is IAgentProviderCompaction ||
+            prediction && registration.TurnExecutor is IAgentProviderToolHost or IAgentProviderStandaloneTurns;
+        var standalone = requiresStandalone ? registration.TurnExecutor as IAgentProviderStandaloneTurns : null;
+        if (requiresStandalone && standalone is null)
             throw new NotSupportedException($"The provider '{providerKey}' runs an agent of its own and answers no request without a session.");
 
         var model = string.IsNullOrWhiteSpace(modelId) ? descriptor.DefaultModelId : modelId.Trim();
+        if (prediction && string.IsNullOrWhiteSpace(model)) throw new UnsupportedPredictionModelException();
         if (string.IsNullOrWhiteSpace(model))
             throw new InvalidOperationException($"No model is named, and the provider '{providerKey}' has no default one.");
         AgentModelInfo? modelInfo = null;
-        if ((registration.ModelCatalog ?? registration.TurnExecutor as IModelProviderModelCatalog) is { } catalog)
+        var catalog = registration.ModelCatalog ?? registration.TurnExecutor as IModelProviderModelCatalog;
+        if (prediction && standalone is IAgentProviderPromptPredictions supportedAgent)
+        {
+            modelInfo = AgentModelIdentity.FindBestMatch(supportedAgent.KnownPredictionModels(catalog), model);
+        }
+        else if (catalog is not null)
         {
             try { modelInfo = AgentModelIdentity.FindBestMatch(await catalog.ListModelsAsync(registration.Provider, cancellationToken).ConfigureAwait(false), model); }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -126,6 +164,10 @@ public sealed partial class AgentHub
                 // The request goes without what the catalog says of the model, as a session does when it cannot list them.
             }
         }
+        // A fuzzy match can pick another billable model. Without an exact catalog ID no override is sent.
+        if (isOverride && !string.Equals(modelInfo?.Id, model, StringComparison.OrdinalIgnoreCase))
+            throw new UnsupportedPredictionModelException();
+        if (isOverride) model = modelInfo!.Id;
 
         // Standalone turns (such as side questions) do not run in persistent mode.
         var effectiveReasoningEffort = reasoningEffort == AgentReasoningEffort.Persistent
@@ -153,7 +195,11 @@ public sealed partial class AgentHub
             ],
             Tools = [],
             IsStandalone = true,
-            MaxOutputTokens = maxOutputTokens,
+            IsPromptPrediction = prediction,
+            FastMode = prediction ? false : null,
+            OmitReasoningSummaries = prediction,
+            DisableNativeMemory = prediction,
+            MaxOutputTokens = prediction ? 512 : null,
             State = new AgentSessionState
             {
                 SessionId = sessionId,
@@ -168,13 +214,16 @@ public sealed partial class AgentHub
         using var slot = _modelProviderRegistry.GetRequestGate(providerId) is { } gate
             ? await gate.AcquireAsync(cancellationToken).ConfigureAwait(false)
             : null;
-        if (canSend is not null && !canSend()) return string.Empty;
+        if (predictionAllowed is not null && !predictionAllowed()) return (string.Empty, null, model);
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var response = standalone is not null
                 ? await standalone.ExecuteStandaloneTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
                 : await registration.TurnExecutor.ExecuteTurnAsync(request, onDelta, cancellationToken).ConfigureAwait(false);
-            return string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
+            var text = prediction && response.SuppressPromptPrediction ? string.Empty
+                : string.Concat(response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)).Trim();
+            return (text, response.Usage, response.Usage?.LastOperation?.Model ?? model);
         }
         finally
         {

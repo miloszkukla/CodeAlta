@@ -66,6 +66,11 @@ public sealed class SessionPromptSuggestionTests
         Assert.AreEqual(model ?? main.ModelId, prediction.ModelId);
         Assert.AreNotEqual(main.SessionId, prediction.SessionId);
         Assert.AreNotEqual(main.RunId, prediction.RunId);
+        Assert.IsTrue(prediction.IsPromptPrediction);
+        Assert.IsFalse(prediction.FastMode);
+        Assert.IsTrue(prediction.DisableNativeMemory);
+        Assert.IsTrue(prediction.OmitReasoningSummaries);
+        Assert.AreEqual(512, prediction.MaxOutputTokens);
         Assert.IsFalse(prediction.CanUseProviderContinuation);
         Assert.IsNull(prediction.State.ProviderSessionId);
         Assert.IsEmpty(prediction.Tools);
@@ -80,6 +85,14 @@ public sealed class SessionPromptSuggestionTests
         var result = await offered.WithinAsync(TestDeadlines.Hang);
         Assert.AreEqual(main.RunId.Value, result.AnsweredRunId?.Value);
         Assert.AreEqual(prediction.SessionId, provider.Released.Single());
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        var usage = (await store.ReadUsageUpdatesAsync(session.SessionId)).Single();
+        Assert.IsNull(usage.RunId);
+        Assert.AreEqual("prompt-prediction", usage.Operation.Initiator);
+        Assert.AreEqual(prediction.ModelId, usage.Operation.Model);
+        Assert.AreEqual(3L, usage.Operation.OutputTokens);
+        Assert.AreEqual(0.01, usage.Operation.Cost);
+        Assert.IsNull((await store.GetStateAsync(session.SessionId))?.Usage?.LastOperation);
         Assert.AreEqual("run the tests", await SuggestionAsync(host, session.SessionId));
         var history = await host.RuntimeService.GetHistoryAsync(session.SessionId);
         Assert.IsFalse(history.OfType<AgentPromptSuggestionEvent>().Any());
@@ -98,6 +111,76 @@ public sealed class SessionPromptSuggestionTests
         Assert.IsFalse(followUp.Conversation.SelectMany(static message => message.Parts).OfType<AgentMessagePart.Text>()
             .Any(static text => text.Value.Contains("run the tests", StringComparison.Ordinal)), "The prediction is not replayed.");
         Assert.HasCount(3, provider.Requests);
+    }
+
+    [TestMethod]
+    [DataRow(PromptSuggestionMode.Inline)]
+    [DataRow(PromptSuggestionMode.Separate)]
+    public async Task ProviderRefusal_NeverOffersOrRequestsASuggestion(PromptSuggestionMode mode)
+    {
+        using var temp = TempDirectory.Create();
+        new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot }).SaveGlobalPromptSuggestionMode(mode);
+        var provider = new AnsweringProvider { Reply = Reply, Refused = true };
+        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Source");
+        await SendAsync(host, session.SessionId);
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(session.SessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.HasCount(1, provider.Requests);
+        Assert.IsNull((await ObserveAsync(host, session)).PromptSuggestion);
+    }
+
+    [TestMethod]
+    public async Task SideQuestions_AreSkippedUntilPromoted_AndPrivateSideContextIsExcluded()
+    {
+        using var temp = TempDirectory.Create();
+        var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
+        settings.SaveGlobalPromptSuggestions(false);
+        var provider = new AnsweringProvider();
+        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
+        var source = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Source");
+        await SendAsync(host, source.SessionId);
+        settings.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, "prediction-model", "low",
+            "fake-suggestions", "override-model", null);
+
+        string? fork = null;
+        foreach (var question in new[] { "private first question", "private follow up" })
+        {
+            await host.Commands.AskSideQuestionAsync(source.SessionId, fork, [], question,
+                (id, _) => { fork = id; return ValueTask.CompletedTask; }, static (_, _) => ValueTask.CompletedTask,
+                CancellationToken.None).WithinAsync(TestDeadlines.Hang);
+            Assert.IsNotNull(fork);
+        }
+        Assert.HasCount(3, provider.Requests);
+        Assert.IsFalse(provider.PredictionStarted.Task.IsCompleted);
+        Assert.AreEqual(fork, await host.RuntimeService.ShowSideForkAsync(source.SessionId, fork, []));
+        var offered = FirstSuggestionAsync(host, fork!);
+        await SendAsync(host, fork!, "Fix the parser.");
+        await provider.PredictionStarted.Task.WithinAsync(TestDeadlines.Hang);
+        var prediction = provider.Requests.Single(static p => p.IsStandalone);
+        Assert.AreEqual("override-model", prediction.ModelId);
+        Assert.AreEqual(AgentReasoningEffort.Low, prediction.ReasoningEffort);
+        var transcript = ((AgentMessagePart.Text)prediction.Conversation.Single().Parts.Single()).Value;
+        StringAssert.Contains(transcript, "Fix the parser.");
+        Assert.IsFalse(transcript.Contains("private", StringComparison.Ordinal));
+        provider.PredictionReply.SetResult("""{"suggestion":"run the tests"}""");
+        Assert.AreEqual("run the tests", (await offered.WithinAsync(TestDeadlines.Hang)).Suggestion);
+    }
+
+    [TestMethod]
+    [DataRow("fake-model")]
+    [DataRow("prediction-model")]
+    public async Task SeparateSuggestion_ExclusionOfSourceOrPredictionModelPreventsRequest(string excluded)
+    {
+        using var temp = TempDirectory.Create();
+        var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
+        settings.SaveGlobalPromptSuggestionSettings(true, PromptSuggestionMode.Separate, "prediction-model", null,
+            null, null, [excluded.ToUpperInvariant()]);
+        var provider = new AnsweringProvider();
+        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Source");
+        await SendAsync(host, session.SessionId);
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(session.SessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.HasCount(1, provider.Requests);
     }
 
     [TestMethod]
@@ -146,6 +229,9 @@ public sealed class SessionPromptSuggestionTests
 
         var settings = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.GlobalRoot });
         settings.SaveGlobalPromptSuggestions(false);
+        var hidden = (await host.RuntimeService.GetShownStateAsync(sessionId)).Entry!;
+        Assert.IsNull(hidden.PromptSuggestion);
+        Assert.IsNull(hidden.PromptSuggestionRunId);
         settings.SaveGlobalPromptSuggestionMode(mode);
         await SendAsync(host, sessionId, "two");
 
@@ -388,7 +474,8 @@ public sealed class SessionPromptSuggestionTests
             },
             CancellationToken.None);
 
-    private sealed class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IAgentProviderSessionCleanup
+    private sealed class AnsweringProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IAgentProviderSessionCleanup,
+        IModelProviderModelCatalog, IAgentProviderPromptPredictions
     {
         public ConcurrentQueue<AgentTurnRequest> Requests { get; } = new();
         public ConcurrentQueue<string> Released { get; } = new();
@@ -404,15 +491,19 @@ public sealed class SessionPromptSuggestionTests
         public TaskCompletionSource<string> PredictionReply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string Reply { get; set; } = "An answer.";
+        public bool Refused { get; init; }
 
-        public ModelProviderDescriptor Descriptor { get; } = new(new ModelProviderId("fake-suggestions"), "Fake Suggestions") { DefaultModelId = "fake-model" };
+        public ModelProviderDescriptor Descriptor { get; } = new(new ModelProviderId("fake-suggestions"), "Fake Suggestions") { ProviderType = "openai-responses", DefaultModelId = "fake-model" };
 
         public ModelProviderRuntimeDescriptor RuntimeDescriptor { get; } = new()
         {
             ProtocolFamily = "test", ProviderKey = "fake-suggestions", DisplayName = "Fake Suggestions", TransportKind = AgentTransportKind.OpenAIResponses,
         };
 
-        public IModelProviderModelCatalog? ModelCatalog => null;
+        public IModelProviderModelCatalog ModelCatalog => this;
+
+        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<AgentModelInfo>>([new("fake-model"), new("session-model"), new("prediction-model"), new("override-model")]);
 
         public AgentRuntimeProviderRegistration CreateProviderRegistration() => new() { Provider = RuntimeDescriptor, TurnExecutor = this };
 
@@ -445,6 +536,9 @@ public sealed class SessionPromptSuggestionTests
             return new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text(reply)]),
+                SuppressPromptPrediction = Refused,
+                Usage = request.IsPromptPrediction ? new AgentSessionUsage(LastOperation:
+                    new AgentOperationUsageSnapshot(InputTokens: 10, OutputTokens: 3, Cost: 0.01)) : null,
             };
         }
 

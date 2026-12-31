@@ -58,7 +58,7 @@ public sealed partial class SessionRuntimeService
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_sessionActors.TryGet(id, out var actor))
-            return new("ok", await WithStoredPromptSuggestionAsync(new(_runtimeInstanceId, id, false, null), token).ConfigureAwait(false));
+            return new("ok", await WithShownPromptSuggestionAsync(new(_runtimeInstanceId, id, false, null), token).ConfigureAwait(false));
         var observation = await actor.QueryAsync(_ =>
         {
             lock (_identityGate)
@@ -74,8 +74,8 @@ public sealed partial class SessionRuntimeService
                 return ValueTask.FromResult(new OwnedRuntimeObservation("ok", CaptureCurrentState(id)));
             }
         }, CancellationToken.None).ConfigureAwait(false);
-        return observation.State is { Entry: null } detached
-            ? observation with { State = await WithStoredPromptSuggestionAsync(detached, token).ConfigureAwait(false) }
+        return observation.State is { } state
+            ? observation with { State = await WithShownPromptSuggestionAsync(state, token).ConfigureAwait(false) }
             : observation;
     }
 
@@ -97,15 +97,19 @@ public sealed partial class SessionRuntimeService
         => await AdmitAsync(async () =>
         {
             var state = await GetCurrentStateOwnedBodyAsync(sessionId).ConfigureAwait(false);
-            return state.Entry is null ? await WithStoredPromptSuggestionAsync(state, cancellationToken).ConfigureAwait(false) : state;
+            return await WithShownPromptSuggestionAsync(state, cancellationToken).ConfigureAwait(false);
         }, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
 
     // A session without an entry (detached once idle, or not attached since the host started) offers what its last run
     // suggested, as its journal keeps it: read from the summary the projection cache holds, never from its history. A
     // host that shows no suggestion, or whose user turned them off, reads nothing; a session an agent drives offers none.
     // A summary that cannot be read now (the cache busy) gives none: the rest is still observed.
-    private async Task<SessionRuntimeCurrentState> WithStoredPromptSuggestionAsync(SessionRuntimeCurrentState state, CancellationToken token)
+    private async Task<SessionRuntimeCurrentState> WithShownPromptSuggestionAsync(SessionRuntimeCurrentState state, CancellationToken token)
     {
+        // Turning the setting off also hides a suggestion already offered by a live attachment.
+        if (state.Entry is { } entry)
+            return entry.PromptSuggestion is null || RestoresPromptSuggestions(parentSessionId: null)
+                ? state : state with { Entry = entry with { PromptSuggestion = null, PromptSuggestionRunId = null } };
         if (!RestoresPromptSuggestions(parentSessionId: null)) return state;
         AgentSessionSummary? summary;
         try

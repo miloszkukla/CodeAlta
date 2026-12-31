@@ -97,7 +97,8 @@ model and one permission path.
 | --- | --- |
 | `IAgentProviderToolHost` | The provider runs tools itself; the session shows and records each call and supplies host handlers (permissions, user input). Tools never run twice. |
 | `IAgentProviderKeptConversation` | The provider keeps the conversation (a CLI transcript): a resumed session does not read its history, and passes `AgentTurnRequest.EarlierConversation` unread, loaded only if the provider cannot continue its own. It compacts itself (`IAgentProviderCompaction`). |
-| `IAgentProviderStandaloneTurns` | A provider that keeps its conversation can run a tool-free request outside the session. Separate prompt suggestions, standalone side questions and artifact safety analysis (`alta artifact analyze`) use this capability. |
+| `IAgentProviderStandaloneTurns` | A provider that keeps its conversation can run a tool-free request outside the session. Standalone side questions and artifact safety analysis (`alta artifact analyze`) use this capability. |
+| `IAgentProviderPromptPredictions` | Opts an executor into automatic tool-free predictions. An agent that manages its own tools or conversation must also implement `IAgentProviderStandaloneTurns`. |
 | `IAgentProviderInstructionsChannel` | Instructions reach the model another way than system/developer messages (appended system prompt, first prompt); recorded with the system prompt. |
 | `IAgentProviderExternalTurns`, `IAgentProviderSharedConversation` | The conversation is shared with other programs (see "Turns made outside CodeAlta"). |
 
@@ -300,16 +301,26 @@ no strategy. An attached session picks up changes on its next run.
 - **Inline** adds a paragraph to the session instructions asking for a final `<next_prompt>` line. In either mode
   the session strips this tag and `<session_title>` from the timeline, journal content events, parent notifications
   and plugin events. The raw assistant message keeps both tags. Only inline mode uses the tagged suggestion.
-- **Separate** leaves prediction instructions out of the main request. After a successful user turn reaches idle,
-  `AgentSession` takes a bounded snapshot of recent masked user and assistant messages from memory.
-  `StandalonePromptPrediction` extracts the text and calls `AgentHub.AskWithoutSessionAsync` on the same provider,
-  with no tools or conversation handle. The request runs in the background and adds no messages to the session.
-  It runs outside the session's provider boundary, so confidential sessions cannot use it. A failure, an unsupported
-  provider or an invalid result leaves the completed turn intact and yields no suggestion.
+- **Separate** leaves prediction instructions out of the main request. After a successful turn reaches idle,
+  `IPredictionEligibilityPolicy` checks the caller, permission mode, process host, model exclusions and sampling rate.
+  Confidential sessions, delegated work and hidden side questions cannot trigger this request.
+  `IPredictionContextProvider` builds a bounded transcript from completed, masked messages tied to the source run.
+  `IPredictionSafetyPolicy` checks source metadata and screens the parsed result before publication. Provider refusals
+  suppress predictions independently of any confidence scores in the prediction.
 
-`AgentSession` cancels a pending prediction on a new run, abort or disposal. It rechecks the strategy when the
-answer arrives. The event publisher and the summary writer each check cancellation under their own lock so that
-a late answer cannot overwrite the next run's state, even if the provider ignores cancellation.
+`StandalonePromptPrediction` calls `AgentHub.AskPromptPredictionAsync` on the same provider. The hub limits predictions
+to four at a time and also takes the provider's ordinary request slot. The request has a new identity, no continuation,
+tools or native memory, and fast mode off. Overrides require an exact catalog match. Codex CLI uses a fresh ephemeral
+thread because sampling the original thread can inherit its tools and unfiltered conversation.
+The journal records provider-reported usage under `prompt-prediction`, including for an abstention. This operation
+has no foreground run and does not replace the live session's context usage.
+
+`AgentSession` cancels a pending prediction on a new run, abort or disposal. `IPredictionPublisher` serializes
+publication with provider changes and external imports on the session actor. It checks the original attachment,
+provider and run, then rechecks settings and cancellation. The desktop's explicit catch-up can predict the last
+newly imported human turn under the same policies. That session is detached, so the actor validates its journal
+revision and provider state before appending the result. Polls and the catch-up before sending never start predictions.
+
 Both modes emit `AgentPromptSuggestionEvent` after idle and store the result in the summary with the run it answers
 (`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`). The run ID lets a frontend distinguish identical
 text suggested for different turns. The event stays out of conversation history.

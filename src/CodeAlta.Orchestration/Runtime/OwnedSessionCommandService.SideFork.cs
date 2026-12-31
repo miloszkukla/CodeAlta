@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using CodeAlta.Agent;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -26,7 +27,10 @@ public sealed partial class OwnedSessionCommandService
         var stream = StreamAsync();
         try
         {
-            var admission = AdmitSend(new OwnedTextSendRequest(Guid.NewGuid().ToString("N"), fork.SessionId, prompt), cancellationToken);
+            var admission = AdmitSend(new OwnedTextSendRequest(Guid.NewGuid().ToString("N"), fork.SessionId, prompt)
+            {
+                Provenance = AgentPromptProvenance.SideQuestion,
+            }, cancellationToken);
             if (admission is not { Kind: OwnedSessionCommandAdmissionKind.Accepted, Receipt: { } receipt })
                 throw new InvalidOperationException($"The side conversation cannot start: {admission.Kind}.");
             var sent = await receipt.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);

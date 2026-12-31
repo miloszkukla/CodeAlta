@@ -1,3 +1,5 @@
+using CodeAlta.Agent.Runtime;
+
 namespace CodeAlta.Agent;
 
 // A value for one run. A separate strategy includes its choice of provider and model so that an outstanding
@@ -8,7 +10,42 @@ internal abstract record AgentPromptSuggestionStrategy
 
     internal abstract record Separate : AgentPromptSuggestionStrategy
     {
-        internal abstract Task<string?> PredictAsync(string? model, string workingDirectory,
-            IReadOnlyList<AgentContentCompletedEvent> messages, Func<bool> isCurrent, CancellationToken cancellationToken);
+        internal virtual IPredictionEligibilityPolicy Eligibility => PredictionEligibilityPolicy.Default;
+
+        internal abstract Task<AgentPredictionResult> PredictAsync(AgentPredictionInput input,
+            Func<bool> isCurrent, CancellationToken cancellationToken);
     }
+}
+
+internal sealed record AgentPredictionInput(AgentRunId RunId, string? Model, string WorkingDirectory,
+    AgentSessionState State, IReadOnlyList<AgentContentCompletedEvent> Messages);
+
+internal readonly record struct AgentPredictionResult(string? Suggestion, AgentOperationUsageSnapshot? Usage = null)
+{
+    internal AgentSessionUpdateEvent? UsageEvent(ModelProviderId providerId, string sessionId)
+    {
+        if (Usage is not { } operation) return null;
+        var now = DateTimeOffset.UtcNow;
+        var usage = new AgentSessionUsage(LastOperation: operation with
+        {
+            Initiator = "prompt-prediction", IsTemporaryOverride = true, Label = "Prompt prediction"
+        }, Scope: AgentUsageScope.LastOperation, Source: AgentUsageSource.ProviderUsage, UpdatedAt: now);
+        return new AgentSessionUpdateEvent(providerId, sessionId, now, null, AgentSessionUpdateKind.UsageUpdated, null, Usage: usage);
+    }
+}
+
+internal interface IPredictionEligibilityPolicy
+{
+    bool Allows(AgentSendOptions send, string? permissionMode, bool confidential, bool processHosted, string? model);
+}
+
+internal sealed class PredictionEligibilityPolicy : IPredictionEligibilityPolicy
+{
+    internal static readonly PredictionEligibilityPolicy Default = new();
+
+    // A standalone provider cannot inherit the process host of a sandboxed turn. Never silently run outside it.
+    public bool Allows(AgentSendOptions send, string? permissionMode, bool confidential, bool processHosted, string? model)
+        => !confidential && !processHosted && !send.IsNonHumanCaller && !send.IsProviderInitiated
+            && send.SourceSessionId is null && !string.Equals(permissionMode, "plan", StringComparison.OrdinalIgnoreCase)
+            && send.Provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview;
 }

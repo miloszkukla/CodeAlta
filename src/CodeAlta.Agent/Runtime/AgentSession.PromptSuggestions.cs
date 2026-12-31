@@ -1,3 +1,5 @@
+using XenoAtom.Logging;
+
 namespace CodeAlta.Agent.Runtime;
 
 public sealed partial class AgentSession
@@ -58,13 +60,15 @@ public sealed partial class AgentSession
             try { operation = EnterOperation(); }
             catch (ObjectDisposedException) { return; }
             var pending = _prediction = new PendingPrediction();
-            _ = PredictAsync(pending, operation, strategy, runId, model, _summary.ExecutionDirectory ?? _options.WorkingDirectory ?? string.Empty, messages);
+            var input = new AgentPredictionInput(runId, model, _summary.ExecutionDirectory ?? _options.WorkingDirectory ?? string.Empty,
+                _state, messages);
+            _ = PredictAsync(pending, operation, strategy, input);
         }
         finally { _stateGate.Release(); }
     }
 
     private async Task PredictAsync(PendingPrediction pending, OperationUse operation, AgentPromptSuggestionStrategy.Separate strategy,
-        AgentRunId runId, string? model, string workingDirectory, IReadOnlyList<AgentContentCompletedEvent> messages)
+        AgentPredictionInput input)
     {
         using (operation)
         using (pending.Source)
@@ -73,15 +77,33 @@ public sealed partial class AgentSession
             await Task.Yield();
             try
             {
-                var token = pending.Source.Token;
-                bool IsCurrent() => !_disposed && !token.IsCancellationRequested && SuggestionStrategy() == strategy;
+                var runId = input.RunId;
+                var cancellationToken = pending.Source.Token;
+                bool IsCurrent() => !_disposed && !cancellationToken.IsCancellationRequested
+                    && _options.BuiltInToolRouter?.ProcessHost is null && _options.ProviderBoundary?.IsConfidential != true
+                    && !string.Equals(PermissionMode, "plan", StringComparison.OrdinalIgnoreCase) && SuggestionStrategy() == strategy;
                 if (!IsCurrent()) return;
-                var text = await strategy.PredictAsync(model, workingDirectory, messages, IsCurrent, token).ConfigureAwait(false);
-                if (IsCurrent()) await PublishPromptSuggestionAsync(text, runId, token).ConfigureAwait(false);
+                var result = await strategy.PredictAsync(input, IsCurrent, cancellationToken).ConfigureAwait(false);
+                async Task PublishAsync()
+                {
+                    // The settings or provider registration can change while this completion waits on the actor.
+                    if (IsCurrent()) await PublishPredictionResultAsync(result, runId, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (_options.PredictionPublisher is { } publisher)
+                    await publisher.PublishAsync(runId, PublishAsync, cancellationToken).ConfigureAwait(false);
+                else
+                    await PublishAsync().ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (OperationCanceledException) when (pending.Source.IsCancellationRequested) { }
+            catch (Exception error)
             {
-                // A failed, canceled or unsupported prediction is not a failure of the user's completed turn.
+                // Provider messages can contain the prompt, tokens or local paths. Never log them.
+                if (LogManager.IsInitialized)
+                {
+                    var reason = error is NotSupportedException ? "unsupported_provider_or_model" : "request_failed";
+                    Logger.Warn($"Prompt prediction skipped session={SessionId} reason={reason}");
+                }
             }
             finally
             {
@@ -92,5 +114,20 @@ public sealed partial class AgentSession
                 catch (Exception) { /* A provider's cancellation callback failed. */ }
             }
         }
+    }
+
+    private async Task PublishPredictionResultAsync(AgentPredictionResult result, AgentRunId runId, CancellationToken superseded)
+    {
+        // Count a billed abstention too. The request has no run of its own. Do not replace the live context
+        // meter, the last answer's usage or the operation used for compaction when the session is reopened.
+        if (!superseded.IsCancellationRequested && result.UsageEvent(ProviderId, SessionId) is { } usage)
+        {
+            var events = MaskSessionEvents([usage]);
+            await _store.AppendEventsAsync(_protocolFamily, _providerKey, SessionId, events, CancellationToken.None).ConfigureAwait(false);
+            AddToHistory(events);
+        }
+
+        if (result.Suggestion is { } text && SecretMasker?.Contains(text) != true)
+            await PublishPromptSuggestionAsync(text, runId, superseded).ConfigureAwait(false);
     }
 }
