@@ -90,6 +90,20 @@ public sealed class RavenDbStorageTests
     }
 
     [TestMethod]
+    public void SupplementaryCharactersRoundTripInNamesAndTextWithoutDecodingLiteralEscapes()
+    {
+        using var profile = new TestProfile();
+        using var first = profile.Open(profile.Left);
+        using var second = profile.Open(profile.Right);
+        const string name = "a🤷𐐷.txt";
+        const string text = @"🤷🏽 人 🎉 𐐷 \🤷 \\🤷 \uD83E\uDD37";
+        ProfileFile.WriteAllText(Path.Combine(profile.Left, "prompts", name), text);
+        var path = ProfileDirectory.GetFiles(Path.Combine(profile.Right, "prompts")).Single();
+        Assert.AreEqual(name, Path.GetFileName(path));
+        Assert.AreEqual(text, ProfileFile.ReadAllText(path));
+    }
+
+    [TestMethod]
     public void ConflictsRollBackTheEntireBatchIncludingAttachments()
     {
         using var profile = new TestProfile();
@@ -171,10 +185,10 @@ public sealed class RavenDbStorageTests
         await b.WriteAsync("test", async (connection, token) =>
         {
             using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE example SET name = 'Changed';";
+            command.CommandText = "UPDATE example SET name = 'Changed 🤷𐐷';";
             await command.ExecuteNonQueryAsync(token);
         });
-        Assert.AreEqual("Changed", await a.ReadAsync("test", async (connection, token) =>
+        Assert.AreEqual("Changed 🤷𐐷", await a.ReadAsync("test", async (connection, token) =>
         {
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT name FROM example;";

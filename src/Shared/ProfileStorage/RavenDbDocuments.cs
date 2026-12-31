@@ -187,6 +187,7 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
             writer.WriteEndObject();
         }
 
+        EncodeSurrogatePairs(body);
         body.Position = 0;
         using var request = new HttpRequestMessage(HttpMethod.Post, "bulk_docs");
         var json = new StreamContent(body);
@@ -218,6 +219,40 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
             if (attachments[i]) versions[i] = Attached + versions[i];
         }
         return versions;
+    }
+
+    // RavenDB can decode a JSON-escaped surrogate pair as two replacement characters. Emit those
+    // scalars directly as UTF-8. Skip each other escape as a unit so literal "\\u..." stays literal.
+    private static void EncodeSurrogatePairs(MemoryStream body)
+    {
+        var json = body.GetBuffer().AsSpan(0, checked((int)body.Length));
+        var written = 0;
+        for (var read = 0; read < json.Length;)
+        {
+            var next = json[read..].IndexOf((byte)'\\');
+            var count = next < 0 ? json.Length - read : next;
+            if (read != written) json.Slice(read, count).CopyTo(json[written..]);
+            read += count;
+            written += count;
+            if (next < 0) break;
+
+            var token = json[read..];
+            if (token.Length >= 12 && token[1] == 'u' && token[6..].StartsWith("\\u"u8)
+                && Rune.TryCreate(Hex(token[2..6]), Hex(token[8..12]), out var scalar))
+            {
+                written += scalar.EncodeToUtf8(json[written..]);
+                read += 12;
+                continue;
+            }
+
+            token[..2].CopyTo(json[written..]);
+            read += 2;
+            written += 2;
+        }
+        body.SetLength(written);
+
+        static char Hex(ReadOnlySpan<byte> value)
+            => (char)ushort.Parse(value, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static bool WriteDocument(Utf8JsonWriter writer, string path, ProfileChange change)
