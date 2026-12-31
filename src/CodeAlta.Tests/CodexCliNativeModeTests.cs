@@ -86,6 +86,87 @@ public sealed class CodexCliNativeModeTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LegacyAndSavedNativeProviders_InheritTheCliEnvironmentForSessionsAndProbes(bool save)
+    {
+        using var root = new TestProfile();
+        var home = Path.Combine(root.Path, "profile");
+        var path = Path.Combine(root.Path, "config.toml");
+        File.WriteAllText(path, $"""
+            [providers.work]
+            type = "codex-app-server"
+            command = '{Environment.ProcessPath}'
+            codex_home = '{home}'
+            """);
+        var store = new CodeAltaConfigStore(new() { GlobalRoot = root.Path });
+        var provider = store.LoadGlobalExternalProviders().Single();
+        if (save)
+        {
+            store.SaveGlobalExternalProvider(provider.ProviderKey, provider.ProviderType, provider.Values);
+            provider = store.LoadGlobalExternalProviders().Single();
+        }
+
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
+        var options = plugin.CreateOptions(PluginModelProviderTypes.CreateSettings(provider, null), null, null, null);
+        Assert.IsTrue(options.Settings.NativeMode);
+        foreach (var directory in new[] { root.Path, null })
+        {
+            var process = await options.ResolveNativeLaunchAsync(directory, null, CancellationToken.None);
+            Assert.AreEqual(directory ?? options.ProbeDirectory, process.WorkingDirectory);
+            var environment = process.Environment!;
+            Assert.AreEqual(home, environment["CODEX_HOME"]);
+            Assert.IsNull(environment["CLAUDECODE"]);
+            foreach (var name in new[] { "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_SQLITE_HOME" })
+            {
+                // A missing entry inherits the process value. Null would remove it, a copy could expose it.
+                Assert.IsFalse(environment.ContainsKey(name), name);
+                Assert.IsFalse(File.ReadAllText(path).Contains(name, StringComparison.Ordinal), name);
+            }
+        }
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public async Task NativeEnvironment_ExplicitSessionAndProviderValuesTakePrecedence()
+    {
+        using var root = new TestProfile();
+        var home = Path.Combine(root.Path, "profile");
+        var database = Path.Combine(root.Path, "state");
+        var settings = new PluginProviderSettings("work", "codex-cli", new Dictionary<string, object?>
+        {
+            ["command"] = Environment.ProcessPath, ["codex_home"] = home, ["native_mode"] = true,
+            ["env"] = new Dictionary<string, object?>
+            {
+                ["OPENAI_API_KEY"] = "provider", ["CODEX_API_KEY"] = "provider", ["CODEX_SQLITE_HOME"] = database,
+            },
+        });
+        Assert.IsEmpty(CodexCliSettings.Validate(settings));
+        var plugin = new CodexCliPlugin { UserDataDirectory = root.Path };
+        var options = plugin.CreateOptions(settings, null, null, null);
+        var session = new AgentProcessEnvironment(new Dictionary<string, string> { ["CODEX_API_KEY"] = "session", ["CODEX_HOME"] = "other" });
+        var launch = await options.ResolveNativeLaunchAsync(root.Path, session, CancellationToken.None);
+        var probe = await options.ResolveNativeLaunchAsync(null, null, CancellationToken.None);
+        Assert.AreEqual("provider", launch.Environment!["OPENAI_API_KEY"]);
+        Assert.AreEqual("session", launch.Environment["CODEX_API_KEY"]);
+        Assert.AreEqual("provider", probe.Environment!["CODEX_API_KEY"]);
+        Assert.AreEqual(database, launch.Environment["CODEX_SQLITE_HOME"]);
+        Assert.AreEqual(home, launch.Environment["CODEX_HOME"]);
+        await plugin.OnDeactivatingAsync();
+    }
+
+    [TestMethod]
+    public void ManagedEnvironment_StripsInheritedKeysAndDatabaseAndHonorsExplicitCredentials()
+    {
+        var request = new CodexCliConnectionRequest(new("codex", ["app-server"], null, false),
+            "profile", new Dictionary<string, string> { ["OPENAI_API_KEY"] = "provider" }, "work", TestTime.Seconds(5));
+        var environment = CodexCliProcessConnectionFactory.BuildEnvironment(request, false, ':', static _ => "inherited");
+        Assert.AreEqual("provider", environment["OPENAI_API_KEY"]);
+        Assert.IsNull(environment["CODEX_API_KEY"]);
+        Assert.IsNull(environment["CODEX_SQLITE_HOME"]);
+    }
+
+    [TestMethod]
     [DataRow("api_key", "test-secret")]
     [DataRow("api_key_env", "API_TOKEN")]
     [DataRow("api_key_secret", "test-secret")]
@@ -249,6 +330,7 @@ public sealed class CodexCliNativeModeTests
         var settings = new PluginProviderSettings("work", "codex-cli", new Dictionary<string, object?>
         {
             ["command"] = command, ["native_mode"] = true, ["codex_home"] = home,
+            ["env"] = new Dictionary<string, object?> { ["OPENAI_API_KEY"] = "", ["CODEX_API_KEY"] = "", ["CODEX_SQLITE_HOME"] = home },
         });
         var descriptor = new ModelProviderDescriptor(new("work"), "Work", "codex-cli");
         await using var endpoints = new LoopbackHarnessToolEndpoints();

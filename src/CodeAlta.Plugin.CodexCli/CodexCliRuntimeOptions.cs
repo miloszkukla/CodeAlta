@@ -58,6 +58,34 @@ internal sealed class CodexCliRuntimeOptions
     /// <summary>Gets the models the probe and the sessions learned last.</summary>
     public CodexCliProfile Profile { get; } = new();
 
+    internal async Task<CodeAlta.Codex.CodexProcessOptions> ResolveNativeLaunchAsync(
+        string? directory, AgentProcessEnvironment? session, CancellationToken token)
+    {
+        var command = await ResolveCommandAsync(null, token).ConfigureAwait(false);
+        CodexCliHomeConfig.Prepare(Home, nativeMode: true);
+        directory ??= Directory.CreateDirectory(ProbeDirectory).FullName;
+
+        var variables = new Dictionary<string, string>(Settings.Environment, StringComparer.Ordinal);
+        if (session is { IsEmpty: false })
+        {
+            foreach (var (key, value) in session.Variables) variables[key] = value;
+        }
+
+        var request = new CodexCliConnectionRequest(command, Home, variables, directory, InitializeTimeout)
+        {
+            InheritCodexEnvironment = true,
+        };
+        return new CodeAlta.Codex.CodexProcessOptions
+        {
+            ExecutablePath = command.FileName,
+            Arguments = command.StartArguments,
+            WorkingDirectory = directory,
+            CodexHome = Home,
+            Environment = CodexCliProcessConnectionFactory.BuildEnvironment(request, OperatingSystem.IsWindows(),
+                Path.PathSeparator, Environment.GetEnvironmentVariable),
+        };
+    }
+
     /// <summary>
     /// Gets the program that starts the app-server: the one the settings name, else the pinned package, downloaded
     /// the first time it is needed.

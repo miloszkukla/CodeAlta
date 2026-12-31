@@ -28,10 +28,9 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
     /// <summary>The key of the variables.</summary>
     public const string EnvironmentKey = "env";
 
-    /// <summary>
-    /// Variables CodeAlta sets itself: a provider that sets them would undo what keeps the home of CodeAlta its own.
-    /// </summary>
-    private static readonly string[] ReservedVariables = ["CODEX_HOME", "CODEX_SQLITE_HOME"];
+    private static bool IsReservedVariable(string name, bool native)
+        => name.Equals("CODEX_HOME", StringComparison.OrdinalIgnoreCase)
+            || !native && name.Equals("CODEX_SQLITE_HOME", StringComparison.OrdinalIgnoreCase);
 
     // These options belong to API providers or other CLI adapters. Codex uses its own profile.
     private static readonly string[] UnsupportedNativeSettings =
@@ -49,12 +48,13 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
     public static CodexCliSettings Read(PluginProviderSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        var native = settings.GetBoolean(NativeModeKey) == true;
         var environment = settings.GetMap(EnvironmentKey)
-            .Where(static pair => !ReservedVariables.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
+            .Where(pair => !IsReservedVariable(pair.Key, native))
             .ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         return new CodexCliSettings(settings.GetString(CommandKey), settings.GetString(HomeKey), environment)
         {
-            NativeMode = settings.GetBoolean(NativeModeKey) == true,
+            NativeMode = native,
         };
     }
 
@@ -70,14 +70,15 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
             problems.Add("Native Codex mode must be a boolean.");
         }
 
-        if (settings.GetBoolean(NativeModeKey) == true)
+        var native = settings.GetBoolean(NativeModeKey) == true;
+        if (native)
         {
             ValidateNative(settings, problems);
         }
 
         foreach (var name in settings.GetMap(EnvironmentKey).Keys)
         {
-            if (ReservedVariables.Contains(name, StringComparer.OrdinalIgnoreCase))
+            if (IsReservedVariable(name, native))
             {
                 problems.Add($"{name} is set by CodeAlta: use the Codex home setting instead.");
             }
@@ -97,7 +98,7 @@ internal sealed record CodexCliSettings(string? Command, string? ConfiguredHome,
             }
 
             var userCodex = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".codex");
-            if (settings.GetBoolean(NativeModeKey) != true && string.Equals(Path.TrimEndingDirectorySeparator(full), userCodex, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+            if (!native && string.Equals(Path.TrimEndingDirectorySeparator(full), userCodex, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
             {
                 problems.Add("The Codex home cannot be ~/.codex: CodeAlta writes the config.toml of its home, which would replace the one of your Codex.");
             }

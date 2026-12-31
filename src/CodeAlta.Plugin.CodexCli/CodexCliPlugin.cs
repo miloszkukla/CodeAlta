@@ -161,34 +161,7 @@ public sealed class CodexCliPlugin : PluginBase
             ModelsIncludeRegex = context.Settings.GetString("models_include_regex"),
             IsEnabled = context.Settings.IsEnabled,
             IsDefault = context.Settings.IsDefault,
-            ResolveLaunchAsync = async (directory, session, token) =>
-            {
-                var command = await options.ResolveCommandAsync(null, token).ConfigureAwait(false);
-                CodexCliHomeConfig.Prepare(options.Home, nativeMode: true);
-                if (directory is null)
-                {
-                    directory = Directory.CreateDirectory(options.ProbeDirectory).FullName;
-                }
-
-                var variables = new Dictionary<string, string>(options.Settings.Environment, StringComparer.Ordinal);
-                if (session is { IsEmpty: false })
-                {
-                    foreach (var (key, value) in session.Variables) variables[key] = value;
-                }
-
-                var request = new CodexCliConnectionRequest(command, options.Home, variables,
-                    directory, options.InitializeTimeout);
-                var environment = CodexCliProcessConnectionFactory.BuildEnvironment(request, OperatingSystem.IsWindows(),
-                    Path.PathSeparator, Environment.GetEnvironmentVariable);
-                return new CodeAlta.Codex.CodexProcessOptions
-                {
-                    ExecutablePath = command.FileName,
-                    Arguments = command.StartArguments,
-                    WorkingDirectory = directory,
-                    CodexHome = options.Home,
-                    Environment = environment,
-                };
-            },
+            ResolveLaunchAsync = options.ResolveNativeLaunchAsync,
         }, context.Descriptor);
     }
 

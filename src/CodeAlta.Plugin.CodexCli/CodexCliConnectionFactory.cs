@@ -25,6 +25,9 @@ internal sealed record CodexCliConnectionRequest(
 
     /// <summary>Gets the ports of this computer the process reaches in a sandbox: the MCP server of the tools of CodeAlta.</summary>
     public IReadOnlyList<int> LocalPorts { get; init; } = [];
+
+    /// <summary>Native sessions and model probes use the CLI's inherited keys and thread database.</summary>
+    public bool InheritCodexEnvironment { get; init; }
 }
 
 /// <summary>Starts an app-server and initializes the protocol with it; tests connect a scripted one instead.</summary>
@@ -42,10 +45,8 @@ internal sealed class CodexCliProcessConnectionFactory(Logger? logger) : ICodexC
     /// <summary>The hosts of OpenAI the app-server reaches in a sandbox: the ChatGPT sign-in and its refresh, and the API.</summary>
     public static IReadOnlyList<string> VendorHosts { get; } = ["chatgpt.com", "*.chatgpt.com", "auth.openai.com", "api.openai.com"];
 
-    // Variables of the environment of CodeAlta that would tell Codex it runs inside another agent, or bill a key
-    // instead of the account the user signed in with.
-    private static readonly string[] RemovedVariables =
-        ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_CLIENT_APP", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_SQLITE_HOME"];
+    private static readonly string[] OtherAgentVariables =
+        ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_CLIENT_APP"];
 
     public async Task<CodexAppServerClient> StartAsync(CodexCliConnectionRequest request, Action<CodexServerMessage> messageHandler, CancellationToken cancellationToken)
     {
@@ -85,9 +86,18 @@ internal sealed class CodexCliProcessConnectionFactory(Logger? logger) : ICodexC
     internal static Dictionary<string, string?> BuildEnvironment(CodexCliConnectionRequest request, bool windows, char pathSeparator, Func<string, string?> processVariable)
     {
         var environment = new Dictionary<string, string?>(windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var name in RemovedVariables)
+        foreach (var name in OtherAgentVariables)
         {
             environment[name] = null;
+        }
+
+        // Managed profiles and sign-in use their own account and database. For native launches
+        // leave inherited values out of the override map so it never contains copies of host secrets.
+        if (!request.InheritCodexEnvironment)
+        {
+            environment["OPENAI_API_KEY"] = null;
+            environment["CODEX_API_KEY"] = null;
+            environment["CODEX_SQLITE_HOME"] = null;
         }
 
         // The traces of CodeAlta cover the runs of the app-server: it does not report them a second time.
