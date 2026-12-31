@@ -219,8 +219,10 @@ public sealed record PluginActivationOptions
     /// <summary>Gets the activation generation.</summary>
     public int ActivationGeneration { get; init; } = 1;
 
-    /// <summary>Gets the application database the plugins use for their records, or <see langword="null"/> for a host without one.</summary>
-    public IApplicationDatabase? ApplicationDatabase { get; init; }
+    /// <summary>Gets the application database available to built-in services, or <see langword="null"/> for a host without one.</summary>
+    internal IApplicationDatabase? ApplicationDatabase { get; init; }
+
+    internal Action<PluginBase, IApplicationDatabase, CancellationToken>? ConfigureStorage { get; init; }
 
     /// <summary>Gets the masking the plugins tell the secrets they give out (<see cref="IPluginServices.Secrets"/>); null for that of the host services.</summary>
     public IPluginSecretService? Secrets { get; init; }
@@ -321,6 +323,8 @@ public sealed class PluginRuntimeActivator
             dependencies.Add(logger);
             var lifetime = new PluginActivationLifetime(cancellationToken);
             dependencies.Add(lifetime);
+            if (sourcePackage is null && options.BuiltInFactory is not null && options.ApplicationDatabase is { } database)
+                options.ConfigureStorage?.Invoke(instance, database, lifetime.Token);
             var taskService = new PluginRuntimeTaskService(lifetime.Token, options.SessionRetentionAdmission);
             dependencies.Add(taskService);
             var hostServices = options.Services ?? new NoopPluginServices(logger);
@@ -332,11 +336,6 @@ public sealed class PluginRuntimeActivator
                     string.IsNullOrWhiteSpace(options.InstanceStateRoot) ? null : Path.Combine(options.InstanceStateRoot, "plugin-data"))
                 : null;
             if (state is not null) dependencies.Add(state);
-            // The tables of this plugin: its key decides the prefix, so it finds them again after a restart.
-            IPluginDatabase? database = options.ApplicationDatabase is { } applicationDatabase
-                ? new PluginDatabase(applicationDatabase, discoveredType.Descriptor.RuntimeKey, lifetime.Token)
-                : null;
-            if (database is not null) dependencies.Add(database);
             // Settings are available without a frontend. Keep a supplied store (and its change notifications);
             // otherwise read the same profile and configuration layers as the rest of the host.
             var settings = hostServices.Settings;
@@ -352,7 +351,6 @@ public sealed class PluginRuntimeActivator
                 hostServices,
                 taskService,
                 state,
-                database,
                 PluginContributionRegistry.PluginIdOf(discoveredType.Descriptor.RuntimeKey, sourcePackage?.PackageId),
                 options.SpaceAssignments,
                 builtIn: sourcePackage is null,

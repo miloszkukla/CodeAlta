@@ -309,7 +309,7 @@ internal static class StatisticsCommands
     private static async ValueTask<(StatisticsStatus Status, bool Running)?> ReadStatusAsync(StatisticsPlugin plugin, PluginAltaCommandContext context)
     {
         // Where the engine runs, the store is the one of the engine, prepared: the state is known, never the one of an engine that waits to start.
-        var store = await plugin.OpenStoreAsync(context, context.CancellationToken).ConfigureAwait(false);
+        var store = await plugin.OpenStoreAsync(context.CancellationToken).ConfigureAwait(false);
         if (plugin.Statistics is { } service)
         {
             return (service.Status, true);
@@ -321,7 +321,7 @@ internal static class StatisticsCommands
         }
 
         var meta = await store.GetAllMetaAsync(context.CancellationToken).ConfigureAwait(false);
-        var sessions = await store.ReadAsync(sql => sql.Documents?.Rows("journal").Count ?? (int)sql.ScalarLong($"SELECT COUNT(*) FROM {store.Prefix}journal"), context.CancellationToken).ConfigureAwait(false);
+        var sessions = await store.CountSessionsAsync(context.CancellationToken).ConfigureAwait(false);
         var choice = meta.GetValueOrDefault("history.choice");
         var state = string.IsNullOrEmpty(choice) ? HistoryState.NeedsChoice
             : meta.GetValueOrDefault("history.stopped") == "1" ? HistoryState.StoppedHere

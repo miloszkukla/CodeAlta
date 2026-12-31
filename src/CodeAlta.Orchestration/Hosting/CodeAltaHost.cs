@@ -606,7 +606,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
     public ArtifactCatalogIndex ArtifactCatalog { get; }
 
     /// <summary>
-    /// Gets the database of this instance for bookmarks and plugins. The session index can use a separate
+    /// Gets the database of this instance for bookmarks and Statistics. The session index can use a separate
     /// database. The host disposes the application database when it opened it.
     /// </summary>
     public ApplicationDatabase ApplicationDatabase { get; }
@@ -749,7 +749,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             }
             cancellationToken.ThrowIfCancellationRequested();
             options.StartupStep?.Invoke("Opening the database…");
-            // An ordinary CLI run shares bookmarks and plugin data with its profile and owns its session index.
+            // An ordinary CLI run shares bookmarks with its profile and owns its session index.
             applicationDatabase = options.ApplicationDatabase ?? options.PrestartedPluginRuntime?.ApplicationDatabase;
             if (applicationDatabase is null)
             {

@@ -1,6 +1,6 @@
 using CodeAlta.Plugins.Abstractions;
 
-// Data kept between the runs of CodeAlta: Services.State stores JSON files in a folder of the plugin.
+// Services.State keeps the counter as a named JSON item across restarts.
 [Plugin("saved-data", DisplayName = "Counter", Description = "Counts how often its command ran, across restarts.")]
 public sealed class CounterPlugin : PluginBase
 {
@@ -23,7 +23,7 @@ public sealed class CounterPlugin : PluginBase
 
     public override IEnumerable<PluginUiContribution> GetUiContributions()
     {
-        // A callback like this one runs often: it reads the field, never the file.
+        // This callback runs often, so it reads the value already in memory.
         yield return new PluginStatusContribution
         {
             Region = PluginUiRegion.SessionStatus,

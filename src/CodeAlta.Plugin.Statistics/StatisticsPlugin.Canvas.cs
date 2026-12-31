@@ -38,7 +38,7 @@ public sealed partial class StatisticsPlugin
     private int _buttonKind;
 
     /// <summary>Gets a value indicating whether this plugin reads the sessions: CodeAlta Desktop with an application database. Only then it has a canvas, a button and a command.</summary>
-    private bool ReadsSessions => _journals is not null && Context.Host.Frontend == PluginFrontends.Desktop && Services.Database.HasDatabase;
+    private bool ReadsSessions => _journals is not null && Context.Host.Frontend == PluginFrontends.Desktop && _store is not null;
 
     /// <inheritdoc />
     public override IEnumerable<PluginCanvasContribution> GetCanvases()

@@ -17,5 +17,7 @@
     <InternalsVisibleTo Include="CodeAlta.Tui.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Plugin.Statistics.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
+    <InternalsVisibleTo Include="alta" />
+    <InternalsVisibleTo Include="altanode" />
   </ItemGroup>
 </Project>

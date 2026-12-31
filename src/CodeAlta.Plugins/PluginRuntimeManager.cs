@@ -61,15 +61,15 @@ public sealed record PluginRuntimeManagerOptions
     public ISessionRetentionAdmission? SessionRetentionAdmission { get; init; }
 
     /// <summary>
-    /// Gets the application database the plugins keep their records in. It is borrowed: its owner disposes it after the
-    /// runtime. When it is <see langword="null"/> and <see cref="StateRoot"/> is set, the runtime opens the database
+    /// Gets the application database shared with built-in services. Its owner disposes it after the runtime.
+    /// When it is <see langword="null"/> and <see cref="StateRoot"/> is set, the runtime opens the database
     /// of that state root itself and disposes it with its own deactivation.
     /// </summary>
     public ApplicationDatabase? ApplicationDatabase { get; init; }
 
     /// <summary>
     /// Gets the instance's <see cref="CatalogOptions.StateRoot"/> for instance-scoped plugin files and, when
-    /// <see cref="ApplicationDatabase"/> is not given, the database. A host that has neither gives its plugins no database.
+    /// <see cref="ApplicationDatabase"/> is not given, the application database.
     /// </summary>
     public string? StateRoot { get; init; }
 
@@ -228,9 +228,8 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     private (IDisposable? Protection, Exception Failure)? _retainedStartup;
 
     /// <summary>
-    /// Gets the application database the plugins were given, or <see langword="null"/> before the start and for a
-    /// host that gave none. A host that starts its plugins before the rest of its services shares this database with
-    /// them: the list of sessions and the plugins use one file.
+    /// Gets the application database used by built-in services, or <see langword="null"/> if none was opened.
+    /// A host that starts plugins early can share this database with the rest of the application.
     /// </summary>
     public ApplicationDatabase? ApplicationDatabase { get; private set; }
 
@@ -363,7 +362,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
                     discovered,
                     sourcePackage: null,
                     loadContext: null,
-                    new PluginActivationOptions { HostInfo = hostInfo, InstanceStateRoot = options.StateRoot, Services = options.Services, Config = options.Config, ProjectContext = options.ProjectContext, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = ++_activationGeneration, BuiltInFactory = builtIn.Factory, ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
+                    new PluginActivationOptions { HostInfo = hostInfo, InstanceStateRoot = options.StateRoot, Services = options.Services, Config = options.Config, ProjectContext = options.ProjectContext, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = ++_activationGeneration, BuiltInFactory = builtIn.Factory, ConfigureStorage = builtIn.ConfigureStorage, ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
                     cancellationToken)
                 .ConfigureAwait(false);
             if (activation.ActivePlugin is not null)

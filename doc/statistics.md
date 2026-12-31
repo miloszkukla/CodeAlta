@@ -11,13 +11,17 @@ canvas in CodeAlta Desktop only.
 | `JournalScanner` | `Journal/` | Streams a journal from an offset to its last complete line, parsing only what statistics need |
 | `SessionFactsReducer`, `FactBatch` | `Facts/` | Turns records into additive facts, with a small state between calls |
 | `SessionCatchUp` | `Facts/` | Scanner + reducer from a cursor to a new cursor: the one operation of the history and of the flow |
-| `StatisticsStore` | `Store/` | The plugin's tables in the application database: facts, roll-ups, runs, sessions, cursors |
+| `StatisticsStore` | `Store/` | Facts, runs, sessions and cursors through an internal `IStatisticsStore` |
 | `StatisticsEngine` (`IStatisticsService`) | `History/` | The history job, the flow, the status and controls |
 | `IStatisticsPublication` | `History/` | For a host that publishes its facts to a fleet: a revision per session and its rows, read from the store ([fleet statistics](fleet/statistics.md)) |
 | `StatisticsQueries` | `Query/` | Every question, in plain C#, independent of any transport |
 | `alta statistics` | `StatisticsCommands.cs` | The same questions as JSONL commands |
 | Canvas | `Canvas/`, `src/CodeAlta/frontend/src/statistics/` | The calls of the tab and the React canvas |
 | `StatisticsArchiveStore` | `CodeAlta.Catalog` | Durable saved statistics of deleted sessions |
+
+The built-in plugin has a dedicated storage interface. It uses SQL in the local application database
+and stores records directly as documents on document profiles. Other plugins have no access to this
+interface through the public plugin API.
 
 ## Facts: the model
 
@@ -31,9 +35,9 @@ session. Everything follows from three choices:
   millionths of their unit, so every stored number is an integer and every sum is exact. Units never mix: dollars and
   AI credits are separate.
 - **Quarter hours in UTC.** Every time-zone offset in use is a whole number of quarter hours, so a local day is an
-  exact sum of quarter hours in every zone and across daylight-saving changes. Roll-ups by local day, month and year
-  are a cache, written in the same transaction as the facts, rebuilt from the facts alone when the time zone or the
-  roll-up version changes. A journey costs a rebuild, never a reread.
+  exact sum of quarter hours in every zone and across daylight-saving changes. The local store caches roll-ups by
+  local day, month and year in the same transaction as the facts. A change to the time zone or roll-up version
+  rebuilds this cache from facts alone. Document profiles aggregate quarter hours when the report runs.
 - **Names, never content.** The store keeps counts, the names of providers, models, tools, skills and MCP servers,
   the program of a shell command, the first two words of an `alta` command, file extensions, a cleaned session
   title, and a hash of the folder of a session. No prompt, answer, tool argument, result or path is copied. A name taken out of a command is kept only when
@@ -73,7 +77,7 @@ its journal, one at a time, keeping the old numbers until each session's new row
 
 ## Concurrent updates in document storage
 
-The host gives the built-in plugin a private document scope. Each session has a revision beside
+Statistics uses its own document namespace. Each session has a revision beside
 its journal cursor, run records and quarter-hour facts. The engine reads the revision before
 opening the journal. A write checks for changes since that read, including the time spent
 computing facts. The same check protects a decision to mark a missing journal as deleted.
@@ -102,17 +106,16 @@ arrived before its record was written, therefore costs nothing.
   only. A half-written last line is left for the next read.
 - **Rewrites are detected.** A cursor remembers the fingerprint of the first line; a file that was replaced, rewound
   or shortened is read again from the start (`CatchUpResult.Restarted`).
-- **One transaction per catch-up.** The facts, the roll-ups and the new cursor are saved together
+- **One transaction per catch-up.** The store saves facts, the new cursor and any local roll-ups together
   (`StatisticsStore.ApplyAsync`): a crash between two catch-ups loses nothing and counts nothing twice. A large
   journal is read in 64 MiB chunks, one transaction each; a session read again from its start replaces its rows in one
   transaction, so the old numbers stay until the new ones are complete.
 
 ## The history and the flow
 
-The engine runs where the plugin has the journals of the instance and a database: CodeAlta Desktop
-(`StatisticsPlugin.CreateForDesktop`) and CodeAlta Node (`StatisticsPlugin.CreateForHost`, whatever the frontend the
-host gives its plugins). The TUI runs none; the desktop catches up what the terminal wrote at its next start. A host
-where nobody is asked starts with the choice "from today", made for it and kept.
+CodeAlta Desktop (`StatisticsPlugin.CreateForDesktop`) and CodeAlta Node (`StatisticsPlugin.CreateForHost`) give
+the engine access to the instance's journals and Statistics store. The TUI leaves processing to Desktop, which
+reads the terminal's journals at its next start. A host that cannot ask the user saves "from today" as its choice.
 
 - **Nothing is read before the user chooses** how much history to read (everything, the last N days, or from today).
   The choice, its floor, a pause and a stop survive restarts. Reading more history later replaces the sessions read
@@ -133,9 +136,9 @@ where nobody is asked starts with the choice "from today", made for it and kept.
 - **A deleted journal keeps its facts**, marked deleted; `history forget-deleted` removes unsaved ones.
 - **Saved statistics.** When the runtime deletes an expired session, it asks the plugin first
   (`ISessionStatisticsRetirementArchive`): a session read to the end of its current file has its facts saved in a
-  separate database (`saved_statistics_after_deleted_sessions/archives.sqlite3`), outside the recoverable application
-  database. That archive fails closed: integrity and digests are checked on every read, and a missing or damaged
-  archive stops preservation instead of being recreated empty, since that would silently lose history. Preparation is
+  separate archive. Local profiles use `saved_statistics_after_deleted_sessions/archives.sqlite3`. Document
+  profiles use immutable generations of archive documents. Both providers check integrity and digests on every read.
+  A missing or damaged archive stops preservation to avoid silently discarding history. Preparation is
   best effort and never keeps a session from being deleted. A returning journal replaces saved facts only after a
   strict full-source reread. A saved copy is read with the tables of the version it was saved with; the metrics it did
   not record are named as unavailable, never shown as zero.
@@ -145,7 +148,8 @@ where nobody is asked starts with the choice "from today", made for it and kept.
 `StatisticsQueries` answers every question of the canvas and of `alta statistics` with the same methods, from a
 `StatisticsRequest` (period in local days, frequency, comparison, filters, limit):
 
-- Counts and sums read the roll-ups; a question that needs the session, the project or the hour reads quarter hours.
+- Local queries can use cached roll-ups for counts and sums. A question that needs the session, the project or the
+  hour reads quarter hours. Document queries always aggregate the selected quarter hours.
 - **A session counts under the project CodeAlta lists it under** (`ProjectCatalog.ResolveSessionProject`): the project
   its header records when the catalog has it, otherwise the project of the catalog in its folder (a session `altacli`
   wrote where no project was), never another project of the catalog. The rule is applied with each question from the

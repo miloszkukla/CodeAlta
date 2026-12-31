@@ -81,7 +81,7 @@ internal static class DesktopPlugins
         {
             Id = "statistics", DisplayName = "Statistics",
             Description = "Projects transient per-turn and session statistics from normalized agent events.",
-            PluginType = typeof(StatisticsPlugin), Factory = static () => new StatisticsPlugin(),
+            PluginType = typeof(StatisticsPlugin), ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach, Factory = static () => new StatisticsPlugin(),
         },
         new()
         {
@@ -229,7 +229,7 @@ internal static class DesktopPlugins
         {
             Id = "statistics", DisplayName = "Statistics",
             Description = "Projects transient per-turn and session statistics from normalized agent events, and keeps the statistics of every session.",
-            PluginType = typeof(StatisticsPlugin), Factory = () => archives is null
+            PluginType = typeof(StatisticsPlugin), ConfigureStorage = CodeAlta.Plugin.Statistics.Store.StatisticsStore.Attach, Factory = () => archives is null
                 ? StatisticsPlugin.CreateForDesktop(journals) : StatisticsPlugin.CreateForDesktop(journals, archives),
         };
     }
@@ -334,8 +334,6 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
     public IPluginUiService Ui => _ui;
 
     public IPluginStateStore State => _inner.State;
-
-    public IPluginDatabase Database => _inner.Database;
 
     public IPluginWorkspaceService Workspace { get; } = new RunWorkspace(ui);
 

@@ -126,7 +126,7 @@ A failed build shows the compiler errors under the plugin, with their line, and 
   <figcaption class="small text-secondary mt-2">The folder of a plugin in the code editor.</figcaption>
 </figure>
 
-A reload starts the plugin again, with new fields. Keep small documents with `Services.State` and [typed records](#typed-records) with `Services.Database`.
+A reload starts a fresh instance of the plugin. Save small items that should survive a reload with [`Services.State`](#plugin-state).
 
 ### Share plugins through Git
 
@@ -491,15 +491,6 @@ Services.Settings.Changed += (_, change) => Logger.Info($"{change.Key} changed")
 Override `InitializeAsync`, `OnActivatedAsync`, `OnDeactivatingAsync` and `DisposeAsync` only when the plugin owns something to set up or release.
 
 - Start background work with `Tasks.Run(...)`, never an untracked `Task.Run`, so CodeAlta can cancel it on reload or unload. Set `PluginTaskOptions.SessionRetentionIndependent = true` only for work that never starts, resumes, queues or changes sessions; leave it false when unsure.
-- `Services.State` keeps the plugin's data as JSON across runs and reloads. `PluginStateScope.User` stores under `~/.alta/plugin-data/`, and `PluginStateScope.Project` under `<project>/.alta/plugin-data/`. Use `PluginStateScope.Instance` for state that belongs only to the running instance, such as a port's tunnel identity. It uses `~/.alta/dev/plugin-data/` in the developer instance and the same folder as user state when the roots are the same:
-
-  ```csharp
-  var notes = await Services.State.ReadJsonAsync<List<string>>(PluginStateScope.User, "notes", cancellationToken) ?? [];
-  await Services.State.WriteJsonAsync(PluginStateScope.User, "notes", notes, cancellationToken);
-  ```
-
-- Use `Services.Database` for [typed records](#typed-records) you want to filter or change together. Turning off a plugin keeps its records.
-
 - In CodeAlta Desktop, `Services.Providers.List()` gives the enabled providers and `ReadUsageAsync` the [subscription usage](../model-providers/readme.md#subscription-usage) of one, as Settings shows it. `Favorite` is null until the window is open. A reading can start the command-line program of the provider: ask from a command or a background task, and keep the result for rendering.
 
   ```csharp
@@ -515,53 +506,32 @@ Override `InitializeAsync`, `OnActivatedAsync`, `OnDeactivatingAsync` and `Dispo
 - `Logger` writes to the CodeAlta log.
 - Keep no static references to host objects, and no secrets in plugin source.
 
-### Typed records
+### Plugin state
 
-**Breaking change in host API 2.0.0.** The plugin database API now uses typed collections. If your source plugin used database connection callbacks, port its reads and writes to collections, then [build and reload](#build-and-reload) it. Rebuilding does not convert existing tables to records.
-
-Each plugin can query only its own collections. Start each collection name with a lowercase ASCII letter and use only lowercase ASCII letters, digits and underscores, up to 100 characters. Record IDs are case-sensitive.
-
-Add these imports at the top of `plugin.cs` and declare the record and its JSON context outside the plugin class. The .NET SDK generates the serializer when CodeAlta builds the plugin.
+Use `Services.State` to keep small JSON items across restarts and reloads. For example, a command can add a note to the user's list.
 
 ```csharp
-using System.Text.Json.Serialization;
-using CodeAlta.Core.Storage;
-using CodeAlta.Plugins.Abstractions;
-
-internal sealed record Note(string Title);
-
-[JsonSerializable(typeof(Note))]
-internal sealed partial class NoteJson : JsonSerializerContext;
+var state = Services.State;
+var notes = await state.ReadJsonAsync<List<string>>(PluginStateScope.User, "notes", cancellationToken) ?? [];
+notes.Add("Trip to Oslo");
+await state.WriteJsonAsync(PluginStateScope.User, "notes", notes, cancellationToken);
 ```
 
-In an async callback with a cancellation token named `token`, create a draft if it is missing and find notes by title. A filter names the field as it appears in JSON.
+Give each item a single name. `"notes"` and `"notes.json"` refer to the same item. `ReadJsonAsync<T>` returns the default value of `T` for a missing item. `WriteJsonAsync` replaces the whole item. If multiple callbacks can update the same item, serialize their reads and writes to avoid overwriting changes. Use `DeleteAsync` to remove it.
 
-```csharp
-var db = Services.Database;
-if (!db.HasDatabase) return;
-var notes = db.Collection("notes", NoteJson.Default.Note);
-if (await notes.GetAsync("draft", token) is null)
-    await notes.PutAsync("draft", new Note("Trip to Oslo"), "", token);
+Choose a `PluginStateScope` for each item.
 
-var trips = await notes.QueryAsync(
-    [new ProfileFilter(nameof(Note.Title), "Trip", ProfileComparison.StartsWith)], token);
-```
+{.table}
+| Scope | Where the plugin keeps the item |
+| --- | --- |
+| `User` | Under `~/.alta/plugin-data/<plugin>/`, shared by instances using that profile |
+| `Instance` | Under the instance's state root, for example `~/.alta/dev/plugin-data/<plugin>/` for a developer instance. Use this for a tunnel identity. When the roots match, `Instance` and `User` share the same directory. |
+| `Project` | Under `<project>/.alta/plugin-data/<plugin>/` for a project plugin's own project or the selected project |
+| `Session` | Under `sessions/<session>/` in the plugin's user directory for the selected session |
 
-- `GetAsync` returns `null` for a missing ID. Each record has an `Id`, a typed `Value` and a `Version`.
-- `QueryAsync` returns records that match every filter, ordered by ID. Use equality, prefix or range comparisons. An empty filter list selects the whole collection.
-- `PutAsync` returns the new version. Pass `""` to create only if the ID is free, the version you read to guard an update, or `null` to write unconditionally.
-- `DeleteAsync` accepts a saved version or `null` for an unconditional delete. The empty string is reserved for creation.
+Project and session operations throw when the required project or session is unavailable. Use the state methods for all reads and writes. The directory returned by `GetDirectory` can be a logical name with no folder on disk.
 
-Use `CommitAsync` to apply related changes together. This moves the draft to a new ID only if the destination is free and the draft is unchanged.
-
-```csharp
-var draft = await notes.GetAsync("draft", token);
-if (draft is null) return;
-await db.CommitAsync(
-    [notes.Put("published", draft.Value, ""), notes.Delete(draft.Id, draft.Version)], token);
-```
-
-If a version check fails, the host throws `ProfileConflictException` and applies none of the batch. Read the affected records again before deciding whether to retry.
+**Breaking change in host API 2.0.0.** The host no longer provides a shared database API to plugins. If your source plugin used it, port its storage code, then [build and reload](#build-and-reload). Existing tables are not converted to plugin state.
 
 ## When it does not start
 

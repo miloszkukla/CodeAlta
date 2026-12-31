@@ -6,14 +6,14 @@ using CodeAlta.Plugin.Statistics.Facts;
 
 namespace CodeAlta.Plugin.Statistics.Store;
 
-internal sealed partial class StatisticsStore
+internal abstract partial class StatisticsStore
 {
     private readonly StatisticsArchiveStore? _archives;
 
     private int _archivePayloadsRead;
 
-    internal bool HasArchive => _archives is not null;
-    internal int SavedSessions { get; private set; }
+    public bool HasArchive => _archives is not null;
+    public int SavedSessions { get; private set; }
 
     // How many saved payloads this store deserialized: a start with nothing to import reads none.
     internal int ArchivePayloadsRead => Volatile.Read(ref _archivePayloadsRead);
@@ -52,7 +52,7 @@ internal sealed partial class StatisticsStore
     internal static string[] CurrentMetrics()
         => [.. FactTables.All.SelectMany(table => table.Measures.Select(measure => table.Name + "." + measure.Name)), "extreme", "run", "run.skipped_ms", "session.lineage", "run.exec_calls", "run.generation", "session.script_run", "script_run"];
 
-    internal async ValueTask<StatisticsArchiveEntry> SaveArchiveAsync(string sessionId, SessionStatisticsSource? source, CancellationToken token)
+    public async ValueTask<StatisticsArchiveEntry> SaveArchiveAsync(string sessionId, SessionStatisticsSource? source, CancellationToken token)
     {
         if (_archives is null)
         {
@@ -67,7 +67,7 @@ internal sealed partial class StatisticsStore
         return entry;
     }
 
-    internal async ValueTask<bool> VerifyArchiveAsync(SessionStatisticsRetirementReceipt receipt, CancellationToken token)
+    public async ValueTask<bool> VerifyArchiveAsync(SessionStatisticsRetirementReceipt receipt, CancellationToken token)
     {
         if (_archives is null)
         {
@@ -86,7 +86,7 @@ internal sealed partial class StatisticsStore
         return payload.FullSourceVerified && payload.FactsVersion == SessionFactsState.CurrentVersion;
     }
 
-    internal async ValueTask<bool> ReconcileDeletedArchiveAsync(SessionStatisticsRetirementReceipt receipt, bool artifactsRemaining, CancellationToken token)
+    public async ValueTask<bool> ReconcileDeletedArchiveAsync(SessionStatisticsRetirementReceipt receipt, bool artifactsRemaining, CancellationToken token)
     {
         if (_archives is null || !await _archives.RecordDeletionAsync(receipt, artifactsRemaining, token).ConfigureAwait(false)) return false;
         await MarkDeletedAsync([receipt.Source.SessionId], token).ConfigureAwait(false);
@@ -208,7 +208,7 @@ internal sealed partial class StatisticsStore
     }
 
     // With a session, only that session's saved copy is considered.
-    internal async ValueTask RestoreArchivesAsync(CancellationToken token, IReadOnlySet<string>? present = null, string? sessionId = null)
+    public async ValueTask RestoreArchivesAsync(CancellationToken token, IReadOnlySet<string>? present = null, string? sessionId = null)
     {
         List<SavedArchive>? archives = null;
         if (present is not null && _archives is not null && sessionId is null)
@@ -365,7 +365,7 @@ internal sealed partial class StatisticsStore
             ? docs.Get("archive", sessionId)?.Number("effective") == 1
             : sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0 AND effective=1", sessionId) != 0, token);
 
-    internal ValueTask<bool> HasArchivedGenerationAsync(string sessionId, CancellationToken token)
+    public ValueTask<bool> HasArchivedGenerationAsync(string sessionId, CancellationToken token)
         => ReadAsync(sql => sql.Documents is { } docs
             ? docs.Get("archive", sessionId) is not null
             : sql.ScalarLong($"SELECT COUNT(*) FROM {Table("archive")} WHERE session_id=@p0", sessionId) != 0, token);

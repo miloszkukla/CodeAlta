@@ -257,7 +257,6 @@ internal sealed class PluginRuntimeServices : IPluginServices
 
     private readonly IPluginServices _inner;
     private readonly IPluginStateStore? _state;
-    private readonly IPluginDatabase? _database;
 
     public PluginRuntimeServices(
         Logger logger,
@@ -267,7 +266,6 @@ internal sealed class PluginRuntimeServices : IPluginServices
         IPluginServices inner,
         IPluginTaskService tasks,
         IPluginStateStore? state = null,
-        IPluginDatabase? database = null,
         string? pluginId = null,
         Func<CodeAlta.Catalog.SpaceAssignments>? spaceAssignments = null,
         bool builtIn = false,
@@ -280,7 +278,6 @@ internal sealed class PluginRuntimeServices : IPluginServices
         Logger = logger;
         _inner = inner;
         _state = state;
-        _database = database;
         Tasks = tasks;
         Alta = new PluginRuntimeAltaService(pluginRuntimeKey, scope, scopeProjectId, inner.Alta);
         // The host that shows canvases tells each plugin's service apart: a plugin only sees its own.
@@ -308,9 +305,6 @@ internal sealed class PluginRuntimeServices : IPluginServices
 
     // The store of the host when it has one; else the files of this plugin.
     public IPluginStateStore State => _state ?? _inner.State;
-
-    // The tables of this plugin when the host has a database; else what the host gave, which has none.
-    public IPluginDatabase Database => _database ?? _inner.Database;
 
     // The workspace of the host, which tells the folders a sub-project inherits from when the runtime knows them.
     public IPluginWorkspaceService Workspace => _workspace ??= InheritedProjectRoots is { } inherited ? new InheritingWorkspace(_inner.Workspace, inherited) : _inner.Workspace;

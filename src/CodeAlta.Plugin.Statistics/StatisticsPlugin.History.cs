@@ -21,7 +21,13 @@ public sealed partial class StatisticsPlugin
     // The clock of the engine and of the events of a canvas; null for the one of the system. Tests give one they move by hand.
     private readonly TimeProvider? _time;
     private StatisticsEngine? _engine;
+    private IStatisticsStore? _store;
     private PluginTaskHandle? _job;
+
+    internal StatisticsArchiveStore? Archives => _archives;
+
+    internal void AttachStore(IStatisticsStore store)
+        => _store = store ?? throw new ArgumentNullException(nameof(store));
 
     private StatisticsPlugin(ISessionJournalCatalog journals)
     {
@@ -109,15 +115,14 @@ public sealed partial class StatisticsPlugin
     public override ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
     {
         // The engine runs where the plugin was given the journals: CodeAlta Desktop, or a host without a window made for it.
-        if (_journals is null || (_defaultChoice is null && Context.Host.Frontend != PluginFrontends.Desktop) || !Services.Database.HasDatabase)
+        if (_journals is null || (_defaultChoice is null && Context.Host.Frontend != PluginFrontends.Desktop) || _store is null)
         {
             return ValueTask.CompletedTask;
         }
 
         var directory = new AltaProjectDirectory(Services.Alta);
         _directory = directory;
-        var store = new StatisticsStore(Services.Database, new LocalDays(TimeZoneInfo.Local), _archives);
-        var engine = new StatisticsEngine(store, _journals, new StatisticsEngineOptions
+        var engine = new StatisticsEngine(_store, _journals, new StatisticsEngineOptions
         {
             Logger = Logger,
             Time = _time ?? TimeProvider.System,
@@ -205,12 +210,12 @@ public sealed partial class StatisticsPlugin
             return engine.Queries;
         }
 
-        var store = await OpenStoreAsync(context, cancellationToken).ConfigureAwait(false);
-        return store is null ? null : new StatisticsQueries(store, new AltaProjectDirectory(context.Services.Alta));
+        var store = await OpenStoreAsync(cancellationToken).ConfigureAwait(false);
+        return store?.CreateQueries(new AltaProjectDirectory(context.Services.Alta));
     }
 
     /// <summary>Opens the store over the database the host gives the plugin; null when the host has none.</summary>
-    internal async ValueTask<StatisticsStore?> OpenStoreAsync(PluginAltaCommandContext context, CancellationToken cancellationToken)
+    internal async ValueTask<IStatisticsStore?> OpenStoreAsync(CancellationToken cancellationToken)
     {
         if (_engine is { } engine)
         {
@@ -218,14 +223,8 @@ public sealed partial class StatisticsPlugin
             return engine.Store;
         }
 
-        var database = context.Services.Database;
-        if (!database.HasDatabase)
-        {
-            return null;
-        }
-
-        var store = new StatisticsStore(database, new LocalDays(TimeZoneInfo.Local), _archives);
-        await store.InitializeAsync(cancellationToken).ConfigureAwait(false);
-        return store;
+        if (_store is null) return null;
+        await _store.InitializeAsync(restoreArchives: true, cancellationToken).ConfigureAwait(false);
+        return _store;
     }
 }

@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Hosting;
@@ -80,7 +79,7 @@ public sealed class CodeAltaHostTests
     }
 
     [TestMethod]
-    public async Task CreateAsync_OpensTheApplicationDatabaseOfItsStateRootAndSharesItWithItsPlugins()
+    public async Task CreateAsync_SharesTheStateRootDatabaseWithTheSessionIndexAndPluginRuntime()
     {
         using var temp = TempDirectory.Create();
         var projectRoot = Path.Combine(temp.Path, "project");
@@ -101,22 +100,11 @@ public sealed class CodeAltaHostTests
         await using (var host = await CodeAltaHost.CreateAsync(options, CancellationToken.None))
         {
             database = host.ApplicationDatabase;
-            var plugin = host.PluginRuntime.ActivePlugins.Single();
-            var pluginDatabase = plugin.RuntimeContext.Services.Database;
-
             Assert.AreEqual(Path.Combine(developerState, "data", "alta.sqlite3"), database.DatabasePath);
+            Assert.AreEqual("builtin:sample", host.PluginRuntime.ActivePlugins.Single().Descriptor.RuntimeKey);
             Assert.AreSame(database, host.PluginRuntime.ApplicationDatabase);
-            Assert.IsTrue(pluginDatabase.HasDatabase);
-            var notes = pluginDatabase.Collection("notes", HostPluginJsonContext.Default.HostPluginNote);
-            var note = new HostPluginNote("Developer instance");
-            var version = await notes.PutAsync("one", note, "").ConfigureAwait(false);
-            // The list of sessions and the plugin write to one file.
+            Assert.AreSame(database, host.SessionViewCatalog.JournalStore.ApplicationDatabase);
             await host.SessionViewCatalog.JournalStore.CreateSessionStore().ListSessionsAsync().ToArrayAsync().ConfigureAwait(false);
-            var reader = new CodeAlta.Plugins.PluginDatabase(database, "builtin:sample");
-            var saved = await reader.Collection("notes", HostPluginJsonContext.Default.HostPluginNote).GetAsync("one").ConfigureAwait(false);
-            Assert.IsNotNull(saved);
-            Assert.AreEqual(note, saved.Value);
-            Assert.AreEqual(version, saved.Version);
             Assert.AreEqual(12, await database.GetVersionAsync("session_cache").ConfigureAwait(false));
         }
 
@@ -520,8 +508,3 @@ public sealed class CodeAltaHostTests
         }
     }
 }
-
-internal sealed record HostPluginNote(string Text);
-
-[JsonSerializable(typeof(HostPluginNote))]
-internal sealed partial class HostPluginJsonContext : JsonSerializerContext;

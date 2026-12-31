@@ -108,7 +108,7 @@ public sealed class GenerationStatisticsTests
         {
             foreach (var column in new[] { "tokens_per_second", "generation_ticks", "estimated_output_tokens", "reported_generation_tokens", "ttft_ticks" })
                 sql.Execute($"ALTER TABLE {table} DROP COLUMN {column}");
-            sql.Execute("UPDATE app_meta SET version = 7 WHERE owner = @p0", harness.Database.Owner);
+            sql.Execute("UPDATE app_meta SET version = 7 WHERE owner = @p0", StatisticsStore.Owner);
         });
         await harness.ReopenAsync();
         Assert.AreEqual(1L, await harness.Store.ReadAsync(sql => sql.ScalarLong($"SELECT COUNT(*) FROM {table} WHERE reported_generation_tokens IS NULL AND output_tokens = 20 AND tokens_per_second IS NULL AND ttft_ticks IS NULL")));

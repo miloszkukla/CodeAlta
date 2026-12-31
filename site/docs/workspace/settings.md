@@ -239,12 +239,15 @@ Leave the switch unset or choose `FileSystem` to use local storage. Switching pr
 other provider's data in place. If RavenDB is unavailable, CodeAlta reports a storage error.
 There is no background copy or offline fallback.
 
-Each [typed plugin record](../plugins/developers.md#typed-records) is a separate document in
-`CodeAltaPluginRecords`. Inspect its fields under `Data.Value` in RavenDB Studio. Plugins can
-update different records independently. A version check protects each conditional write, and a
-conflict rejects the entire batch. Plugins that used SQL callbacks must be ported and rebuilt for
-host API 2.0.0. Existing SQL data stays in its original profile and is never imported automatically.
-The built-in Statistics plugin uses its own documents. Files a plugin opens independently stay on disk.
+Plugins can keep small JSON items with [`Services.State`](../plugins/developers.md#plugin-state).
+For example, the `saved-data` sample's user counter appears under `Data.Runs` in the
+`CodeAltaPluginState` collection. Project state follows the project storage setting. Files a
+plugin opens directly stay on disk. Host API 2.0.0 removes the shared plugin database API.
+Source plugins that used it need to be ported and rebuilt. Existing data stays in its original
+profile and is never imported automatically.
+
+The built-in [Statistics plugin](../plugins/statistics.md) stores its facts, runs, sessions and
+journal cursors directly in RavenDB. Reports aggregate the selected quarter hours.
 
 Settings, catalogs, journals, managed attachments, artifacts, application database records, shared
 locks and application logs live in RavenDB. Keep the operating system and paths consistent when

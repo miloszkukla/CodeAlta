@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace CodeAlta.Plugins.Abstractions.Tests;
 
@@ -103,19 +102,6 @@ public sealed class PluginCanvasContractTests
     }
 
     [TestMethod]
-    public async Task Services_GiveADatabaseThatSaysItHasNoneToAHostThatDoesNotKnowTheDatabase()
-    {
-        // A host written before plugin storage existed implements IPluginServices without this member.
-        IPluginServices old = new OldHost();
-
-        Assert.AreSame(NoopPluginDatabase.Instance, old.Database);
-        Assert.IsFalse(old.Database.HasDatabase, "a plugin asks before it uses its collections");
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-            await old.Database.Collection("actions", CanvasTestJsonContext.Default.PluginCanvasAction).GetAsync("one"));
-        Assert.IsFalse(NoopPluginServices.Create().Database.HasDatabase);
-    }
-
-    [TestMethod]
     public void OpenOptions_FocusTheTabByDefault()
     {
         var options = new PluginCanvasOpenOptions { Input = JsonDocument.Parse("{\"a\":1}").RootElement };
@@ -202,6 +188,3 @@ public sealed class PluginCanvasContractTests
         public override ValueTask InvalidateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }
 }
-
-[JsonSerializable(typeof(PluginCanvasAction))]
-internal sealed partial class CanvasTestJsonContext : JsonSerializerContext;

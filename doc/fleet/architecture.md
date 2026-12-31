@@ -168,8 +168,8 @@ New code, by layer (names to confirm in the first sub-plan):
 | `src/CodeAlta/Desktop/Fleet`, `frontend/src/fleet` | Remote sessions in the window, the setup assistant, the host side of the console | Fleet |
 
 Two engines leave the desktop for libraries every host runs, so that nodes run them too: the **automation engine**
-(today desktop-only) and the **statistics engine** of the Statistics plugin, which any host with journals and a
-database runs (`StatisticsPlugin.CreateForHost`: CodeAlta Node among its built-in plugins).
+(today desktop-only) and the **statistics engine** of the Statistics plugin. CodeAlta Node starts the latter with
+`StatisticsPlugin.CreateForHost` and gives it access to the node's journals and dedicated Statistics store.
 
 Two boundaries matter and get guardrail tests (`ArchitectureGuardrailTests`):
 

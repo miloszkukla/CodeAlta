@@ -4,26 +4,26 @@ using CodeAlta.Catalog;
 using CodeAlta.Core.Storage;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Journal;
+using CodeAlta.Plugin.Statistics.Query;
 using CodeAlta.Plugins.Abstractions;
 using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Plugin.Statistics.Store;
 
 /// <summary>
-/// The tables of the Statistics plugin in the application database: the facts per session and quarter hour, the roll-ups per local day,
-/// month and year, the sessions and their runs, and where the reading of each journal stopped. Saving one catch-up of a session (its
-/// facts, the roll-ups, the cursor) is one write transaction.
+/// Stores Statistics facts, sessions, runs and journal cursors. Each session update commits as one transaction.
+/// Document reports aggregate quarter-hour facts on demand. SQLite also maintains roll-ups for days, months and years.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The roll-ups are maintained in the same transaction as the facts: the rows a catch-up adds are added to its quarter hours, its local
+/// SQLite maintains roll-ups in the same transaction as the facts: the rows a catch-up adds are added to its quarter hours, its local
 /// days, its months and its years. When a session is replaced (a rewritten file, a new version of the facts) the roll-ups of the days
 /// it touched are added up again from the quarter hours of every session, because a largest value cannot be taken away. When the
 /// version of the roll-ups or the time zone changes, every roll-up is added up again from the facts alone.
 /// </para>
 /// <para>No row holds text of a session but its title, in the form <see cref="SessionTitles.Clean"/> gives it, and the name of its project.</para>
 /// </remarks>
-internal sealed partial class StatisticsStore
+internal abstract partial class StatisticsStore : IStatisticsStore
 {
     /// <summary>The version of the tables, kept by the host for the plugin.</summary>
     public const int SchemaVersion = 8;
@@ -42,42 +42,41 @@ internal sealed partial class StatisticsStore
     /// session that got it, in the order of their identifiers (empty to start). Absent when none waits, as in a store created with
     /// the column.
     /// </summary>
-    public const string FolderBackfillKey = "folders.backfill_after";
+    public const string FolderBackfillKey = IStatisticsStore.FolderBackfillKey;
 
     internal const string DataUpdatedKey = "data.updated_ms";
-    internal const string CompleteFromKey = "history.complete_from_day";
-    private readonly IPluginStorage _database;
-    private readonly PluginDocumentScope? _documentScope;
-    private readonly SemaphoreSlim _documentWriter = new(1, 1);
+    internal const string CompleteFromKey = IStatisticsStore.CompleteFromKey;
+    internal const string Owner = "plugin:statistics";
+    internal const string TablePrefix = "statistics_";
 
-    /// <summary>Initializes the store over the database of the plugin.</summary>
-    /// <param name="database">The database service the host gives the plugin.</param>
-    /// <param name="days">The local days of the time zone of the roll-ups.</param>
-    /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    /// <exception cref="InvalidOperationException">The host does not provide storage for the built-in Statistics plugin.</exception>
-    public StatisticsStore(IPluginDatabase database, LocalDays days)
-        : this(database, days, null)
+    protected StatisticsStore(LocalDays days, StatisticsArchiveStore? archives, CancellationToken lifetime)
     {
-    }
-
-    internal StatisticsStore(IPluginDatabase database, LocalDays days, StatisticsArchiveStore? archives)
-    {
-        ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(days);
-        if (!database.HasDatabase || database is not IPluginStorage storage)
-        {
-            throw new InvalidOperationException("The host does not provide storage for the built-in Statistics plugin.");
-        }
-
-        _database = storage;
-        _documentScope = storage.DocumentScope;
-        _archives = archives;
         Days = days;
-        Prefix = storage.TablePrefix;
+        _archives = archives;
+        Lifetime = lifetime;
     }
 
-    /// <summary>Gets the prefix of the tables.</summary>
-    public string Prefix { get; }
+    // Only host registrations for the built-in Statistics plugin install this callback.
+    internal static void Attach(PluginBase instance, IApplicationDatabase database, CancellationToken lifetime)
+    {
+        var statistics = (StatisticsPlugin)instance;
+        statistics.AttachStore(Create(database, new LocalDays(TimeZoneInfo.Local), statistics.Archives, lifetime));
+    }
+
+    internal static StatisticsStore Create(IApplicationDatabase database, LocalDays days,
+        StatisticsArchiveStore? archives = null, CancellationToken lifetime = default)
+        => database.Documents is { } documents
+            ? new DocumentStatisticsStore(documents, Path.Combine(database.DatabasePath, "plugins", TablePrefix), days, archives, lifetime)
+            : new SqliteStatisticsStore(database, days, archives, lifetime);
+
+    protected CancellationToken Lifetime { get; }
+    public string Prefix => TablePrefix;
+    public StatisticsQueries CreateQueries(IProjectDirectory? directory, TimeProvider? time = null)
+        => new(this, directory, time);
+
+    public ValueTask<int> CountSessionsAsync(CancellationToken cancellationToken)
+        => ReadAsync(sql => sql.Documents?.CountSessions() ?? (int)sql.ScalarLong($"SELECT COUNT(*) FROM {Table("journal")}"), cancellationToken);
 
     /// <summary>Gets the local days of the time zone of the roll-ups.</summary>
     public LocalDays Days { get; }
@@ -94,10 +93,9 @@ internal sealed partial class StatisticsStore
 
     // The engine restores the saved sessions itself once it knows which journals are present: a second pass here would only
     // read the archive again.
-    internal async ValueTask InitializeAsync(bool restoreArchives, CancellationToken cancellationToken)
+    public async ValueTask InitializeAsync(bool restoreArchives, CancellationToken cancellationToken)
     {
-        if (_documentScope is null)
-            await MigrateSqliteAsync(cancellationToken).ConfigureAwait(false);
+        await PrepareAsync(cancellationToken).ConfigureAwait(false);
 
         var version = await GetMetaAsync(RollupVersionKey, cancellationToken).ConfigureAwait(false);
         var zone = await GetMetaAsync(RollupTimeZoneKey, cancellationToken).ConfigureAwait(false);
@@ -112,110 +110,8 @@ internal sealed partial class StatisticsStore
         }
     }
 
-    private async ValueTask MigrateSqliteAsync(CancellationToken cancellationToken)
-    {
-        await _database.MigrateAsync(SchemaVersion, (connection, from, to, token) =>
-        {
-            if (from < 1)
-            {
-                using var sql = new SqlSession(connection);
-                sql.ExecuteScript(SchemaV1());
-            }
-
-            if (from < 2)
-            {
-                // The time between the start and the end of a run that is not time of the run (see RunRow.SkippedMs).
-                using var sql = new SqlSession(connection);
-                sql.Execute($"ALTER TABLE {Table("run")} ADD COLUMN skipped_ms INTEGER NOT NULL DEFAULT 0");
-            }
-
-            if (from < 3)
-            {
-                using var sql = new SqlSession(connection);
-                sql.Execute($"CREATE TABLE {Table("archive")} (session_id TEXT PRIMARY KEY, generation TEXT NOT NULL, facts_version INTEGER NOT NULL, full_source INTEGER NOT NULL, recorded_metrics TEXT NOT NULL, effective INTEGER NOT NULL, source_seen INTEGER NOT NULL)");
-            }
-
-            if (from < 4)
-            {
-                // The space a session records: a chat is counted in its own space. Sessions read before have none,
-                // and are counted in the default space, as the window lists them.
-                using var sql = new SqlSession(connection);
-                if (sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_info('{Table("session")}') WHERE name = 'space_id'") == 0)
-                    sql.Execute($"ALTER TABLE {Table("session")} ADD COLUMN space_id TEXT");
-            }
-
-            if (from < 5)
-            {
-                // The key of the folder of a session (SessionFolders): a session whose project the catalog does not have counts
-                // under the project of its folder. The sessions read before get it from the header of their journal, once, in the
-                // background (StatisticsEngine.BackfillFolderKeysAsync): their facts are not read again.
-                using var sql = new SqlSession(connection);
-                if (sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_info('{Table("session")}') WHERE name = 'folder_key'") == 0)
-                    sql.Execute($"ALTER TABLE {Table("session")} ADD COLUMN folder_key TEXT");
-                sql.Execute($"CREATE INDEX IF NOT EXISTS {Table("session")}_by_folder ON {Table("session")} (folder_key)");
-                if (from >= 1)
-                    SetMeta(sql, new Dictionary<string, string?> { [FolderBackfillKey] = string.Empty });
-            }
-
-            if (from < 6)
-            {
-                // The runs of scripts of Code Mode: their family of facts, a row per run, the calls scripts make, the exec calls of a
-                // turn and the run of the script that started a session. A store created at this version has the tables of its facts
-                // already (SchemaV1 creates every family); the sessions are read again for version 9 of the facts.
-                using var sql = new SqlSession(connection);
-                bool HasTable(string name) => sql.ScalarLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = @p0", Table(name)) != 0;
-                bool HasColumn(string table, string column) => sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_info('{Table(table)}') WHERE name = @p0", column) != 0;
-                foreach (var level in new[] { RollupLevel.Quarter, RollupLevel.Day, RollupLevel.Month, RollupLevel.Year })
-                {
-                    if (!HasTable(FactTables.Scripts.Name + level.Suffix()))
-                        sql.ExecuteScript(FactTables.Scripts.CreateSql(Prefix, level));
-                    if (!HasColumn(FactTables.Tools.Name + level.Suffix(), "script_calls"))
-                        sql.Execute($"ALTER TABLE {FactTables.Tools.TableName(Prefix, level)} ADD COLUMN script_calls INTEGER NOT NULL DEFAULT 0");
-                }
-
-                if (!HasColumn("run", "exec_calls"))
-                    sql.Execute($"ALTER TABLE {Table("run")} ADD COLUMN exec_calls INTEGER NOT NULL DEFAULT 0");
-                if (!HasColumn("session", "script_run_id"))
-                    sql.Execute($"ALTER TABLE {Table("session")} ADD COLUMN script_run_id TEXT");
-                sql.Execute($"CREATE INDEX IF NOT EXISTS {Table("session")}_by_script_run ON {Table("session")} (script_run_id)");
-                sql.ExecuteScript($"CREATE TABLE IF NOT EXISTS {Table("script_run")} (session_id TEXT NOT NULL, run_id TEXT NOT NULL, script TEXT NOT NULL, origin TEXT NOT NULL, title TEXT, status TEXT NOT NULL, error TEXT, "
-                    + "start_ms INTEGER NOT NULL, end_ms INTEGER, duration_ms INTEGER, resumes_run_id TEXT, provider TEXT NOT NULL, model TEXT NOT NULL, calls INTEGER NOT NULL, steps INTEGER NOT NULL, "
-                    + "steps_failed INTEGER NOT NULL, sessions INTEGER NOT NULL, wait_ms INTEGER NOT NULL, PRIMARY KEY (session_id, run_id)) WITHOUT ROWID;"
-                    + $"CREATE INDEX IF NOT EXISTS {Table("script_run")}_by_start ON {Table("script_run")} (start_ms);");
-            }
-
-            if (from < 7)
-            {
-                // The row counts of a saved session, kept with its mark: a start checks that its rows are all there without reading its
-                // saved copy. A mark written before has none, and gets them at the next start that finds its rows.
-                using var sql = new SqlSession(connection);
-                if (sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_info('{Table("archive")}') WHERE name = 'row_counts'") == 0)
-                    sql.Execute($"ALTER TABLE {Table("archive")} ADD COLUMN row_counts TEXT");
-            }
-
-            if (from < 8)
-            {
-                using var sql = new SqlSession(connection);
-                // Earlier journals have no request timing. Keep their turn output, but never
-                // use it as the numerator of a rate without its matching generation interval.
-                var run = Table("run");
-                bool HasRunColumn(string column) => sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_xinfo('{run}') WHERE name = '{column}'") > 0;
-                if (!HasRunColumn("generation_ticks"))
-                    sql.Execute($"ALTER TABLE {run} ADD COLUMN generation_ticks INTEGER");
-                if (!HasRunColumn("estimated_output_tokens"))
-                    sql.Execute($"ALTER TABLE {run} ADD COLUMN estimated_output_tokens INTEGER");
-                if (!HasRunColumn("reported_generation_tokens"))
-                    sql.Execute($"ALTER TABLE {run} ADD COLUMN reported_generation_tokens INTEGER");
-                if (!HasRunColumn("ttft_ticks"))
-                    sql.Execute($"ALTER TABLE {run} ADD COLUMN ttft_ticks INTEGER");
-                if (!HasRunColumn("tokens_per_second"))
-                    sql.Execute($"ALTER TABLE {run} ADD COLUMN tokens_per_second REAL GENERATED ALWAYS AS "
-                        + $"(CASE WHEN generation_ticks >= {AgentGenerationSample.MinimumRateTicks} THEN COALESCE(reported_generation_tokens, estimated_output_tokens) * {TimeSpan.TicksPerSecond}.0 / generation_ticks END) VIRTUAL");
-            }
-
-            return ValueTask.CompletedTask;
-        }, cancellationToken).ConfigureAwait(false);
-    }
+    protected virtual ValueTask PrepareAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    protected virtual ValueTask<long?> ReadRevisionAsync(CancellationToken cancellationToken) => ValueTask.FromResult<long?>(null);
 
     /// <summary>Gets a value of the <c>meta</c> table.</summary>
     /// <param name="key">The key.</param>
@@ -251,7 +147,7 @@ internal sealed partial class StatisticsStore
     /// <param name="limit">The most sessions listed.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The sessions, in the order of their identifiers.</returns>
-    internal ValueTask<IReadOnlyList<string>> ListSessionsWithoutFolderAsync(string after, int limit, CancellationToken cancellationToken = default)
+    public ValueTask<IReadOnlyList<string>> ListSessionsWithoutFolderAsync(string after, int limit, CancellationToken cancellationToken = default)
         => ReadAsync<IReadOnlyList<string>>(
             sql => sql.Documents is { } docs
                 ? docs.Rows("session").Where(r => r["folder_key"] is null)
@@ -264,7 +160,7 @@ internal sealed partial class StatisticsStore
     /// <param name="after">The last session the backfill looked at; null when it is over.</param>
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task representing the write.</returns>
-    internal ValueTask SetFolderKeysAsync(IReadOnlyList<(string SessionId, string FolderKey)> keys, string? after, CancellationToken cancellationToken = default)
+    public ValueTask SetFolderKeysAsync(IReadOnlyList<(string SessionId, string FolderKey)> keys, string? after, CancellationToken cancellationToken = default)
         => WriteAsync(
             sql =>
             {
@@ -304,68 +200,9 @@ internal sealed partial class StatisticsStore
             [DataUpdatedKey] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
         });
 
-    /// <summary>Runs a read on a connection of its own.</summary>
-    /// <typeparam name="T">The result type.</typeparam>
-    /// <param name="read">The read.</param>
-    /// <param name="cancellationToken">A token to cancel the read.</param>
-    /// <returns>The result.</returns>
-    public async ValueTask<T> ReadAsync<T>(Func<SqlSession, T> read, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(read);
-        if (_documentScope is { } scope)
-        {
-            return await Task.Run(() =>
-            {
-                for (var attempt = 0; attempt < 3; attempt++)
-                {
-                    var documents = new StatisticsDocuments(scope, cancellationToken);
-                    using var session = new SqlSession(documents);
-                    var result = read(session);
-                    if (documents.Current) return result;
-                }
-                throw new ProfileConflictException();
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        return await _database.ReadAsync((connection, token) =>
-        {
-            using var sql = new SqlSession(connection);
-            return ValueTask.FromResult(read(sql));
-        }, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Runs a write in one transaction, in turn with the other writers of the application.</summary>
-    /// <param name="write">The write.</param>
-    /// <param name="cancellationToken">A token to cancel the write.</param>
-    /// <returns>A task representing the write.</returns>
-    public async ValueTask WriteAsync(Action<SqlSession> write, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(write);
-        if (_documentScope is { } scope)
-        {
-            await _documentWriter.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                await Task.Run(() =>
-                {
-                    var documents = new StatisticsDocuments(scope, cancellationToken);
-                    using var session = new SqlSession(documents);
-                    write(session);
-                    documents.Commit();
-                }, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                _documentWriter.Release();
-            }
-            return;
-        }
-        await _database.WriteAsync((connection, token) =>
-        {
-            using var sql = new SqlSession(connection);
-            write(sql);
-            return ValueTask.CompletedTask;
-        }, cancellationToken).ConfigureAwait(false);
-    }
+    // An implementation detail shared with the report builder. Neither callback is on IStatisticsStore.
+    internal abstract ValueTask<T> ReadAsync<T>(Func<SqlSession, T> read, CancellationToken cancellationToken = default);
+    internal abstract ValueTask WriteAsync(Action<SqlSession> write, CancellationToken cancellationToken = default);
 
     /// <summary>Gets where the reading of every journal stopped.</summary>
     /// <param name="cancellationToken">A token to cancel the read.</param>
@@ -373,7 +210,7 @@ internal sealed partial class StatisticsStore
     public async ValueTask<IReadOnlyDictionary<string, JournalRow>> ListJournalsAsync(CancellationToken cancellationToken = default)
         => (await ReadCursorsAsync(cancellationToken).ConfigureAwait(false)).Rows;
 
-    internal ValueTask<(IReadOnlyDictionary<string, JournalRow> Rows, long? Revision)> ReadCursorsAsync(CancellationToken cancellationToken)
+    public ValueTask<(IReadOnlyDictionary<string, JournalRow> Rows, long? Revision)> ReadCursorsAsync(CancellationToken cancellationToken)
         => ReadAsync<(IReadOnlyDictionary<string, JournalRow>, long?)>(
             sql => sql.Documents is { } docs
                 ? (docs.Rows("journal").Select(ReadJournal).ToDictionary(row => row.SessionId, StringComparer.OrdinalIgnoreCase), docs.Revision)
@@ -387,11 +224,14 @@ internal sealed partial class StatisticsStore
     public async ValueTask<JournalRow?> GetJournalAsync(string sessionId, CancellationToken cancellationToken = default)
         => (await ReadCursorAsync(sessionId, cancellationToken).ConfigureAwait(false)).Row;
 
-    internal ValueTask<(JournalRow? Row, long? Revision)> ReadCursorAsync(string sessionId, CancellationToken cancellationToken, bool restart = false)
+    private async ValueTask<(JournalRow?, long?)> RestartCursorAsync(CancellationToken cancellationToken)
+        => (null, await ReadRevisionAsync(cancellationToken).ConfigureAwait(false));
+
+    public ValueTask<(JournalRow? Row, long? Revision)> ReadCursorAsync(string sessionId, CancellationToken cancellationToken, bool restart = false)
     {
-        if (restart && _documentScope is null) return ValueTask.FromResult<(JournalRow?, long?)>((null, null));
+        if (restart) return RestartCursorAsync(cancellationToken);
         return ReadAsync<(JournalRow?, long?)>(sql => sql.Documents is { } docs
-                ? (!restart && docs.Get("journal", sessionId) is { } row ? ReadJournal(row) : null, docs.Revision)
+                ? (docs.Get("journal", sessionId) is { } row ? ReadJournal(row) : null, docs.Revision)
                 : (sql.Query(SelectJournal() + " WHERE session_id = @p0", ReadJournal, sessionId).FirstOrDefault(), null), cancellationToken);
     }
 
@@ -402,7 +242,7 @@ internal sealed partial class StatisticsStore
     public ValueTask MarkDeletedAsync(IReadOnlyCollection<string> sessionIds, CancellationToken cancellationToken = default)
         => MarkDeletedAsync(sessionIds, null, cancellationToken);
 
-    internal ValueTask MarkDeletedAsync(IReadOnlyCollection<string> sessionIds, long? revision, CancellationToken cancellationToken)
+    public ValueTask MarkDeletedAsync(IReadOnlyCollection<string> sessionIds, long? revision, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sessionIds);
         return sessionIds.Count == 0
@@ -537,8 +377,7 @@ internal sealed partial class StatisticsStore
     {
         // Include archive preparation in the reset's snapshot. Each archive saved here commits
         // exactly one protection mark. Any other revision change belongs to another writer.
-        var revision = _documentScope is null ? (long?)null
-            : await ReadAsync(sql => sql.Documents!.Revision, cancellationToken).ConfigureAwait(false);
+        var revision = await ReadRevisionAsync(cancellationToken).ConfigureAwait(false);
         // Validate the irreplaceable archive BEFORE clearing anything: every saved copy is read and checked (Payload).
         // Migration is idempotent and never issues deletion receipts.
         foreach (var archive in await ReadArchivesAsync(cancellationToken).ConfigureAwait(false)) _ = archive.Payload;
@@ -884,7 +723,7 @@ internal sealed partial class StatisticsStore
             reader.GetInt64(9) != 0,
             (int)reader.GetInt64(10));
 
-    private void SetMeta(SqlSession sql, IReadOnlyDictionary<string, string?> values)
+    protected void SetMeta(SqlSession sql, IReadOnlyDictionary<string, string?> values)
     {
         foreach (var (key, value) in values)
         {

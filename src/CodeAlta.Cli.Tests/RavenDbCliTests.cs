@@ -24,38 +24,6 @@ public sealed class RavenDbCliTests
     }
 
     [TestMethod]
-    public async Task PluginRecordsPersistAcrossHostsWhileEphemeralRunsStayPrivate()
-    {
-        using var first = new CliTestRoot();
-        using var second = new CliTestRoot();
-        ShareProfile(first, second);
-
-        var visits = new List<long>();
-        await VisitAsync(first);
-        await VisitAsync(second, "--ephemeral");
-        await VisitAsync(second);
-        CollectionAssert.AreEqual(new long[] { 1, 1, 2 }, visits);
-        Assert.IsFalse(File.Exists(new CatalogOptions { GlobalRoot = first.Profile }.ApplicationDatabasePath));
-        Assert.IsFalse(File.Exists(new CatalogOptions { GlobalRoot = second.Profile }.ApplicationDatabasePath));
-
-        async Task VisitAsync(CliTestRoot root, params string[] options)
-        {
-            var provider = new FakeProvider();
-            provider.Turns.Enqueue(FakeProvider.DoThenReply(async _ =>
-            {
-                var git = root.LastHost!.PluginRuntime.ActivePlugins.Single(plugin => plugin.Descriptor.RuntimeKey == "builtin:git");
-                var counts = git.RuntimeContext.Services.Database.Collection("visits", CliVisitJsonContext.Default.CliVisitCount);
-                var previous = await counts.GetAsync("runs");
-                var next = new CliVisitCount((previous?.Value.Count ?? 0) + 1);
-                await counts.PutAsync("runs", next, previous?.Version ?? "");
-                visits.Add(next.Count);
-            }, "Done"));
-            var run = await root.RunAsync(provider, ["run", "--offline", "--no-mcp", .. options, "hello"]);
-            Assert.AreEqual(0, run.ExitCode, run.Stdout + run.Stderr);
-        }
-    }
-
-    [TestMethod]
     public async Task BookmarksSurviveNewCommandsAtAnotherProfilePath()
     {
         using var first = new CliTestRoot();

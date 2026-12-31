@@ -6,11 +6,13 @@ public sealed class PluginApiReferenceTests
     private static readonly PluginApiReference Reference = new();
 
     [TestMethod]
-    public void TypedRecords_DescribeTheStorageTypesUsedByPlugins()
+    public void PluginApi_ExposesStateWithoutTheHostDatabase()
     {
-        foreach (var name in new[] { "ProfileFilter", "ProfileComparison", "ProfileConflictException" })
-            Assert.AreEqual("CodeAlta.Core.Storage", Reference.Find(name).Single().Namespace);
-        Assert.IsEmpty(Reference.Find("IProfileDocuments"));
+        var services = Reference.Find("IPluginServices").Single();
+        CollectionAssert.Contains(Signatures(services), "IPluginStateStore State { get; }");
+        Assert.IsFalse(services.Members.Any(member => member.Name == "Database"));
+        foreach (var name in new[] { "IPluginDatabase", "IApplicationDatabase", "IProfileDocuments", "PluginCollection", "ProfileFilter" })
+            Assert.IsEmpty(Reference.Find(name), name);
     }
 
     [TestMethod]

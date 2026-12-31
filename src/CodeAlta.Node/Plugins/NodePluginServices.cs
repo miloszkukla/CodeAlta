@@ -33,9 +33,6 @@ internal sealed class NodePluginServices(PluginAltaServiceBridge alta, IPluginAp
     public IPluginStateStore State => _inner.State;
 
     /// <inheritdoc />
-    public IPluginDatabase Database => _inner.Database;
-
-    /// <inheritdoc />
     public IPluginWorkspaceService Workspace => _inner.Workspace;
 
     /// <inheritdoc />

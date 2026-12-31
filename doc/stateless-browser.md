@@ -1,7 +1,7 @@
 # Browser state ownership
 
 The application host owns [profile data](catalog-and-config.md#profile-storage) including
-saved conversations, managed attachments, bookmarks, plugin records and Statistics.
+saved conversations, managed attachments, bookmarks, plugin state and Statistics.
 Each host opens its own storage session. Clearing browser data can still lose work held
 only by that browser.
 

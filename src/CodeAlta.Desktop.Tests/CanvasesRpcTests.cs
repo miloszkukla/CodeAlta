@@ -1652,8 +1652,6 @@ public sealed class NotesPlugin : PluginBase
 
         public IPluginAltaService Alta => inner.Alta;
 
-        public IPluginDatabase Database => inner.Database;
-
         public IPluginCanvasService Canvases => canvases;
     }
 

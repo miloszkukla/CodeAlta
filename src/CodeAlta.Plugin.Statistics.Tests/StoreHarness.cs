@@ -3,7 +3,6 @@ using System.Text;
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Store;
-using CodeAlta.Plugins;
 
 namespace CodeAlta.Plugin.Statistics.Tests;
 
@@ -24,8 +23,6 @@ internal sealed class StoreHarness : IAsyncDisposable
     public TimeZoneInfo TimeZone { get; private set; }
 
     public ApplicationDatabase Application { get; private set; } = null!;
-
-    public PluginDatabase Database { get; private set; } = null!;
 
     public StatisticsStore Store { get; private set; } = null!;
 
@@ -209,8 +206,7 @@ internal sealed class StoreHarness : IAsyncDisposable
     private async Task OpenAsync()
     {
         Application = new ApplicationDatabase(new ApplicationDatabaseOptions { DatabasePath = Path.Combine(Root, "data", "alta.sqlite3") });
-        Database = new PluginDatabase(Application, "builtin:statistics");
-        Store = new StatisticsStore(Database, new LocalDays(TimeZone), _archives ? new StatisticsArchiveStore(Root) : null);
+        Store = StatisticsStore.Create(Application, new LocalDays(TimeZone), _archives ? new StatisticsArchiveStore(Root) : null);
         if (_initialize)
         {
             await Store.InitializeAsync();

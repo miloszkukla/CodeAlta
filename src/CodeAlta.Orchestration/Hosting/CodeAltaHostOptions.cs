@@ -438,7 +438,7 @@ public sealed class CodeAltaHostOptions
 
     /// <summary>
     /// Gets an optional caller-owned database for session and artifact indexes, conversation headers and pending
-    /// resumes. By default these share <see cref="ApplicationDatabase"/> with bookmarks and plugin data.
+    /// resumes. By default these share <see cref="ApplicationDatabase"/> with bookmarks and Statistics.
     /// </summary>
     public ApplicationDatabase? SessionDatabase { get; init; }
 

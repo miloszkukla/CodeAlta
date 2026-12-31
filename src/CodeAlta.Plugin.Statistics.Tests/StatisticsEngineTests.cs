@@ -1,8 +1,6 @@
-using System.Text.Json.Serialization.Metadata;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.History;
 using CodeAlta.Plugin.Statistics.Store;
-using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Statistics.Tests;
 
@@ -853,8 +851,7 @@ public sealed class StatisticsEngineTests
     {
         await using var harness = await EngineHarness.CreateAsync();
         AddSession(harness, "a", Today9);
-        var database = new FailingDatabase(harness.Store.Database) { Failing = true };
-        var store = new StatisticsStore(database, new LocalDays(TimeZoneInfo.Utc));
+        var store = new FailingStatisticsStore(harness.Store.Store) { Failing = true };
         await using var engine = new StatisticsEngine(store, harness.Journals, new StatisticsEngineOptions { Time = harness.Time, StartDelay = TimeSpan.Zero, FlowDebounce = TimeSpan.Zero });
         using var lifetime = new CancellationTokenSource();
         var loop = engine.RunAsync(lifetime.Token);
@@ -866,7 +863,7 @@ public sealed class StatisticsEngineTests
         Assert.AreEqual(HistoryState.Failed, again.State);
         Assert.IsFalse(loop.IsCompleted, "The loop waits for a start that works.");
 
-        database.Failing = false;
+        store.Failing = false;
         var status = await engine.ResumeAsync();
         Assert.AreEqual(HistoryState.NeedsChoice, status.State);
         Assert.IsNull(status.Error);
@@ -885,26 +882,25 @@ public sealed class StatisticsEngineTests
     {
         await using var harness = await EngineHarness.CreateAsync();
         AddSession(harness, "a", Today9);
-        var database = new FailingDatabase(harness.Store.Database);
+        var store = new FailingStatisticsStore(harness.Store.Store);
         var options = new StatisticsEngineOptions { Time = harness.Time, StartDelay = TimeSpan.Zero, FlowDebounce = TimeSpan.Zero };
 
         // How many times a start reads the database: the last of them is the reading of the names of the projects.
-        await using (var counting = new StatisticsEngine(new StatisticsStore(database, new LocalDays(TimeZoneInfo.Utc)), harness.Journals, options))
+        await using (var counting = new StatisticsEngine(store, harness.Journals, options))
         {
             await counting.InitializeAsync();
         }
 
-        var readsOfAStart = database.Reads;
-        database.Reads = 0;
-        database.FailingRead = readsOfAStart;
-        var store = new StatisticsStore(database, new LocalDays(TimeZoneInfo.Utc));
+        var readsOfAStart = store.Reads;
+        store.Reads = 0;
+        store.FailingRead = readsOfAStart;
         await using var engine = new StatisticsEngine(store, harness.Journals, options);
         using var lifetime = new CancellationTokenSource();
         var loop = engine.RunAsync(lifetime.Token);
         await WaitForAsync(() => engine.Status.State == HistoryState.Failed);
 
         // The disk is back: "Try again" starts the engine, whose state is known again.
-        database.FailingRead = 0;
+        store.FailingRead = 0;
         var status = await engine.ResumeAsync();
 
         Assert.AreEqual(HistoryState.NeedsChoice, status.State);
@@ -927,8 +923,8 @@ public sealed class StatisticsEngineTests
         }
     }
 
-    /// <summary>The database of the plugin, which can be made to fail: a disk that is not there when the application starts.</summary>
-    private sealed class FailingDatabase(IPluginStorage inner) : IPluginStorage
+    /// <summary>Simulates a disk that is unavailable when the application starts.</summary>
+    private sealed class FailingStatisticsStore(StatisticsStore inner) : StatisticsStore(inner.Days, null, default)
     {
         public bool Failing { get; set; }
 
@@ -938,25 +934,10 @@ public sealed class StatisticsEngineTests
         /// <summary>Gets or sets the read that fails, counted from one; zero for none.</summary>
         public int FailingRead { get; set; }
 
-        public bool HasDatabase => inner.HasDatabase;
-
-        public string TablePrefix => inner.TablePrefix;
-
-        public PluginDocumentScope? DocumentScope => inner.DocumentScope;
-
-        PluginCollection<T> IPluginDatabase.Collection<T>(string name, JsonTypeInfo<T> typeInfo)
-            => inner.Collection(name, typeInfo);
-
-        public ValueTask<IReadOnlyList<string?>> CommitAsync(IReadOnlyList<PluginRecordChange> changes, CancellationToken cancellationToken = default)
-            => inner.CommitAsync(changes, cancellationToken);
-
-        public ValueTask MigrateAsync(int version, PluginDatabaseMigration migrate, CancellationToken cancellationToken = default)
-            => Failing ? throw new IOException("The disk is not there.") : inner.MigrateAsync(version, migrate, cancellationToken);
-
-        public ValueTask<T> ReadAsync<T>(Func<Microsoft.Data.Sqlite.SqliteConnection, CancellationToken, ValueTask<T>> read, CancellationToken cancellationToken = default)
+        internal override ValueTask<T> ReadAsync<T>(Func<SqlSession, T> read, CancellationToken cancellationToken = default)
             => Failing || ++Reads == FailingRead ? throw new IOException("The disk is not there.") : inner.ReadAsync(read, cancellationToken);
 
-        public ValueTask WriteAsync(Func<Microsoft.Data.Sqlite.SqliteConnection, CancellationToken, ValueTask> write, CancellationToken cancellationToken = default)
+        internal override ValueTask WriteAsync(Action<SqlSession> write, CancellationToken cancellationToken = default)
             => Failing ? throw new IOException("The disk is not there.") : inner.WriteAsync(write, cancellationToken);
     }
 
