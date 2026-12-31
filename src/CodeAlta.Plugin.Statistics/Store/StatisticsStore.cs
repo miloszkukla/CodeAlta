@@ -370,11 +370,14 @@ internal sealed partial class StatisticsStore
     /// <summary>Gets where the reading of every journal stopped.</summary>
     /// <param name="cancellationToken">A token to cancel the read.</param>
     /// <returns>The rows by session.</returns>
-    public ValueTask<IReadOnlyDictionary<string, JournalRow>> ListJournalsAsync(CancellationToken cancellationToken = default)
-        => ReadAsync<IReadOnlyDictionary<string, JournalRow>>(
+    public async ValueTask<IReadOnlyDictionary<string, JournalRow>> ListJournalsAsync(CancellationToken cancellationToken = default)
+        => (await ReadCursorsAsync(cancellationToken).ConfigureAwait(false)).Rows;
+
+    internal ValueTask<(IReadOnlyDictionary<string, JournalRow> Rows, long? Revision)> ReadCursorsAsync(CancellationToken cancellationToken)
+        => ReadAsync<(IReadOnlyDictionary<string, JournalRow>, long?)>(
             sql => sql.Documents is { } docs
-                ? docs.Rows("journal").Select(ReadJournal).ToDictionary(row => row.SessionId, StringComparer.OrdinalIgnoreCase)
-                : sql.Query(SelectJournal(), ReadJournal).ToDictionary(static row => row.SessionId, StringComparer.OrdinalIgnoreCase),
+                ? (docs.Rows("journal").Select(ReadJournal).ToDictionary(row => row.SessionId, StringComparer.OrdinalIgnoreCase), docs.Revision)
+                : (sql.Query(SelectJournal(), ReadJournal).ToDictionary(static row => row.SessionId, StringComparer.OrdinalIgnoreCase), null),
             cancellationToken);
 
     /// <summary>Gets where the reading of a journal stopped.</summary>
@@ -397,6 +400,9 @@ internal sealed partial class StatisticsStore
     /// <param name="cancellationToken">A token to cancel the write.</param>
     /// <returns>A task representing the write.</returns>
     public ValueTask MarkDeletedAsync(IReadOnlyCollection<string> sessionIds, CancellationToken cancellationToken = default)
+        => MarkDeletedAsync(sessionIds, null, cancellationToken);
+
+    internal ValueTask MarkDeletedAsync(IReadOnlyCollection<string> sessionIds, long? revision, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sessionIds);
         return sessionIds.Count == 0
@@ -409,6 +415,7 @@ internal sealed partial class StatisticsStore
                     {
                         if (sql.Documents is { } docs)
                         {
+                            if (revision is { } started) docs.FromCursor(id, started);
                             foreach (var table in new[] { "journal", "session" })
                             {
                                 if (docs.Get(table, id) is not { } row || row.Number("deleted") != 0) continue;
