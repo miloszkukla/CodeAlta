@@ -1,0 +1,140 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:native="using:CodeAlta.Desktop.Native"
+             x:Class="CodeAlta.Desktop.Native.WorkspaceTools" x:ClassModifier="internal"
+             Background="{StaticResource CanvasBrush}">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.caption">
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="TextBox.code">
+      <Setter Property="FontFamily" Value="{StaticResource CodeFont}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="AcceptsReturn" Value="True"/>
+      <Setter Property="TextWrapping" Value="NoWrap"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="Background" Value="#101216"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="12"/>
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="6,4"/>
+      <Setter Property="MinHeight" Value="28"/>
+    </Style>
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="15"/>
+    </Style>
+  </UserControl.Styles>
+  <Panel Margin="16,8,16,14">
+    <TextBlock x:Name="Place" ZIndex="1" Margin="294,0,86,0" Height="32" VerticalAlignment="Top"
+               TextTrimming="CharacterEllipsis" Foreground="{StaticResource MutedBrush}" FontSize="12"
+               Padding="0,8,0,0"/>
+    <TabControl x:Name="Tools" Padding="0,10,0,0">
+      <TabItem Header="Files">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+            <TextBox x:Name="Query" PlaceholderText="Find text in project" AutomationProperties.Name="Search project text"/>
+            <Button x:Name="Search" Grid.Column="1" Content="Search"/>
+            <Button x:Name="RefreshFiles" Grid.Column="2" Content="Refresh"/>
+            <ComboBox x:Name="DraftPicker" Grid.Column="3" Width="140" IsVisible="False"
+                      AutomationProperties.Name="Unsaved files" PlaceholderText="Unsaved files"/>
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="2*,8,5*">
+            <Border Classes="panel" Padding="8">
+              <Grid RowDefinitions="Auto,*,Auto" RowSpacing="6">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                  <Button x:Name="Up" Content="Up" ToolTip.Tip="Parent folder"/>
+                  <TextBlock x:Name="FolderName" Grid.Column="1" Classes="caption"/>
+                </Grid>
+                <ListBox x:Name="Entries" Grid.Row="1" Background="Transparent" AutomationProperties.Name="Files">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="native:FileEntry">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" ToolTip.Tip="{Binding Path}">
+                        <TextBlock Text="{Binding Mark}" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                  <TextBox x:Name="NewName" PlaceholderText="File name" AutomationProperties.Name="New file name"/>
+                  <Button x:Name="CreateFile" Content="New" Grid.Column="1" ToolTip.Tip="Create a file in this folder"/>
+                </Grid>
+              </Grid>
+            </Border>
+            <GridSplitter Grid.Column="1" Background="Transparent" ResizeDirection="Columns"/>
+            <Grid Grid.Column="2" RowDefinitions="Auto,*" RowSpacing="8">
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <TextBlock x:Name="DocumentPath" Classes="caption" Text="Choose a file"/>
+                <Button x:Name="Reload" Grid.Column="1" Content="Reload" IsEnabled="False"/>
+                <Button x:Name="Save" Grid.Column="2" Content="Save" Classes="accent" IsEnabled="False"/>
+              </Grid>
+              <TextBox x:Name="Editor" Grid.Row="1" Classes="code" IsReadOnly="True" AcceptsTab="True"
+                       AutomationProperties.Name="Code editor"/>
+            </Grid>
+          </Grid>
+          <TextBlock x:Name="FileStatus" Grid.Row="2" Classes="caption"/>
+        </Grid>
+      </TabItem>
+      <TabItem Header="Git">
+        <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <ComboBox x:Name="Comparison" HorizontalAlignment="Stretch" AutomationProperties.Name="Compare changes"/>
+            <Button x:Name="RefreshGit" Grid.Column="1" Content="Refresh"/>
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="2*,8,5*">
+            <Border Classes="panel" Padding="8">
+              <Grid RowDefinitions="Auto,*" RowSpacing="6">
+                <TextBlock x:Name="Branch" Classes="caption" Margin="6,2"/>
+                <ListBox x:Name="Changes" Grid.Row="1" Background="Transparent" SelectionMode="Multiple"
+                         AutomationProperties.Name="Changed files">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="native:GitEntry">
+                      <StackPanel ToolTip.Tip="{Binding Path}">
+                        <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding Summary}" FontSize="12" Foreground="{StaticResource AccentBrush}"/>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Grid>
+            </Border>
+            <GridSplitter Grid.Column="1" Background="Transparent" ResizeDirection="Columns"/>
+            <Border Grid.Column="2" Background="#101216" CornerRadius="6">
+              <ScrollViewer x:Name="PatchScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                <SelectableTextBlock x:Name="Patch" Margin="12" FontFamily="{StaticResource CodeFont}"
+                                     FontSize="14" LineHeight="20" TextWrapping="NoWrap"
+                                     AutomationProperties.Name="Unified diff"/>
+              </ScrollViewer>
+            </Border>
+          </Grid>
+          <Grid Grid.Row="2" x:Name="CommitBar" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBox x:Name="CommitMessage" PlaceholderText="Commit message" AutomationProperties.Name="Commit message"/>
+            <Button x:Name="Commit" Grid.Column="1" Content="Commit selected" Classes="accent" IsEnabled="False"
+                    ToolTip.Tip="Commit the selected files as they are on disk, including unstaged changes"/>
+          </Grid>
+          <TextBlock x:Name="GitStatus" Grid.Row="3" Classes="caption"/>
+        </Grid>
+      </TabItem>
+      <TabItem Header="Terminal">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+            <ComboBox x:Name="Shells" HorizontalAlignment="Stretch" PlaceholderText="No active terminals"
+                      AutomationProperties.Name="Running terminals"/>
+            <Button Grid.Column="1" x:Name="StartShell" Content="New terminal" Classes="accent"/>
+            <Button Grid.Column="2" x:Name="Interrupt" Content="Interrupt" IsEnabled="False"/>
+            <Button Grid.Column="3" x:Name="EndShell" Content="End" IsEnabled="False"/>
+          </Grid>
+          <TextBox x:Name="ConsoleText" Grid.Row="1" Classes="code" IsReadOnly="True" IsUndoEnabled="False"
+                   AutomationProperties.Name="Terminal" PlaceholderText="Start a terminal in this project to run commands."/>
+          <TextBlock x:Name="ShellStatus" Grid.Row="2" Classes="caption"/>
+        </Grid>
+      </TabItem>
+    </TabControl>
+    <Button x:Name="CloseButton" Content="Close" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+  </Panel>
+</UserControl>
