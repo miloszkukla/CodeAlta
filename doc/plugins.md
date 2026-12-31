@@ -415,8 +415,8 @@ no native bridge, so plugin calls cannot be services of that contract. Instead:
 | Service | Use | Where |
 | --- | --- | --- |
 | `Services.Settings` (`IPluginSettingsService`) | The settings the plugin declares (`GetSettings()`), which the user changes in Settings and agents with `alta settings` | `config.toml` under `[plugins.<id>]`: the user's file, or the project's for a setting of each project (`PluginSettingsStore`) |
-| `Services.State` (`IPluginStateStore`) | Small documents read and written whole | JSON files under `~/.alta/plugin-data/<plugin key>/` (user, session) or `<project>/.alta/plugin-data/<plugin key>/`, written atomically |
-| `Services.Database` (`IPluginDatabase`) | Rows that are queried, filtered, summed, or that grow | Tables of the application database (`<state root>/data/alta.sqlite3`, see [catalog and config](catalog-and-config.md)) |
+| `Services.State` (`IPluginStateStore`) | Small documents read and written whole | JSON items in the user, instance, session or project scope of the plugin |
+| `Services.Database` (`IPluginDatabase`) | Records that need queries or related writes | Plugin documents or SQLite tables in the [application database](catalog-and-config.md#profile-storage) |
 
 Settings are declared, not stored by the plugin: the host validates them (`PluginSettingValidation`), writes one key
 of the table with `ConfigTableSyntax` so the rest of the file stays, and gives each plugin a view of its own keys whose
@@ -424,7 +424,18 @@ of the table with `ConfigTableSyntax` so the rest of the file stays, and gives e
 the next read, which is why a plugin reads a value when it uses it. The same declarations put the settings in the search
 of Settings, `Ctrl+P`, `alta settings` and `alta search`; agents change only those the plugin marks `ReadWrite`.
 
-The database service gives each plugin a stable `TablePrefix` from its key, versioned migrations run in one write
+For small state use `Services.State.ReadJsonAsync`, `WriteJsonAsync` and `DeleteAsync`. The host resolves
+the storage provider for each item. A path from `GetDirectory` can be a logical name with no matching
+directory on disk. Using `System.IO.File` directly at that path bypasses the selected provider.
+
+Check `Services.Database.HasDatabase` before using the database. Some hosts only provide the catalog.
+When `Services.Database.Documents` is available, combine `DocumentRoot` with a relative name for each
+record. The adapter limits reads, queries and writes to the plugin's own namespace. `Get` loads a
+record by ID. `Query` filters JSON fields. `Commit` saves related changes together, and an expected
+version guards against overwriting a concurrent change. The Statistics plugin implements both
+providers. SQL callbacks require SQLite and have no automatic translation to document operations.
+
+With SQLite, the database service gives each plugin a stable `TablePrefix` from its key, versioned migrations run in one write
 transaction, reads on a connection that never waits for a writer, and writes in turn with every other writer of the
 application. A migration that touches an object outside its prefix is rolled back: a plugin is trusted, so this is a
 checked convention, not a wall. Writes must stay short (others wait), and a write cannot start another write. When
