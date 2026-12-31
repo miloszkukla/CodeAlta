@@ -86,14 +86,18 @@ internal sealed partial class FleetServerService
     /// <summary>Sets a secret or a variable of a scope for the machines given, sealed by this computer; the same name in the same scope is rotated.</summary>
     [NeoRpcMethod("setSecret")]
     public Task<FleetSecretActionResult> SetSecretAsync(FleetSecretSetRequest request, CancellationToken cancellationToken)
+        => StoreSecretAsync(request, false, cancellationToken);
+
+    internal Task<FleetSecretActionResult> StoreSecretAsync(FleetSecretSetRequest request, bool createOnly, CancellationToken cancellationToken)
         => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
         {
             if (!FleetSecretKinds.IsKnown(request!.Kind) || request.Name is not { Length: > 0 and <= 128 } name || request.Value is not { Length: > 0 and <= MaximumValue } value
                 || request.Machines is not { Length: <= 64 } machines)
                 return new FleetSecretActionResult("invalid_request", null);
             var scope = await _servers!.ScopeAsync(request.LinkId, request.ScopeKind, request.ScopeId, cancellationToken).ConfigureAwait(false);
-            await _servers.SecretsOf(request.LinkId).SetAsync(request.Kind, name.Trim(), scope, value, request.HostOnly, machines, cancellationToken).ConfigureAwait(false);
-            return new FleetSecretActionResult("ok", null);
+            var saved = await _servers.SecretsOf(request.LinkId).SetAsync(request.Kind, name.Trim(), scope, value, request.HostOnly, machines, createOnly, cancellationToken)
+                .ConfigureAwait(false);
+            return new FleetSecretActionResult(saved is null ? "duplicate_secret" : "ok", null);
         });
 
     /// <summary>Rotates a value: its next version, sealed for the machines that hold it and are still in the list.</summary>

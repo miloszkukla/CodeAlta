@@ -1,3 +1,6 @@
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform.Storage;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
@@ -28,6 +31,17 @@ internal sealed class NativeRemote : IAsyncDisposable
         Machines.Node = Startup.Node;
         Servers = new FleetServerService(Startup.Servers, epoch)
         {
+            ChooseSavePath = async (title, name, label, extension, token) =>
+            {
+                if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime windows ||
+                    windows.Windows.OfType<LibraryWindow>().FirstOrDefault(w => w.IsActive) is not { } owner) return null;
+                var file = await owner.StorageProvider.SaveFilePickerAsync(new()
+                {
+                    Title = title, SuggestedFileName = name, DefaultExtension = extension,
+                    FileTypeChoices = [new FilePickerFileType(label) { Patterns = [$"*.{extension}"] }],
+                }).WaitAsync(token);
+                return file?.TryGetLocalPath();
+            },
             Spaces = host.SpaceCatalog, Fleet = fleet, PersonName = PersonName.ReadOnce(),
             IsPaired = id => fleet.Find(id)?.IsPaired == true, IsReachable = id => fleet.Find(id) is not null,
         };

@@ -136,23 +136,54 @@ internal sealed partial class RemoteWindow
         }
     });
 
-    private void JoinClick(object? sender, RoutedEventArgs e) => _ = RunAsync(async () =>
+    private void JoinClick(object? sender, RoutedEventArgs e) => ConnectServer(NativeServerAdmin.ConnectMode.Enrollment);
+    private void SetupClick(object? sender, RoutedEventArgs e) => ConnectServer(NativeServerAdmin.ConnectMode.Setup);
+    private void RecoverClick(object? sender, RoutedEventArgs e) => ConnectServer(NativeServerAdmin.ConnectMode.Recover);
+    private void SignInClick(object? sender, RoutedEventArgs e) => ConnectServer(NativeServerAdmin.ConnectMode.SignIn);
+
+    private void ConnectServer(NativeServerAdmin.ConnectMode mode) => _ = RunAsync(async () =>
     {
-        var result = await _remote.Servers.JoinAsync(new(Epoch, ServerUrl.Text?.Trim() ?? "", Enrollment.Text?.Trim() ?? ""), Token);
+        var address = ServerUrl.Text?.Trim() ?? "";
+        var token = mode == NativeServerAdmin.ConnectMode.Enrollment ? Enrollment.Text?.Trim() : null;
         Enrollment.Text = "";
-        Notice.Text = result.Status == "ok" ? "Server linked. Check approval status below." : Failure(result.Status);
-        await ReloadServersAsync();
+        Notice.Text = "";
+        var admin = new NativeServerAdmin(_remote.Servers, Epoch);
+        try
+        {
+            if (await admin.ConnectAsync(this, address, mode, token, Token) is { } message)
+            {
+                Notice.Text = message;
+                await ReloadServersAsync();
+            }
+        }
+        catch (NativeServerException error) { Notice.Text = error.Message; }
     });
 
     private async Task ReloadServersAsync()
     {
         var status = await _remote.Servers.StatusAsync(new(Epoch), Token);
+        if (status.Status != "ok") { Notice.Text = Failure(status.Status); return; }
         ServerIdentity.Text = status.Words is null ? "No servers linked." : $"Device identity · {status.Words}";
         Servers.Children.Clear();
         foreach (var server in status.Servers)
         {
             var directory = _remote.Servers.Directory(new(Epoch, server.Id));
             var body = new StackPanel { Spacing = 8 };
+            if (server.Stop is { } stop) body.Children.Add(NativeServerAdmin.Label($"Work stopped · {stop.Scope} · {stop.Reason}"));
+            if (server.Connection == "pending") body.Children.Add(NativeServerAdmin.Label($"Compare these words on the approving computer · {status.Words}"));
+            var admin = new NativeServerAdmin(_remote.Servers, Epoch, server);
+            var menu = new WrapPanel();
+            foreach (var section in NativeServerAdmin.Sections(server))
+            {
+                var button = new Button { Content = section, Margin = new Thickness(0, 0, 7, 7) };
+                button.Click += (_, _) => _ = RunAsync(async () =>
+                {
+                    await admin.CreateWindow(section).ShowDialog(this);
+                    if (!Token.IsCancellationRequested) await ReloadServersAsync();
+                });
+                menu.Children.Add(button);
+            }
+            body.Children.Add(menu);
             foreach (var machine in directory.Machines)
             {
                 var label = $"{machine.Name} · {(machine.Online ? "online" : "offline")} · {machine.Sessions} sessions";

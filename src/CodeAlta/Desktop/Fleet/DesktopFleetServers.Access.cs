@@ -100,6 +100,10 @@ internal sealed partial class DesktopFleetServers
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
     public async Task<ScopeProviderDto> SetScopeProviderAsync(string linkId, string providerId, string ownerKind, string ownerId, string name, string type, string? endpoint,
         IReadOnlyList<string> models, string apiKey, CancellationToken cancellationToken)
+        => (await SetScopeProviderAsync(linkId, providerId, ownerKind, ownerId, name, type, endpoint, models, apiKey, false, cancellationToken).ConfigureAwait(false))!;
+
+    internal async Task<ScopeProviderDto?> SetScopeProviderAsync(string linkId, string providerId, string ownerKind, string ownerId, string name, string type, string? endpoint,
+        IReadOnlyList<string> models, string apiKey, bool createOnly, CancellationToken cancellationToken)
     {
         var connector = Volatile.Read(ref _connections)?.Find(linkId)?.Connector ?? throw new InvalidOperationException("This computer is not connected to the server.");
         var access = await connector.Access.RefreshAsync(cancellationToken).ConfigureAwait(false);
@@ -112,7 +116,9 @@ internal sealed partial class DesktopFleetServers
             throw new InvalidOperationException("The scope has no machine in the signed access document yet: give it a machine, and sign the change, first.");
         if (ownerKind == FleetPrincipalKinds.Organization) ownerId = list.OrganizationId ?? string.Empty;
         using var client = Client(linkId);
-        var held = (await client.ListScopeProvidersAsync(cancellationToken).ConfigureAwait(false)).Items.FirstOrDefault(provider => provider.Id == providerId);
+        var providers = (await client.ListScopeProvidersAsync(cancellationToken).ConfigureAwait(false)).Items;
+        if (createOnly && providers.Any(provider => string.Equals(provider.Id, providerId, StringComparison.OrdinalIgnoreCase))) return null;
+        var held = providers.FirstOrDefault(provider => provider.Id == providerId);
         // Machines refuse a version at or below one they removed, and the server forgets a provider it deletes: a version
         // also above the time keeps one made again after a deletion above the one removed.
         var version = Math.Max((held?.Version ?? 0) + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());

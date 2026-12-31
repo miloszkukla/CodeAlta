@@ -92,7 +92,7 @@
           <StackPanel x:Name="Pairing" MaxWidth="640" Margin="20,38" Spacing="16">
             <TextBlock Text="Connect another computer" FontSize="22" FontWeight="SemiBold"/>
             <TextBlock Text="On the other computer, create a pairing link under This computer. Paste it below to check the destination before connecting." TextWrapping="Wrap" Classes="muted"/>
-            <TextBox x:Name="PairLink" PasswordChar="●" PlaceholderText="codealta-pair://…" AutomationProperties.Name="Pairing link" MaxLength="4096"/>
+            <TextBox x:Name="PairLink" IsUndoEnabled="False" PasswordChar="●" PlaceholderText="codealta-pair://…" AutomationProperties.Name="Pairing link" MaxLength="4096"/>
             <Button Content="Check link" Click="PreviewClick"/>
             <Border x:Name="Preview" IsVisible="False" Classes="panel" Padding="16">
               <StackPanel Spacing="12">
@@ -135,10 +135,15 @@
         <ScrollViewer>
           <StackPanel x:Name="ServerControls" MaxWidth="690" Margin="20,30" Spacing="16">
             <TextBlock Text="CodeAlta Servers" FontSize="22" FontWeight="SemiBold"/>
-            <TextBlock Text="Use the address and enrollment token from your organization. A controller may need to approve this device." TextWrapping="Wrap" Classes="muted"/>
+            <TextBlock Text="Enter your organization’s server address. You may need to approve this device on another computer." TextWrapping="Wrap" Classes="muted"/>
             <TextBox x:Name="ServerUrl" PlaceholderText="https://server.example.com" AutomationProperties.Name="Server address" MaxLength="2048"/>
-            <TextBox x:Name="Enrollment" PasswordChar="●" PlaceholderText="Enrollment token" AutomationProperties.Name="Enrollment token" MaxLength="2048"/>
-            <Button Content="Join server" Click="JoinClick"/>
+            <WrapPanel>
+              <Button Content="Sign in…" Classes="accent" Click="SignInClick" Margin="0,0,8,6" />
+              <Button Content="Set up with code…" Click="SetupClick" Margin="0,0,8,6" />
+              <Button Content="Recover account…" Click="RecoverClick" Margin="0,0,8,6" />
+            </WrapPanel>
+            <TextBox x:Name="Enrollment" IsUndoEnabled="False" PasswordChar="●" PlaceholderText="Enrollment token" AutomationProperties.Name="Enrollment token" MaxLength="2048"/>
+            <Button Content="Join with token" Click="JoinClick"/>
             <TextBlock x:Name="ServerIdentity" TextWrapping="Wrap" Classes="muted"/>
             <StackPanel x:Name="Servers" Spacing="12"/>
           </StackPanel>

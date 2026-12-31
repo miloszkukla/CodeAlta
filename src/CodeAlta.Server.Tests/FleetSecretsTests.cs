@@ -52,6 +52,28 @@ public sealed class FleetSecretsTests
     }
 
     [TestMethod]
+    public async Task CreationOnly_RejectsCaseInsensitiveDuplicatesWithoutChangingHoldersOrHostProtection()
+    {
+        await using var fleet = await SecretsFixture.StartAsync();
+        var scope = new FleetSecretScopeDto(FleetSecretScopeKinds.Space, "space-opaque-id");
+        var first = await fleet.Manager.SetAsync(FleetSecretKinds.Secret, "DEPLOY_KEY", scope, "first", true,
+            [fleet.NodeKey.DeviceId], createOnly: true, CancellationToken.None);
+        Assert.IsNotNull(first);
+        var duplicate = await fleet.Manager.SetAsync(FleetSecretKinds.Secret, "deploy_key", scope, "second", false,
+            [], createOnly: true, CancellationToken.None);
+        Assert.IsNull(duplicate);
+        var unchanged = (await fleet.Manager.ListAsync(CancellationToken.None)).Secrets.Single();
+        Assert.AreEqual((first.Id, 1, true), (unchanged.Id, unchanged.Version, unchanged.HostOnly));
+        CollectionAssert.AreEquivalent(first.Holders.ToArray(), unchanged.Holders.ToArray());
+        Assert.AreEqual("first", await fleet.OpenHeldAsync(fleet.NodeKey, "DEPLOY_KEY"));
+
+        var other = await fleet.Manager.SetAsync(FleetSecretKinds.Secret, "DEPLOY_KEY", new FleetSecretScopeDto(FleetSecretScopeKinds.Person),
+            "different scope", false, [], createOnly: true, CancellationToken.None);
+        Assert.IsNotNull(other);
+        Assert.AreNotEqual(first.Id, other.Id);
+    }
+
+    [TestMethod]
     public async Task ARotation_GivesTheMachinesTheNewVersion_AndDropsTheOld()
     {
         await using var fleet = await SecretsFixture.StartAsync();

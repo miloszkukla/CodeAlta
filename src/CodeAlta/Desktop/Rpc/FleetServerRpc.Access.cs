@@ -225,6 +225,9 @@ internal sealed partial class FleetServerService
     /// <summary>Sets a provider of a team or of the organization; its key is sealed on this computer for the machines of that scope.</summary>
     [NeoRpcMethod("setScopeProvider")]
     public Task<FleetSecretActionResult> SetScopeProviderAsync(FleetAccessProviderRequest request, CancellationToken cancellationToken)
+        => StoreScopeProviderAsync(request, false, cancellationToken);
+
+    internal Task<FleetSecretActionResult> StoreScopeProviderAsync(FleetAccessProviderRequest request, bool createOnly, CancellationToken cancellationToken)
         => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
         {
             if (string.IsNullOrEmpty(request!.Id) || request.Id.Length > 64 || request.OwnerKind is not (FleetPrincipalKinds.Team or FleetPrincipalKinds.Organization)
@@ -233,9 +236,10 @@ internal sealed partial class FleetServerService
                 return new FleetSecretActionResult("invalid_request", null);
             try
             {
-                await _servers!.SetScopeProviderAsync(request.LinkId, request.Id, request.OwnerKind, request.OwnerId ?? string.Empty, request.Name.Trim(), request.Type,
+                var saved = await _servers!.SetScopeProviderAsync(request.LinkId, request.Id, request.OwnerKind, request.OwnerId ?? string.Empty, request.Name.Trim(), request.Type,
                     string.IsNullOrWhiteSpace(request.Endpoint) ? null : request.Endpoint.Trim(), [.. request.Models.Select(static model => model.Trim()).Where(static model => model.Length > 0)],
-                    request.Key, cancellationToken).ConfigureAwait(false);
+                    request.Key, createOnly, cancellationToken).ConfigureAwait(false);
+                if (saved is null) return new FleetSecretActionResult("duplicate_provider", null);
             }
             catch (InvalidOperationException exception)
             {

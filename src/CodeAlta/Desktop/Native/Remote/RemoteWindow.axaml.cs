@@ -34,6 +34,7 @@ internal sealed partial class RemoteWindow : Window
     private MachinesService Service => _remote.Machines;
     private CancellationToken Token { get; }
     private bool HasDraft => !string.IsNullOrWhiteSpace(Prompt.Text) || _attachments.Count != 0;
+    internal bool ShuttingDown => Token.IsCancellationRequested;
     internal bool HasUnsavedChanges => HasDraft || _working;
 
     internal RemoteWindow(NativeRemote remote)
@@ -73,7 +74,11 @@ internal sealed partial class RemoteWindow : Window
         await Task.Yield();
         if (!IsVisible) return;
         var cancel = _closed.CancelAsync();
-        foreach (var dialog in OwnedWindows.ToArray()) dialog.Close();
+        foreach (var dialog in OwnedWindows.ToArray())
+        {
+            if (dialog is LibraryWindow library) library.Finish();
+            else dialog.Close();
+        }
         await cancel;
         await Task.WhenAll(_pending.ToArray());
         if (IsVisible) Close();

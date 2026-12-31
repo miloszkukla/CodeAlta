@@ -83,6 +83,20 @@ public sealed class FleetSecretsManager
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
     public async Task<FleetSecretDto> SetAsync(string kind, string name, FleetSecretScopeDto scope, string value, bool hostOnly, IReadOnlyCollection<string> machines,
         CancellationToken cancellationToken)
+        => (await SetAsync(kind, name, scope, value, hostOnly, machines, false, cancellationToken).ConfigureAwait(false))!;
+
+    /// <summary>Stores a value with optional protection against replacing an existing entry.</summary>
+    /// <param name="kind">The kind of value.</param>
+    /// <param name="name">Its name.</param>
+    /// <param name="scope">Where it applies.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="hostOnly">Whether it may be used only by host tools.</param>
+    /// <param name="machines">The machine IDs to grant.</param>
+    /// <param name="createOnly">Whether an existing value must be left unchanged.</param>
+    /// <param name="cancellationToken">Cancels the calls.</param>
+    /// <returns>The stored value, or null when creation would rotate an existing value.</returns>
+    public async Task<FleetSecretDto?> SetAsync(string kind, string name, FleetSecretScopeDto scope, string value, bool hostOnly,
+        IReadOnlyCollection<string> machines, bool createOnly, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(kind);
         ArgumentNullException.ThrowIfNull(name);
@@ -94,6 +108,9 @@ public sealed class FleetSecretsManager
         using var client = Client();
         var held = (await client.ListSecretsAsync(cancellationToken).ConfigureAwait(false)).Secrets.FirstOrDefault(secret => secret.Kind == kind
             && string.Equals(secret.Name, name, StringComparison.OrdinalIgnoreCase) && secret.Scope.Kind == scope.Kind && secret.Scope.Id == scope.Id);
+        // Creation never reuses an existing secret ID. Concurrent creation of the same scoped name
+        // with another ID is rejected by the server, without touching any machine copies.
+        if (createOnly && held is not null) return null;
         if (held is not null) RequireCurrent(held);
         var binding = held is null
             ? new FleetSecretBinding(FleetSecretSealing.NewId(), kind, name, scope.Kind, scope.Id, 1, hostOnly)
