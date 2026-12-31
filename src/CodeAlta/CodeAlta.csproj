@@ -56,6 +56,12 @@
     <Content Include="BuiltinSkills/**/*" Link="content/skills/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
     <!-- The page imports the logo from outside its folder: without this, changing it does not rebuild the page. -->
     <NeoAstraFrontendInput Include="../../img/CodeAlta.svg" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <AvaloniaResource Include="../../img/alta.png" Link="Assets/alta.png" />
+    <EmbeddedResource Include="../CodeAlta.Tui/Assets/3d.flf" LogicalName="CodeAlta.Assets.3d.flf" />
+    <PackageReference Include="Markdig" />
     <PackageReference Include="NeoAstra" />
     <!-- The MCP server other applications drive the window through: the official C# SDK, over HTTP. It brings
          the ASP.NET Core shared framework, which the .NET SDK a tool is installed with has. -->

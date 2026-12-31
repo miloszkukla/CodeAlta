@@ -7,6 +7,10 @@
     <!-- Code Mode: the JavaScript engine of scripts, and its parser (Jint 4.19 is built against Acornima 1.9.x, whose 1.x releases keep its API). -->
     <PackageVersion Include="Acornima" Version="1.9.7" />
     <PackageVersion Include="Jint" Version="4.19.0" />
+    <PackageVersion Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.2.2" />
+    <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <PackageVersion Include="Avalonia.Headless" Version="12.2.2" />
     <PackageVersion Include="Anthropic" Version="13.25.0" />
     <PackageVersion Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
     <!-- Reads the HTML page of an artifact that an export writes as one file (CodeAlta.Plugin.Artifacts). MIT. -->
