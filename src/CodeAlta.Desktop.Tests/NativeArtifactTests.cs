@@ -97,6 +97,52 @@ public sealed class NativeArtifactTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DeckHistory_UndoesAndRedoesMultipleEdits_AndDropsDivergingChanges(bool duplicate)
+    {
+        using var fixture = new Fixture();
+        var view = await fixture.OpenAsync("slides");
+        var history = new SlideHistory();
+        var initial = view.Revision;
+        async Task EditAsync(string operation, JsonObject input, SlideRevision? replay = null)
+        {
+            var result = await ArtifactWindow.ApplyAsync(fixture.Artifacts, fixture.Places, view, operation, input);
+            history.Record(view, "intro", result, replay);
+            view = view with { Revision = result.Revision };
+            history.OnOpen(view);
+        }
+        Task InsertAsync(string title) => EditAsync("insert-slide", new() { ["after"] = "intro", ["title"] = title });
+        Task ReplayAsync(SlideRevision? entry)
+        {
+            Assert.IsNotNull(entry);
+            Assert.IsTrue(entry.Matches(view));
+            return EditAsync(entry.Operation, JsonNode.Parse(entry.Input)!.AsObject(), entry);
+        }
+
+        await InsertAsync("First change");
+        var first = view.Revision;
+        if (duplicate) await EditAsync("duplicate-slides", new() { ["ids"] = new JsonArray("intro", "overview") });
+        else await InsertAsync("Second change");
+        var second = view.Revision;
+        await ReplayAsync(history.Undo);
+        Assert.AreEqual(first, view.Revision);
+        await ReplayAsync(history.Undo);
+        Assert.AreEqual(initial, view.Revision);
+        Assert.IsNull(history.Undo);
+        await ReplayAsync(history.Redo);
+        Assert.AreEqual(first, view.Revision);
+        await ReplayAsync(history.Redo);
+        Assert.AreEqual(second, view.Revision);
+        await ReplayAsync(history.Undo);
+        await InsertAsync("Different change");
+        Assert.IsNull(history.Redo);
+        Assert.IsNotNull(history.Undo);
+        history.OnOpen(view with { Revision = "external" });
+        Assert.IsNull(history.Undo);
+    }
+
+    [TestMethod]
     public void DesignSystem_RejectsGuideNamesThatWouldOverwriteDesignOrAnotherGuide()
     {
         Assert.IsNull(ArtifactWindow.DesignDocumentId("docs/Overview.md"), "Lowercasing this ID would overwrite DESIGN.md.");

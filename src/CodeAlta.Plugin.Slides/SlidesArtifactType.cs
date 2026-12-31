@@ -600,15 +600,14 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
         changed.AddRange(compiled.WrittenFiles);
 
-        var undoJson = new JsonObject { ["ids"] = new JsonArray(newId) };
-        using var undoDoc = JsonDocument.Parse(undoJson.ToJsonString());
         using var outDoc = JsonDocument.Parse(new JsonObject { ["slideId"] = newId, ["index"] = insertIndex }.ToJsonString());
 
         return new(new ArtifactOperationResult
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
-            Undo = new ArtifactUndoOperation("delete-slides", undoDoc.RootElement.Clone(), $"Insert {newId}"),
+            // Removing by id can leave the extra line break before the delimiter and invalidate earlier undo entries.
+            Undo = CreatePatchSpanUndo(ast.RootFile, insertOffset, splicePayload.Length, splicePayload, [], $"Insert {newId}"),
             Diagnostics = compiled.Diagnostics,
         });
     }
@@ -647,22 +646,21 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
                 ? eol
                 : eol + eol;
         var trailingPadding = insertOffset < rootBytes.Length ? eol : string.Empty;
-        var updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, insertOffset, 0, Utf8.GetBytes(leadingSep + insertedChunks.ToString().TrimStart('\r', '\n') + trailingPadding));
+        var splicePayload = Utf8.GetBytes(leadingSep + insertedChunks.ToString().TrimStart('\r', '\n') + trailingPadding);
+        var updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, insertOffset, 0, splicePayload);
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
         changed.AddRange(compiled.WrittenFiles);
 
-        var undoJson = new JsonObject { ["ids"] = new JsonArray(newIds.Select(static id => (JsonNode)id).ToArray()) };
-        using var undoDoc = JsonDocument.Parse(undoJson.ToJsonString());
         using var outDoc = JsonDocument.Parse(new JsonObject { ["createdIds"] = new JsonArray(newIds.Select(static id => (JsonNode)id).ToArray()) }.ToJsonString());
 
         return new(new ArtifactOperationResult
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
-            Undo = new ArtifactUndoOperation("delete-slides", undoDoc.RootElement.Clone(), "Duplicate slide(s)"),
+            Undo = CreatePatchSpanUndo(ast.RootFile, insertOffset, splicePayload.Length, splicePayload, [], "Duplicate slide(s)"),
             Diagnostics = compiled.Diagnostics,
         });
     }

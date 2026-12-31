@@ -69,7 +69,8 @@ internal sealed partial class ArtifactWindow
                     await EditAsync("delete-slides", new() { ["ids"] = new JsonArray(part.Key) });
             });
         }
-        if (_history is { } history) AddAction(history.Redo ? "Redo deck edit" : "Undo deck edit", () => ReplayAsync(history));
+        if (_history.Undo is { } undo) AddAction("Undo deck edit", () => ReplayAsync(undo));
+        if (_history.Redo is { } redo) AddAction("Redo deck edit", () => ReplayAsync(redo));
         if (part.Skipped || _parts.Any(p => p != part && !p.Skipped))
             AddAction(part.Skipped ? "Show slide" : "Hide slide", () => EditAsync("set-slide", new() { ["id"] = part.Key, ["skip"] = !part.Skipped }));
 

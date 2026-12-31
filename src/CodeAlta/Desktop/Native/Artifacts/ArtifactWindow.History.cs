@@ -9,7 +9,7 @@ using CodeAlta.Desktop.Rpc;
 
 namespace CodeAlta.Desktop.Native;
 
-/// <summary>The inverse comes from the built-in slide operation. Keep only the latest local change, bound to its exact resulting revision.</summary>
+/// <summary>An inverse supplied by the built-in slide operation, bound to its exact resulting revision.</summary>
 internal sealed record SlideRevision(string Folder, string? Project, string? Id, string Revision, string Slide, string Operation, string Input, bool Redo)
 {
     internal static SlideRevision? Capture(ArtifactViewOpened view, string slide, ArtifactOperationOutcome result, bool redo = false)
@@ -26,15 +26,62 @@ internal sealed record SlideRevision(string Folder, string? Project, string? Id,
         view.Folder == Folder && view.ProjectId == Project && view.Id == Id && view.Revision == Revision;
 }
 
+/// <summary>Per-window history. The service checks the revision again when applying an inverse on disk.</summary>
+internal sealed class SlideHistory
+{
+    private const int MaximumEdits = 50;
+    private const int MaximumChars = 8 * 1024 * 1024;
+    private readonly List<SlideRevision> _undo = [];
+    private readonly List<SlideRevision> _redo = [];
+
+    internal SlideRevision? Undo => _undo.LastOrDefault();
+    internal SlideRevision? Redo => _redo.LastOrDefault();
+
+    internal void OnOpen(ArtifactViewOpened view)
+    {
+        if (Undo?.Matches(view) == false) _undo.Clear();
+        if (Redo?.Matches(view) == false) _redo.Clear();
+    }
+
+    internal void Record(ArtifactViewOpened view, string slide, ArtifactOperationOutcome result, SlideRevision? replay = null)
+    {
+        OnOpen(view);
+        if (result.Revision == view.Revision) return;
+        if (replay is null) _redo.Clear();
+        else
+        {
+            var source = replay.Redo ? _redo : _undo;
+            if (source.LastOrDefault() != replay) throw new InvalidOperationException("The deck history changed. Reload the deck.");
+            source.RemoveAt(source.Count - 1);
+        }
+
+        var target = replay is { Redo: false } ? _redo : _undo;
+        if (SlideRevision.Capture(view, slide, result, redo: target == _redo) is not { } entry)
+        {
+            target.Clear();
+            return;
+        }
+        target.Add(entry);
+        // A large source restoration must not retain an entire deck for each edit.
+        var size = _undo.Sum(e => e.Input.Length) + _redo.Sum(e => e.Input.Length);
+        while (_undo.Count + _redo.Count > MaximumEdits || size > MaximumChars)
+        {
+            var oldest = _undo.Count > _redo.Count ? _undo : _redo;
+            size -= oldest[0].Input.Length;
+            oldest.RemoveAt(0);
+        }
+    }
+}
+
 internal sealed partial class ArtifactWindow
 {
-    private SlideRevision? _history;
+    private readonly SlideHistory _history = new();
 
     private async Task ReplayAsync(SlideRevision entry)
     {
-        if (_dirty || _part is not { } current || _view is not { } view || entry != _history || !entry.Matches(view)) return;
-        var result = await OperateAsync(entry.Operation, JsonNode.Parse(entry.Input)!.AsObject());
-        _history = SlideRevision.Capture(view, current.Key, result, !entry.Redo);
+        if (_dirty || _part is null || _view is not { } view || !entry.Matches(view) ||
+            entry != (entry.Redo ? _history.Redo : _history.Undo)) return;
+        await OperateAsync(entry.Operation, JsonNode.Parse(entry.Input)!.AsObject(), entry);
         await OpenAsync(view.Folder, entry.Slide);
     }
 

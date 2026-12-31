@@ -30,7 +30,7 @@ internal sealed partial class ArtifactWindow
         var view = opened.View ?? throw new InvalidOperationException($"Could not open artifact ({opened.Status}). Choose a folder with an artifact manifest.");
         ReleaseView();
         _view = view;
-        if (_history?.Matches(view) != true) _history = null;
+        _history.OnOpen(view);
         _delay.Stop();
         Empty.IsVisible = false;
         Workspace.IsVisible = true;
@@ -194,13 +194,13 @@ internal sealed partial class ArtifactWindow
         catch (Exception ex) { Preview.Content = new TextBlock { Text = ex.Message, TextWrapping = TextWrapping.Wrap }; }
     }
 
-    private async Task<ArtifactOperationOutcome> OperateAsync(string operation, JsonObject input)
+    private async Task<ArtifactOperationOutcome> OperateAsync(string operation, JsonObject input, SlideRevision? replay = null)
     {
         var view = _view ?? throw new InvalidOperationException("No artifact selected.");
         if (!_canEdit) throw new InvalidOperationException("This artifact is read-only.");
         var result = await Task.Run(() => ApplyAsync(_host.Artifacts.InSpace(_project.SpaceId), _host.ArtifactPlaces, view, operation, input));
         if (view.TypeId == "slides" && _part is { } part && operation is not ("get-deck" or "get-slide-source") && result.Revision != view.Revision)
-            _history = SlideRevision.Capture(view, part.Key, result);
+            _history.Record(view, part.Key, result, replay);
         return result;
     }
 

@@ -55,7 +55,9 @@ Open **Workspace** in the sidebar for the following tasks.
 
 In a local project, choose **Artifacts** to create or open an artifact, edit source files, manage slides or work with SVG shapes and design tokens. Drag or resize supported SVG shapes in the preview. Use **Apply properties** to set exact coordinates, colors, opacity or stroke width on a supported layer.
 
-In a deck, reorder slides, edit speaker notes or choose **Appearance** to change the color mode, tone or transition. **Undo deck edit** and **Redo deck edit** act on the latest supported change while the revision still matches. Choose **Present** for an audience view without notes. **Presenter view** lets you select the audience display, navigate steps, run a timer or black out the audience window. Place that window before revealing private notes on your own display.
+In a deck, reorder slides, edit speaker notes or choose **Appearance** to change the color mode, tone or transition. **Undo deck edit** and **Redo deck edit** keep up to 50 supported changes while the deck stays open. Large edits may shorten this history. If the deck changes elsewhere, reload it to continue.
+
+Choose **Present** for an audience view without notes. **Presenter view** lets you select the audience display, navigate steps, run a timer or black out the audience window. Place that window before revealing private notes on your own display.
 
 The native preview simplifies web content and transitions. Save changes and use **Open here** for interactive web pages or **Open in browser** for your system browser. Folders outside the project are read-only.
 
