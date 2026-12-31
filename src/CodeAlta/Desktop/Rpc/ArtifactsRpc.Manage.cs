@@ -7,6 +7,7 @@ using CodeAlta.Catalog;
 using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -227,9 +228,9 @@ internal sealed partial class ArtifactsService
             }
 
             var topFolders = new List<string>();
-            if (Directory.Exists(root))
+            if (ProfileDirectory.Exists(root))
             {
-                foreach (var dir in Directory.EnumerateDirectories(root).OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
+                foreach (var dir in ProfileDirectory.EnumerateDirectories(root).OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
                 {
                     var name = Path.GetFileName(dir);
                     if (string.IsNullOrEmpty(name) || name.StartsWith('.') || name is "node_modules" or "bin" or "obj" or "dist" or "build" or "tmp") continue;
@@ -261,7 +262,7 @@ internal sealed partial class ArtifactsService
 
         try
         {
-            if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return new("not_found");
+            if (!ProfileFile.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return new("not_found");
             var read = ArtifactService.ReadManifest(folder);
             if (read.Manifest is not { } manifest || read.State == ArtifactManifestState.Invalid) return new("invalid");
 
@@ -273,7 +274,7 @@ internal sealed partial class ArtifactsService
             var format = entry.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? "markdown" : "html";
             string? heading = null;
             var lines = new List<string>();
-            if (ArtifactContent.Resolve(folder, entry, plain: false) is { } entryFile && File.Exists(entryFile.FullPath))
+            if (ArtifactContent.Resolve(folder, entry, plain: false) is { } entryFile && ProfileFile.Exists(entryFile.FullPath))
             {
                 var bytes = ReadPrefix(entryFile.FullPath, MaximumExcerptReadBytes);
                 if (bytes.Length > 0 && ArtifactSecretScanner.Scan(entry, bytes, _artifacts.GetKnownSecrets()).Count == 0)
@@ -293,7 +294,7 @@ internal sealed partial class ArtifactsService
 
     private static byte[] ReadPrefix(string path, int maxBytes)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var length = (int)Math.Min(stream.Length, maxBytes);
         if (length <= 0) return [];
         var buffer = new byte[length];

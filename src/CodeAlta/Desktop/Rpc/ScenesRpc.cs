@@ -5,6 +5,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Scenes;
 using CodeAlta.Desktop.Scenes;
 using NeoAstra.Rpc;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -338,7 +339,7 @@ internal sealed class ScenesService
             return new("not_found", null, null, "Scene has no custom shader file.");
         try
         {
-            var bytes = await File.ReadAllBytesAsync(shader.FullPath, cancellationToken).ConfigureAwait(false);
+            var bytes = await ProfileFile.ReadAllBytesAsync(shader.FullPath, cancellationToken).ConfigureAwait(false);
             var actualSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
             if (!string.Equals(actualSha, shader.Sha256, StringComparison.OrdinalIgnoreCase))
                 return new("conflict", null, null, "Shader file changed while loading; retry to inspect the current source.");
@@ -412,8 +413,8 @@ internal sealed class ScenesService
             string target;
             if (string.IsNullOrWhiteSpace(request.SceneRef))
             {
-                Directory.CreateDirectory(_store!.Options.ScenesRoot);
-                target = _store.Options.ScenesRoot;
+                target = _store!.Options.ScenesRoot;
+                if (!ProfileFile.IsRemote(target)) Directory.CreateDirectory(target);
             }
             else
             {
@@ -422,7 +423,7 @@ internal sealed class ScenesService
                 target = entry.FolderPath;
             }
 
-            return _reveal(target) ? new("ok", null) : new("failed", null);
+            return !ProfileFile.IsRemote(target) && _reveal(target) ? new("ok", null) : new("failed", null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

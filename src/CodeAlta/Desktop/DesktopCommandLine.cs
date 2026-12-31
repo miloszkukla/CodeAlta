@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Reflection;
+using CodeAlta.Core.Storage;
 using CodeAlta.Hosting;
 using CodeAlta.Plugin.Mcp;
 
@@ -8,6 +9,11 @@ namespace CodeAlta.Desktop;
 
 internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot, OwnedDesktopRoots Owned)
 {
+    // Keep platform services on the local data root. A document profile owns its preferences and tabs.
+    internal string SettingsRoot => ProfileFile.IsRemote(CatalogRoot)
+        ? Path.Combine(StateRoot ?? CatalogRoot, DesktopCommandLine.ProfileDataFolder)
+        : DataRoot;
+
     /// <summary>The root of the state this instance alone writes; null keeps it in the catalog root.</summary>
     internal string? StateRoot { get; init; }
 

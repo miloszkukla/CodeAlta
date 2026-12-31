@@ -1,5 +1,6 @@
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Search;
+using CodeAlta.Core.Storage;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Search;
@@ -55,8 +56,8 @@ internal sealed class DesktopSearchHost : ISearchHost, IMeaningSettings
         (long, long) stamp;
         try
         {
-            var info = new FileInfo(_configPath);
-            stamp = info.Exists ? (info.Length, info.LastWriteTimeUtc.Ticks) : (0, 0);
+            var info = ProfileFile.Stat(_configPath);
+            stamp = info is not null ? (info.Length, info.LastWriteTimeUtc.Ticks) : (0, 0);
         }
         catch (IOException)
         {

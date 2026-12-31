@@ -3,6 +3,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop;
 
@@ -75,7 +76,7 @@ internal sealed class SkillFolders
         }
 
         var id = folder.Id;
-        if (_files.TryGetValue(id, out var known) && File.Exists(known)) return ("ok", Path.GetDirectoryName(known));
+        if (_files.TryGetValue(id, out var known) && ProfileFile.Exists(known)) return ("ok", Path.GetDirectoryName(known));
         try
         {
             // The folder of a skill does not depend on what a configuration file says of it. A skill of a folder added for a
@@ -98,7 +99,7 @@ internal sealed class SkillFolders
 
             if (files.Count != 1) return ("project_unavailable", null);
             var file = files[0];
-            if (!File.Exists(file) || Path.GetDirectoryName(file) is not { } root) return ("project_unavailable", null);
+            if (!ProfileFile.Exists(file) || Path.GetDirectoryName(file) is not { } root) return ("project_unavailable", null);
             if (_files.Count >= MaximumRemembered) _files.Clear();
             _files[id] = file;
             return ("ok", root);

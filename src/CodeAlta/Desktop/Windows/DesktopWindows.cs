@@ -84,6 +84,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
 
     private readonly NeoApplication? _application;
     private readonly string _dataRoot;
+    private readonly string _settingsRoot;
     private readonly bool _developer;
     // Protects only in-memory window state (_entries, _owners, _file, _focused, etc.). Never hold _gate across native
     // NeoWindow/NeoApplication calls or event callbacks: on Windows, COM/Win32 queries such as IsOnCurrentVirtualDesktop
@@ -113,9 +114,11 @@ internal sealed class DesktopWindows : IAsyncDisposable
     /// <param name="application">The application.</param>
     /// <param name="dataRoot">The desktop data root.</param>
     /// <param name="developer">Whether this is the developer instance, which its titles say.</param>
-    internal DesktopWindows(NeoApplication application, string dataRoot, bool developer)
-        : this(application, dataRoot, developer, DesktopWindowsFile.Load(dataRoot))
+    /// <param name="settingsRoot">The logical root for tab records. Native window geometry uses the local data root.</param>
+    internal DesktopWindows(NeoApplication application, string dataRoot, bool developer, string? settingsRoot = null)
+        : this(application, dataRoot, developer, DesktopWindowsFile.Load(settingsRoot ?? dataRoot))
     {
+        _settingsRoot = settingsRoot ?? dataRoot;
     }
 
     internal DesktopWindows(NeoApplication application, string dataRoot, bool developer, DesktopWindowsFile file)
@@ -161,6 +164,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         ArgumentNullException.ThrowIfNull(file);
+        _settingsRoot = dataRoot;
         (_application, _dataRoot, _developer, _file) = (application, dataRoot, developer, file);
         (_readDisplays, _enrichWindow, _readVirtualDesktopId) = (readDisplays, enrichWindow, readVirtualDesktopId);
         _restoring = [.. RestoredAtStart(_file).Select(static record => record.Clone())];
@@ -1309,7 +1313,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
             };
             // While the application runs a window that is open is open; at the next start that is what comes back.
             if (!_exiting) foreach (var record in snapshot.Windows) record.Open = _entries.Any(entry => entry.Id == record.Id && entry.Window is not null);
-            _writing = _writing.ContinueWith(_ => snapshot.Save(_dataRoot), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            _writing = _writing.ContinueWith(_ => snapshot.Save(_settingsRoot), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
     }
 

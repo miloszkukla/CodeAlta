@@ -4,6 +4,7 @@ using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Artifacts;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -232,7 +233,7 @@ internal sealed partial class ArtifactsService
             var reviewFolder = ArtifactService.GetReviewFolder(view.Folder);
             if (PictureFileOf(reviewFolder, removedThread) is { } file)
             {
-                try { file.Delete(); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* best-effort cleanup */ }
+                try { ProfileFile.Delete(file.FullName); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* best-effort cleanup */ }
             }
         }
 

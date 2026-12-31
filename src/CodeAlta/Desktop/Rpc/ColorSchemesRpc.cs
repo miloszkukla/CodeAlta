@@ -4,6 +4,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using CodeAlta.Core.IO;
 using NeoAstra.Rpc;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Rpc;
 
@@ -82,8 +83,8 @@ internal sealed class ColorSchemesService
         {
             lock (_gate)
             {
-                if (!Directory.Exists(_directory)) return new("ok", _directory, [], []);
-                var files = Directory.EnumerateFiles(_directory, "*" + Extension, SearchOption.TopDirectoryOnly)
+                if (!ProfileDirectory.Exists(_directory)) return new("ok", _directory, [], []);
+                var files = ProfileDirectory.EnumerateFiles(_directory, "*" + Extension, SearchOption.TopDirectoryOnly)
                     .Select(static path => Path.GetFileName(path))
                     // The pattern also matches longer extensions on some systems; staging files start with a dot.
                     .Where(static name => name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) && !name.StartsWith('.'))
@@ -146,21 +147,11 @@ internal sealed class ColorSchemesService
         {
             lock (_gate)
             {
-                Directory.CreateDirectory(_directory);
+                ProfileDirectory.CreateDirectory(_directory);
                 var id = request.Id ?? NewId(name);
                 if (id is null) return new("conflict", null, null);
                 var path = Path.Combine(_directory, id + Extension);
-                // Staged beside the file and moved over it: a reader never sees half a scheme.
-                var staging = Path.Combine(_directory, $".{id}.{Guid.NewGuid():N}.tmp");
-                try
-                {
-                    File.WriteAllBytes(staging, Render(name, basis, colors));
-                    StagedFileReplacement.MoveOver(staging, path);
-                }
-                finally
-                {
-                    if (File.Exists(staging)) File.Delete(staging);
-                }
+                SafeFile.WriteAllBytes(path, Render(name, basis, colors));
 
                 return new("ok", id, null);
             }
@@ -183,8 +174,8 @@ internal sealed class ColorSchemesService
             lock (_gate)
             {
                 var path = Path.Combine(_directory, request.Id + Extension);
-                if (!File.Exists(path)) return new("not_found", null);
-                File.Delete(path);
+                if (!ProfileFile.Exists(path)) return new("not_found", null);
+                ProfileFile.Delete(path);
                 return new("ok", null);
             }
         }
@@ -209,9 +200,9 @@ internal sealed class ColorSchemesService
             string target;
             lock (_gate)
             {
-                Directory.CreateDirectory(_directory);
+                ProfileDirectory.CreateDirectory(_directory);
                 target = request.Id is null ? _directory : Path.Combine(_directory, request.Id + Extension);
-                if (request.Id is not null && !File.Exists(target)) return new("not_found", null);
+                if (request.Id is not null && !ProfileFile.Exists(target)) return new("not_found", null);
             }
 
             return _reveal(target) ? new("ok", null) : new("failed", null);
@@ -229,13 +220,13 @@ internal sealed class ColorSchemesService
         byte[] bytes;
         try
         {
-            if (new FileInfo(path).Length > MaximumFileBytes)
+            if (ProfileFile.Length(path) > MaximumFileBytes)
             {
                 problem = $"The file is larger than {MaximumFileBytes / 1024} KB.";
                 return null;
             }
 
-            bytes = File.ReadAllBytes(path);
+            bytes = ProfileFile.ReadAllBytes(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -356,7 +347,7 @@ internal sealed class ColorSchemesService
         for (var number = 1; number <= 99; number++)
         {
             var id = number == 1 ? stem : string.Create(CultureInfo.InvariantCulture, $"{stem}-{number}");
-            if (!File.Exists(Path.Combine(_directory!, id + Extension))) return id;
+            if (!ProfileFile.Exists(Path.Combine(_directory!, id + Extension))) return id;
         }
 
         return null;

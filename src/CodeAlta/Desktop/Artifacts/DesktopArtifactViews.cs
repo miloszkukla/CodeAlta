@@ -500,7 +500,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         var shown = ArtifactMarkdownPage.IsShown(path, request.Kind == NeoResourceKind.Document ? "text/html" : request.Headers.GetValueOrDefault("Accept"));
         if (ArtifactContent.Resolve(view.Folder, path, plain: view.Document is not null) is not { } file) return NotFound();
         // A text too large to be a page is given as the text it is.
-        return File(view, file, head, shown && new FileInfo(file.FullPath) is { Exists: true, Length: <= ArtifactMarkdownPage.MaximumBytes });
+        return File(view, file, head, shown && ArtifactEntry.File(file.FullPath) is { Exists: true, Length: <= ArtifactMarkdownPage.MaximumBytes });
     }
 
     private NeoResourceResponse File(DesktopArtifactView view, ArtifactServedFile file, bool head, bool shown = false)

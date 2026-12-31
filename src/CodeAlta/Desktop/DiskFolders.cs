@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop;
 
@@ -99,7 +100,7 @@ internal sealed class DiskFolders
             if (id is null || !_roots.TryGetValue(id, out entry)) return ("unknown_project", null);
         }
 
-        return Directory.Exists(entry.Root) ? ("ok", entry.Root) : ("project_unavailable", null);
+        return ProfileDirectory.Exists(entry.Root) ? ("ok", entry.Root) : ("project_unavailable", null);
     }
 
     /// <summary>The name of the one file an id names; null for an id that names a whole folder, or that is not known.</summary>

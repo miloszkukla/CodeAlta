@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Catalog.Scenes;
 using SkiaSharp;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Scenes;
 
@@ -104,7 +105,7 @@ internal sealed class ScenePreviewCapturer
 
     private static async Task<byte[]> ReadVerifiedAssetBytesAsync(SceneAssetInfo asset, CancellationToken cancellationToken)
     {
-        var bytes = await File.ReadAllBytesAsync(asset.FullPath, cancellationToken).ConfigureAwait(false);
+        var bytes = await ProfileFile.ReadAllBytesAsync(asset.FullPath, cancellationToken).ConfigureAwait(false);
         string actualSha;
         if (asset.ContentType.StartsWith("image/svg+xml", StringComparison.OrdinalIgnoreCase))
         {

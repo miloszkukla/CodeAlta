@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Core.Storage;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -142,7 +143,7 @@ internal sealed class ProjectFilesService
             var located = Locate(root, path!, EntryKind.File, out var full, out _);
             if (located != "ok") return Refused(located);
             // Checked before reading: a large file is never loaded to find out that it is too large.
-            var info = new FileInfo(full);
+            var info = ProfileFile.Stat(full) ?? throw new FileNotFoundException();
             var onDisk = info.Length;
             if (onDisk > MaximumFileBytes) return Refused("too_large", onDisk);
             // Taken before the text: a change made while it is read shows as a newer stamp, never as an older text.
@@ -152,7 +153,7 @@ internal sealed class ProjectFilesService
             var length = snapshot.Encoding.GetPreamble().Length + (long)snapshot.Encoding.GetByteCount(snapshot.Text);
             if (length > MaximumFileBytes) return Refused("too_large", length);
             if (snapshot.Text.Contains('\0')) return Refused("binary");
-            var readOnly = request.Worktree is not null || ReadOnlyFolder(request.ProjectId) || (File.GetAttributes(full) & FileAttributes.ReadOnly) != 0;
+            var readOnly = request.Worktree is not null || ReadOnlyFolder(request.ProjectId) || (ProfileFile.GetAttributes(full) & FileAttributes.ReadOnly) != 0;
             // A file read again because it changed on disk was not opened again.
             if (!request.Reload && request.Worktree is null) await RecordUsageAsync(root, path!).ConfigureAwait(false);
             return new("ok", path, snapshot.Text, snapshot.Revision.ContentHash, readOnly, (int)length, stamp, EncodingName(snapshot.Encoding, snapshot.HasByteOrderMark));
@@ -200,12 +201,12 @@ internal sealed class ProjectFilesService
             if (located != "ok") return Refused(located);
             for (var attempt = 1; ; attempt++)
             {
-                if (new FileInfo(full).Length > MaximumFileBytes) return Refused("too_large");
+                if (ProfileFile.Length(full) > MaximumFileBytes) return Refused("too_large");
                 // The file on disk decides the encoding and BOM of what replaces it.
                 var snapshot = await _textFiles.LoadAsync(full, cancellationToken).ConfigureAwait(false);
                 if (snapshot.Text.Contains('\0')) return Refused("binary");
                 var current = snapshot.Revision.ContentHash;
-                if (ReadOnlyFolder(request.ProjectId) || (File.GetAttributes(full) & FileAttributes.ReadOnly) != 0) return Refused("read_only", current);
+                if (ReadOnlyFolder(request.ProjectId) || (ProfileFile.GetAttributes(full) & FileAttributes.ReadOnly) != 0) return Refused("read_only", current);
                 // Another editor (the TUI, an agent, a text editor) changed the file since it was read.
                 if (!request.Overwrite && !string.Equals(current, request.ExpectedRevision, StringComparison.Ordinal)) return Refused("conflict", current);
                 if (snapshot.Encoding.GetPreamble().Length + (long)snapshot.Encoding.GetByteCount(request.Content) > MaximumFileBytes) return Refused("too_large");
@@ -313,7 +314,7 @@ internal sealed class ProjectFilesService
         {
             var located = LocateNew(root, path!, out var full);
             if (located != "ok") return Refused(located);
-            if (request.Directory) Directory.CreateDirectory(full);
+            if (request.Directory) ProfileDirectory.CreateDirectory(full);
             else if (!await _textFiles.TryCreateAsync(full, string.Empty, CancellationToken.None).ConfigureAwait(false)) return Refused("exists");
             return new("ok", path);
         }
@@ -361,9 +362,9 @@ internal sealed class ProjectFilesService
             var caseOnly = string.Equals(source, path, StringComparison.OrdinalIgnoreCase);
             var target = LocateNew(root, path!, out to);
             if (target != "ok" && !(target == "exists" && caseOnly)) return Refused(target);
-            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            if (isDirectory) Directory.Move(from, to);
-            else File.Move(from, to, overwrite: false);
+            ProfileDirectory.CreateDirectory(Path.GetDirectoryName(to)!);
+            if (isDirectory) ProfileDirectory.Move(from, to);
+            else ProfileFile.Move(from, to, overwrite: false);
             return new("ok", path);
         }
         catch (IOException) when (from.Length > 0 && to.Length > 0 && EntryExists(from) && EntryExists(to))
@@ -411,6 +412,7 @@ internal sealed class ProjectFilesService
                 if (!_trash.Available) return Refused("trash_unavailable");
                 var moved = Locate(root, path!, EntryKind.Any, out var entry, out _);
                 if (moved != "ok") return Refused(moved);
+                if (ProfileFile.IsRemote(entry)) return Refused("trash_unavailable");
                 // Not under the gate: the system may ask a question before it moves something.
                 return await _trash.MoveAsync(entry, cancellationToken).ConfigureAwait(false) ? new("ok", path) : Refused("trash_failed");
             }
@@ -420,8 +422,8 @@ internal sealed class ProjectFilesService
             {
                 var located = Locate(root, path!, EntryKind.Any, out var full, out var isDirectory);
                 if (located != "ok") return Refused(located);
-                if (isDirectory) Directory.Delete(full, recursive: true);
-                else File.Delete(full);
+                if (isDirectory) ProfileDirectory.Delete(full, recursive: true);
+                else ProfileFile.Delete(full);
                 return new("ok", path);
             }
             finally
@@ -458,10 +460,10 @@ internal sealed class ProjectFilesService
         {
             var located = Locate(root, path!, EntryKind.File, out var full, out _);
             if (located != "ok") return Refused(located);
-            var info = new FileInfo(full);
+            var info = ProfileFile.Stat(full) ?? throw new FileNotFoundException();
             if (info.Length > MaximumImageBytes) return Refused("too_large", info.Length);
             var stamp = Stamp(info);
-            var bytes = await File.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false);
+            var bytes = await ProfileFile.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false);
             if (bytes.Length > MaximumImageBytes) return Refused("too_large", bytes.Length);
             if (ImageMediaType(bytes) is not { } mediaType) return Refused("unsupported_type", bytes.Length);
             if (!request.Reload) await RecordUsageAsync(root, path!).ConfigureAwait(false);
@@ -509,7 +511,7 @@ internal sealed class ProjectFilesService
             path = string.Empty;
         }
 
-        return _reveal(full) ? new("ok", path) : Refused("failed");
+        return !ProfileFile.IsRemote(full) && _reveal(full) ? new("ok", path) : Refused("failed");
     }
 
     /// <summary>The editors of the machine that <c>openExternal</c> opens in; null where there are none.</summary>
@@ -554,6 +556,7 @@ internal sealed class ProjectFilesService
             path = string.Empty;
         }
 
+        if (ProfileFile.IsRemote(full)) return Refused("unavailable");
         var folder = Directory.Exists(full);
         if (request.Target == "explorer") return (folder ? OpenFolder(full) : _reveal(full)) ? new("ok", path) : Refused("failed");
         if (ExternalEditors is null) return Refused("unavailable");
@@ -618,7 +621,7 @@ internal sealed class ProjectFilesService
                     string? text;
                     try
                     {
-                        text = ProjectGitChanges.DecodeText(await File.ReadAllBytesAsync(file.FullPath, cancellationToken).ConfigureAwait(false));
+                        text = ProjectGitChanges.DecodeText(await ProfileFile.ReadAllBytesAsync(file.FullPath, cancellationToken).ConfigureAwait(false));
                     }
                     catch (Exception exception) when (IsStorageFailure(exception))
                     {
@@ -833,8 +836,8 @@ internal sealed class ProjectFilesService
         {
             var located = Locate(root, path!, EntryKind.File, out var full, out _);
             if (located != "ok") return new(path!, located, null, 0, false);
-            var info = new FileInfo(full);
-            return new(path!, "ok", Stamp(info), (int)Math.Min(info.Length, int.MaxValue), readOnlyFolder || (info.Attributes & FileAttributes.ReadOnly) != 0);
+            var info = ProfileFile.Stat(full) ?? throw new FileNotFoundException();
+            return new(path!, "ok", Stamp(info), (int)Math.Min(info.Length, int.MaxValue), readOnlyFolder || (ProfileFile.GetAttributes(full) & FileAttributes.ReadOnly) != 0);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -847,14 +850,13 @@ internal sealed class ProjectFilesService
     }
 
     // The size and last write time of a file: enough to tell that it changed, without reading it.
-    private static string Stamp(FileInfo file) => $"{file.Length:x}:{file.LastWriteTimeUtc.Ticks:x}";
+    private static string Stamp(ProfileFileInfo file) => $"{file.Length:x}:{file.LastWriteTimeUtc.Ticks:x}";
 
     private static string? StampOf(string full)
     {
         try
         {
-            var file = new FileInfo(full);
-            return file.Exists ? Stamp(file) : null;
+            return ProfileFile.Stat(full) is { } file ? Stamp(file) : null;
         }
         catch (Exception exception) when (IsStorageFailure(exception))
         {
@@ -892,6 +894,8 @@ internal sealed class ProjectFilesService
         // A name the system resolves elsewhere (a device such as NUL or COM1) is not a file of the folder.
         if (!full.StartsWith(prefix, PathComparison) || !string.Equals(full, plain, PathComparison)) return "outside_root";
         // From the folder down, so that nothing beyond a link is examined.
+        var documents = ProfileDocuments.For(full);
+        if (ProfileDocuments.For(root) is { } owner && documents != owner) return "outside_root";
         var current = root;
         var parts = relative.Split('/');
         for (var index = 0; index < parts.Length; index++)
@@ -900,7 +904,7 @@ internal sealed class ProjectFilesService
             FileAttributes attributes;
             try
             {
-                attributes = File.GetAttributes(current);
+                attributes = documents is null ? File.GetAttributes(current) : ProfileFile.GetAttributes(current);
             }
             catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -926,6 +930,8 @@ internal sealed class ProjectFilesService
         full = Path.GetFullPath(plain);
         var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (!full.StartsWith(prefix, PathComparison) || !string.Equals(full, plain, PathComparison)) return "outside_root";
+        var documents = ProfileDocuments.For(full);
+        if (ProfileDocuments.For(root) is { } owner && documents != owner) return "outside_root";
         var current = root;
         var parts = relative.Split('/');
         for (var index = 0; index < parts.Length; index++)
@@ -934,7 +940,7 @@ internal sealed class ProjectFilesService
             FileAttributes attributes;
             try
             {
-                attributes = File.GetAttributes(current);
+                attributes = documents is null ? File.GetAttributes(current) : ProfileFile.GetAttributes(current);
             }
             catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -953,7 +959,7 @@ internal sealed class ProjectFilesService
     {
         try
         {
-            _ = File.GetAttributes(path);
+            _ = ProfileFile.GetAttributes(path);
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

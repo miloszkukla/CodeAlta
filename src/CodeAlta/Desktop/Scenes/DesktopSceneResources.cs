@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using CodeAlta.Catalog.Scenes;
 using CodeAlta.Core.IO;
 using NeoAstra;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Scenes;
 
@@ -131,7 +132,7 @@ internal sealed class DesktopSceneResources : INeoResourceProvider
         try
         {
             LinkFreePath.Check(asset.TrustedScopeRoot, asset.FullPath);
-            if (!File.Exists(asset.FullPath)) return NeoResourceResponse.Empty(404, "Not Found");
+            if (!ProfileFile.Exists(asset.FullPath)) return NeoResourceResponse.Empty(404, "Not Found");
 
             var maxBytes = SceneRasterInspector.MaxBytesFor(asset.Role);
             var info = new FileInfo(asset.FullPath);
@@ -147,7 +148,7 @@ internal sealed class DesktopSceneResources : INeoResourceProvider
                         return NeoResourceResponse.FromBytes(cached, asset.ContentType, ResponseHeaders);
                 }
 
-                var raw = File.ReadAllBytes(asset.FullPath);
+                var raw = ProfileFile.ReadAllBytes(asset.FullPath);
                 if (!SceneSvgSanitizer.TrySanitize(raw, out var clean, out _) || clean is null)
                     return NeoResourceResponse.Empty(404, "Not Found");
 
@@ -163,7 +164,7 @@ internal sealed class DesktopSceneResources : INeoResourceProvider
                 return NeoResourceResponse.FromBytes(clean, asset.ContentType, ResponseHeaders);
             }
 
-            var bytes = File.ReadAllBytes(asset.FullPath);
+            var bytes = ProfileFile.ReadAllBytes(asset.FullPath);
             var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
             if (!string.Equals(sha, asset.Sha256, StringComparison.Ordinal))
                 return NeoResourceResponse.Empty(404, "Not Found");

@@ -1,5 +1,6 @@
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop;
 
@@ -32,8 +33,8 @@ internal sealed class DesktopDefaultProvider
             if (!string.IsNullOrWhiteSpace(projectPath)) return new CodeAltaConfigStore(_options).GetEffectiveDefaultProvider(projectPath);
 
             // The page asks often: the user's file is read again only when it changed.
-            var file = new FileInfo(_options.ConfigPath);
-            var stamp = file.Exists ? (file.LastWriteTimeUtc, file.Length) : (default, -1L);
+            var file = ProfileFile.Stat(_options.ConfigPath);
+            var stamp = file is not null ? (file.LastWriteTimeUtc, file.Length) : (default, -1L);
             lock (_gate)
             {
                 if (_global is { } known && (known.Written, known.Length) == stamp) return known.Key;

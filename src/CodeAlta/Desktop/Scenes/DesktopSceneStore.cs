@@ -3,6 +3,7 @@ using System.Text;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Scenes;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Scenes;
 
@@ -121,7 +122,7 @@ internal sealed class DesktopSceneStore
             if (_sessionPreviews.Count > 0) return true;
         }
 
-        return File.Exists(_options.SceneTrustPath);
+        return ProfileFile.Exists(_options.SceneTrustPath);
     }
 
     /// <summary>Records that at least one space, project, or repository appearance setting exists.</summary>

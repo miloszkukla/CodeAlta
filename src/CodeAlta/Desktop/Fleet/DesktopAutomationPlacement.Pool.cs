@@ -4,6 +4,7 @@ using CodeAlta.Core.IO;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
+using CodeAlta.Core.Storage;
 
 namespace CodeAlta.Desktop.Fleet;
 
@@ -467,8 +468,8 @@ internal sealed partial class DesktopAutomationPlacement
         var pool = new Dictionary<(string Id, string MachineId), PooledCopy>();
         try
         {
-            if (!File.Exists(path)) return pool;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!ProfileFile.Exists(path)) return pool;
+            using var stream = ProfileFile.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             foreach (var copy in JsonSerializer.Deserialize(stream, PlacedAutomationJsonContext.Default.ListPooledCopy) ?? [])
             {
                 if (copy is { AutomationId.Length: > 0, MachineId.Length: > 0, Key.Length: > 0 }) pool[(copy.AutomationId, copy.MachineId)] = copy;
@@ -489,9 +490,7 @@ internal sealed partial class DesktopAutomationPlacement
         {
             var path = PoolPath;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var staged = path + ".tmp";
-            File.WriteAllText(staged, JsonSerializer.Serialize([.. Pool.Values], PlacedAutomationJsonContext.Default.ListPooledCopy));
-            StagedFileReplacement.MoveOver(staged, path);
+            SafeFile.WriteAllText(path, JsonSerializer.Serialize([.. Pool.Values], PlacedAutomationJsonContext.Default.ListPooledCopy));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
