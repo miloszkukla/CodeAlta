@@ -191,6 +191,7 @@ public sealed class RavenDbStorageTests
         Assert.HasCount(150, store.Query(right, new ProfileFilter("Body", "green valley", ProfileComparison.Search)));
         Assert.IsEmpty(store.Query(right, new ProfileFilter("Body", "green orange", ProfileComparison.Search)));
         Assert.ThrowsExactly<ArgumentException>(() => store.Query(right, new ProfileFilter("Name or true", "a")));
+        Assert.IsNull(store.GetMany([right + "missing"]).Single());
         var batch = store.GetMany([right + "10", right + "missing", right + "0", right + "10"]);
         Assert.AreEqual(right + "10", batch[0]!.Path);
         Assert.IsNull(batch[1]);

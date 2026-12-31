@@ -56,6 +56,8 @@ internal sealed class RavenDbDocuments : IProfileDocuments, IDisposable
     private IReadOnlyList<T?> LoadMany<T>(IReadOnlyList<string> paths, bool metadataOnly, Func<JsonElement, T> convert) where T : class
     {
         if (paths.Count == 0) return [];
+        // For one missing ID RavenDB sends HTTP 404. A multi-get with several IDs returns null entries.
+        if (paths.Count == 1) return [Load(paths[0], metadataOnly) is { } single ? convert(single) : null];
         var ids = paths.Select(path => Id(Relative(path))).ToArray();
         using var request = JsonPost(metadataOnly ? "docs?metadataOnly=true" : "docs", writer =>
         {
