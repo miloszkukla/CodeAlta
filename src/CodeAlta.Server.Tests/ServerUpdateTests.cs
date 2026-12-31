@@ -4,6 +4,7 @@ using System.Text;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Update;
 using CodeAlta.Server.Hosting;
+using CodeAlta.Server.Storage.Documents;
 
 namespace CodeAlta.Server.Tests;
 
@@ -116,7 +117,8 @@ public sealed class ServerUpdateTests
         using var root = new TempDirectory();
         await (await ServerFixture.StartAsync(root)).DisposeAsync();
         var paths = new ServerPaths(root.Path);
-        Assert.IsTrue(File.Exists(paths.DatabasePath), "the server ran once and left its database");
+        var documents = CoordinatorDocuments.For(paths.DatabasePath);
+        Assert.IsTrue(documents?.Exists ?? File.Exists(paths.DatabasePath), "the server ran once and left its database");
         var feed = Feed(root, "99.0.0");
         var store = new UpdateVersionStore(paths.VersionsRoot);
         var target = UpdateVersion.Parse("99.0.0");
@@ -133,7 +135,14 @@ public sealed class ServerUpdateTests
         Assert.AreEqual(0, await app.RunAsync(["run", "--port", "45998", "--data-root", paths.DataRoot]), error.ToString());
 
         Assert.IsFalse(string.IsNullOrEmpty(backupOfTrial), "the version on trial has a copy of the database a rollback restores: " + error);
-        Assert.IsTrue(File.Exists(backupOfTrial) && new FileInfo(backupOfTrial).Length > 0, backupOfTrial);
+        if (documents is null)
+            Assert.IsTrue(File.Exists(backupOfTrial) && new FileInfo(backupOfTrial).Length > 0, backupOfTrial);
+        else
+        {
+            Assert.AreEqual(backupOfTrial, ServerBackups.List(paths).Single().Path);
+            Assert.IsFalse(File.Exists(paths.DatabasePath));
+            Assert.IsFalse(Directory.Exists(paths.BackupsRoot));
+        }
         StringAssert.StartsWith(backupOfTrial, paths.BackupsRoot);
     }
 
